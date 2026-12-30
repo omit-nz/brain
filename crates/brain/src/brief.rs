@@ -227,7 +227,8 @@ fn index_of(folder: &Path, hook: &Value, data: &Path, refused: &Refused) -> Opti
         return None;
     }
     let file = folder.join("MEMORY.md");
-    let absent = matches!(file.symlink_metadata(), Err(e) if e.kind() == ErrorKind::NotFound);
+    let absent = matches!(file.symlink_metadata(), Err(e)
+        if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory));
     // The brief says why, in a line of its own, where there is an index to hold back.
     if !absent
         && refused

@@ -118,8 +118,16 @@ fn a_folder_with_no_memory_index_brings_no_line() {
     fs::remove_file(h.vault.path().join("suppliers/desk/MEMORY.md")).unwrap();
     newer_filter(&h, RATES);
     leaves_search(&h, RATES);
-    let said = started(&h, &claude, Path::new("/nowhere")).unwrap_or_default();
-    assert!(!said.contains(NEWER), "{said}");
+    let brings_none = || {
+        let said = started(&h, &claude, Path::new("/nowhere")).unwrap_or_default();
+        assert!(!said.contains(NEWER), "{said}");
+    };
+    brings_none();
+    // Nor where the folder named for one is a file.
+    let desk = h.vault.path().join("suppliers/desk");
+    fs::remove_dir_all(&desk).unwrap();
+    fs::write(&desk, "").unwrap();
+    brings_none();
 }
 
 #[test]
@@ -293,6 +301,30 @@ fn show_to_a_piped_caller_answers_alike_after_a_change_of_case() {
     asked("with the record alone");
     let (ok, out, err) = printed(&at_terminal(&h, &["show", renamed]));
     assert!(ok && out == "quokka\n", "{out}{err}");
+}
+
+/// A newer brain may keep its filters elsewhere, so a step of the store this one does not know
+/// is enough, whatever the lists it left say.
+#[test]
+fn a_newer_record_with_no_other_filter_reads_a_model_no_file() {
+    let claude = Claude::new();
+    let h = desk_in_the_notes(&claude);
+    let record = h.home.path().join("data").join(brain_index::files::BRAIN);
+    made_newer(&record, "store");
+    fs::remove_file(h.home.path().join("data").join(brain_index::files::CACHE)).unwrap();
+    let asked = |when: &str| {
+        let (ok, out, err) = printed(&piped(&h, &["show", RATES]));
+        assert!(!ok && out.is_empty(), "{when}: {out}");
+        assert_eq!(err, format!("brain: {NEWER}\n"), "{when}");
+        let said = started(&h, &claude, Path::new("/nowhere")).unwrap_or_default();
+        assert!(!said.contains("the day rate"), "{when}: {said}");
+    };
+    asked("with its lists");
+    rusqlite::Connection::open(&record)
+        .unwrap()
+        .execute_batch("ALTER TABLE notes RENAME TO elsewhere")
+        .unwrap();
+    asked("with no notes table");
 }
 
 /// Marks the database `db` as one a newer brain has written.

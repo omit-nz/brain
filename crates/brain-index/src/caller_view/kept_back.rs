@@ -10,7 +10,7 @@ use brain_note::norm::normalise;
 use brain_note::{Entry, FILTERS, Filter, Skip, Vault, filter_named, rel_key};
 use rusqlite::OptionalExtension;
 
-use super::{Held, Hidden, judge_file, row_held};
+use super::{Held, Hidden, judge_file, list_of, row_held};
 use crate::Index;
 use crate::db::PlainTarget;
 
@@ -43,9 +43,10 @@ const UNREAD_RECORD: &str = "brain cannot read the record of your notes, which a
                              update brain";
 
 /// Why a door reads no file straight from disk for a model, asked of the record in the data folder
-/// `data` as a whole, whatever the file: it keeps a filter this brain does not know, or a list it
-/// cannot read, in some row of some vault, a gone note's included, or it is there and cannot be
-/// read. None where it keeps neither, and where there is no record.
+/// `data` as a whole, whatever the file: a newer brain has changed its shape, or it keeps a filter
+/// this brain does not know, or a list it cannot read, in some row of some vault, a gone note's
+/// included, or it is there and cannot be read. None where none of these, and where there is no
+/// record.
 pub fn record_refusal(data: &Path) -> Option<&'static str> {
     refusal_in(&data.join(crate::files::BRAIN)).unwrap_or(Some(UNREAD_RECORD))
 }
@@ -61,15 +62,16 @@ fn refusal_in(record: &Path) -> anyhow::Result<Option<&'static str>> {
     let PlainTarget::Open(conn) = crate::db::open_held_to_read(record)? else {
         return Ok(Some(UNREAD_RECORD));
     };
+    // A newer brain's may keep its filters elsewhere, whatever the lists here say.
+    match crate::db::check_known(&conn, crate::store::MIGRATIONS) {
+        Ok(()) => {}
+        Err(e) if e.is::<crate::db::Newer>() => return Ok(Some(NEWER_RECORD)),
+        Err(e) => return Err(e),
+    }
     // A record from before the column keeps no list.
     let columns = conn.prepare("SELECT * FROM notes")?;
     if columns.column_index("filters").is_err() {
-        // Unless it is a newer brain's, which may keep them elsewhere.
-        return match crate::db::check_known(&conn, crate::store::MIGRATIONS) {
-            Ok(()) => Ok(None),
-            Err(e) if e.is::<crate::db::Newer>() => Ok(Some(NEWER_RECORD)),
-            Err(e) => Err(e),
-        };
+        return Ok(None);
     }
     let mut st = conn.prepare("SELECT DISTINCT filters FROM notes WHERE filters != '[]'")?;
     let mut rows = st.query([])?;
@@ -153,7 +155,7 @@ impl Index {
         for row in st.query_map([], |r| {
             Ok(Row {
                 path: r.get(0)?,
-                filters: r.get(1)?,
+                filters: list_of(r.get_ref(1)?).map(str::to_owned),
                 made: (r.get(2)?, r.get(3)?),
             })
         })? {

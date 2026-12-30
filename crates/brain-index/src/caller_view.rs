@@ -18,6 +18,7 @@ use brain_note::{
     read_file,
 };
 use rusqlite::functions::FunctionFlags;
+use rusqlite::types::ValueRef;
 use rusqlite::{Connection, OptionalExtension};
 
 use crate::Index;
@@ -122,6 +123,12 @@ fn row_held(filters: Option<&str>) -> Option<Held> {
 /// The rows no filter is recorded to hold, as a `WHERE` of a table with `filters`.
 pub(crate) const NOT_HELD: &str = "filters IS NULL OR NOT filtered(filters)";
 
+/// A row's list of filters as SQL holds it. A value that is no text, or no UTF-8, is a list that
+/// cannot be read, so it holds its note and is no error.
+fn list_of(value: ValueRef<'_>) -> Option<&str> {
+    (value != ValueRef::Null).then(|| value.as_str().unwrap_or_default())
+}
+
 /// Whether the filters kept with a row hold its note from a model.
 pub(crate) fn filtered(filters: Option<&str>) -> bool {
     row_held(filters).is_some()
@@ -190,11 +197,11 @@ pub(crate) fn attach(conn: &Connection, state: &Shared) -> rusqlite::Result<()> 
         let h = s.read().unwrap_or_else(|e| e.into_inner());
         // Borrowed: the person's rows are let by with nothing copied.
         let path = ctx.get_raw(0).as_str()?;
-        let filters = ctx.get_raw(1).as_str_or_null()?;
+        let filters = list_of(ctx.get_raw(1));
         Ok(h.kept(path, filters, (ctx.get(2)?, ctx.get(3)?)).is_some())
     })?;
     conn.create_scalar_function("filtered", 1, FunctionFlags::SQLITE_UTF8, |ctx| {
-        Ok(filtered(ctx.get_raw(0).as_str_or_null()?))
+        Ok(filtered(list_of(ctx.get_raw(0))))
     })?;
     Ok(())
 }

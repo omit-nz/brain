@@ -930,3 +930,23 @@ fn a_read_of_a_note_a_newer_brain_held_shows_it_shared_no_more() {
         }
     }
 }
+
+/// A list that is no text, as damage leaves one, cannot be read: it holds its note and stops no
+/// pass.
+#[test]
+fn a_list_that_is_no_text_holds_its_note_and_stops_no_pass() {
+    let f = Fixture::new();
+    f.put(OPEN, "quokka\n");
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    let damaged = "UPDATE notes SET filters = x'00'";
+    f.store().execute(damaged, []).unwrap();
+    f.sql().execute(damaged, []).unwrap();
+    fs::write(f.vault.path().join(OPEN), [0xff, 0xfe]).unwrap();
+    f.pass(&mut idx);
+    let vault = brain_note::Vault::open(f.vault.path()).unwrap();
+    let held: Vec<String> = (idx.kept_back(&vault).unwrap().unjudged.into_iter())
+        .map(|(path, _)| path)
+        .collect();
+    assert_eq!(held, [OPEN]);
+}

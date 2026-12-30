@@ -216,6 +216,7 @@ impl Vault {
 
     /// `gives` for a name as someone typed it: a composed name also finds the file its folder
     /// lists decomposed, which a Mac opens by either.
+    // One way only: composing the asked name too would make a Kelvin sign a plain K.
     pub fn gives_asked(&self, rel: &Path) -> bool {
         self.gives_by(rel, |listed, part| {
             listed == part
