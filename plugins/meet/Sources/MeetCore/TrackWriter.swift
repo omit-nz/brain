@@ -13,6 +13,7 @@ public final class TrackWriter: @unchecked Sendable {
     private var converter: AVAudioConverter?
     private var first: TimeInterval?
     private var frames = 0
+    private var rate = RateWatch()
     /// The audio callbacks of one side and its teardown, one at a time.
     private let lock = NSLock()
     private var closed = false
@@ -39,6 +40,7 @@ public final class TrackWriter: @unchecked Sendable {
             first = heardAt
             events(.started(side, offset: max(0, heardAt - zero)))
         }
+        watch(at: heardAt, seconds: Double(buffer.frameLength) / buffer.format.sampleRate)
         guard let converted = convert(voice(buffer)) else { return }
         let pad = padFrames(expected: Double(frames) / Self.rate, arrived: heardAt - first!, rate: Self.rate)
         if pad > 0, let silence = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(pad)) {
@@ -49,6 +51,21 @@ public final class TrackWriter: @unchecked Sendable {
         append(converted)
         let samples = UnsafeBufferPointer(start: converted.floatChannelData![0], count: Int(converted.frameLength))
         events(.level(side, samples.reduce(0) { max($0, abs($1)) }))
+    }
+
+    /// A buffer arrived that could not be read as sound.
+    public func unusable(hostTime: UInt64) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !closed else { return }
+        watch(at: AVAudioTime.seconds(forHostTime: hostTime), seconds: nil)
+    }
+
+    /// Only the other side: its rate is read once and can go stale, while the microphone's buffers
+    /// each carry their own.
+    private func watch(at: TimeInterval, seconds: TimeInterval?) {
+        guard side == .them, let wrong = rate.note(at: at, seconds: seconds) else { return }
+        events(.garbled(side, wrong))
     }
 
     public func close() {

@@ -127,6 +127,7 @@ public func record(
     // A side heard on its device has its permission; a pause after that is not worth the log.
     var heardOn: Set<Side> = []
     var heardEver: Set<Side> = []
+    var garbled: Set<Side> = []
     // The stream ending without a key keeps the audio.
     var pressed = Key.keep
     loop: for await message in messages {
@@ -138,6 +139,12 @@ public func record(
                 heardEver.insert(side)
             }
             peaks[side] = max(peaks[side] ?? 0, peak)
+        case .capture(.garbled(let side, let wrong)):
+            if !wrong {
+                garbled.remove(side)
+            } else if garbled.insert(side).inserted {
+                terminal.say(garbledWarning)
+            }
         case .capture(.started(let side, let offset)):
             if side == .you { session.youOffset = offset } else { session.themOffset = offset }
             try? session.save(folder)
@@ -152,12 +159,12 @@ public func record(
         case .tick:
             let at = now().timeIntervalSinceReferenceDate
             let silent = watch.tick(at: at)
-            for side in [Side.you, Side.them] where silent.contains(side) && !heardOn.contains(side) {
+            for side in [Side.you, Side.them] where silent.contains(side) && !heardOn.contains(side) && !garbled.contains(side) {
                 if let last = warnedAt[side], at - last < silenceReminder { continue }
                 warnedAt[side] = at
                 terminal.say(silenceWarning(side, device: devices[side], heardBefore: heardEver.contains(side)))
             }
-            terminal.status(statusLine(elapsed: now().timeIntervalSince(began), peaks: peaks, silent: silent, devices: devices))
+            terminal.status(statusLine(elapsed: now().timeIntervalSince(began), peaks: peaks, silent: silent, devices: devices, garbled: garbled))
             peaks = [:]
         case .key(let key):
             pressed = key
@@ -304,6 +311,10 @@ private func newSession(in work: URL, at: Date) throws -> (URL, FileLock) {
     return (folder, lock)
 }
 
+/// The only side watched for this is the other one. Changing the output restarts it.
+let garbledWarning =
+    "The other side is not being recorded properly. Switch the Mac's sound output and input to its own speakers and microphone."
+
 /// How often a side that stays silent is warned about again.
 let silenceReminder: TimeInterval = 60
 
@@ -322,10 +333,13 @@ func silenceWarning(_ side: Side, device: String?, heardBefore: Bool) -> String 
 }
 
 /// One row of an 80 column window: a silent side shows its device in place of its meter.
-func statusLine(elapsed: TimeInterval, peaks: [Side: Float], silent: [Side], devices: [Side: String]) -> String {
+func statusLine(
+    elapsed: TimeInterval, peaks: [Side: Float], silent: [Side], devices: [Side: String], garbled: Set<Side> = []
+) -> String {
     let seconds = Int(elapsed)
     let clock = String(format: "%d:%02d", seconds / 60, seconds % 60)
     let sides = [Side.you, Side.them].map { side in
+        if garbled.contains(side) { return "\(side.rawValue) NOT RECORDED" }
         if silent.contains(side) {
             return "\(side.rawValue) silent: \(cut(devices[side] ?? "no device", columns: 20))"
         }
