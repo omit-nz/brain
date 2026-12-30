@@ -308,8 +308,9 @@ impl Writer<'_> {
             transport, access, ..
         } = *self.relay;
         match super::pull_control(self.state, transport, access, org, self.keys) {
-            // The caller's own reading of the team log says what a removal means.
-            Err(SyncError::Removed) => return Err(SyncError::Conflict),
+            // The caller's own reading of the team log says what these mean. Passed on from
+            // here, a refusal would be counted against the folder.
+            Err(SyncError::Removed | SyncError::Refused(_)) => return Err(SyncError::Conflict),
             read => read?,
         };
         self.team = super::pull::team(self.state, self.keys)?;
