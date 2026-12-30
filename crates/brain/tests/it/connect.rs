@@ -207,7 +207,7 @@ fn the_hook_command_runs_from_a_path_with_a_space() {
     let stub = stub("claude");
     let home = tempfile::tempdir().unwrap();
     assert!(connect(&h, stub.path(), home.path()).status.success());
-    let ran = std::process::Command::new("/bin/sh")
+    let ran = super::confined(Path::new("/bin/sh"), h.user.path())
         .args(["-c", &command(&h, "UserPromptSubmit")])
         .status()
         .unwrap();
@@ -572,7 +572,7 @@ fn the_hook_command_exits_0_with_a_binary_that_knows_no_hook() {
     let home = tempfile::tempdir().unwrap();
     assert!(connect(&h, stub.path(), home.path()).status.success());
     script(&exe, "exit 2");
-    let ran = std::process::Command::new("/bin/sh")
+    let ran = super::confined(Path::new("/bin/sh"), h.user.path())
         .args(["-c", &command(&h, "UserPromptSubmit")])
         .status()
         .unwrap();

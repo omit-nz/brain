@@ -1141,7 +1141,8 @@ fn a_daemon_started_by_itself_is_handed_none_of_the_callers_session() {
     for name in session {
         c.env(name, "of-the-updater");
     }
-    c.env("CLAUDE_CONFIG_DIR", "/kept")
+    // In the test's own folder, or a debug build refuses to run.
+    c.env("CLAUDE_CONFIG_DIR", b.h.user.path().join("kept"))
         .env("BRAIN_TEST_TAKE_OVER_START_MS", "0")
         .stdout(Stdio::null())
         .stderr(Stdio::null());
