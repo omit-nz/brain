@@ -501,7 +501,7 @@ fn a_take_over_leaves_one_daemon_and_one_chat_reader() {
     executable(
         &b.exe().with_file_name("brain-whatsapp"),
         format!(
-            "{}exec 3>'{}'\necho \"up $$\" >&3\nwhile read line; do :; done\necho \"gone $$\" >&3\n",
+            "{}exec 3>'{}'\necho \"up $$\" >&3\nwhile read line; do :; done\nexec 9>&-\necho \"gone $$\" >&3\n",
             b.script(),
             said.display()
         )
@@ -520,7 +520,8 @@ fn a_take_over_leaves_one_daemon_and_one_chat_reader() {
     let mut after = [lines.next().unwrap(), lines.next().unwrap()];
     after.sort();
     assert_eq!(after[0], format!("gone {first}"), "{after:?}");
-    assert!(after[1].starts_with("up "), "{after:?}");
+    let second = after[1].strip_prefix("up ").expect("a new reader starts");
+    assert_eq!(open_by(&b.alive()), [second.parse::<u32>().unwrap()]);
     assert_ne!(b.the_one_new_daemon(), old.pid());
 }
 
