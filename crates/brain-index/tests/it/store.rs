@@ -452,6 +452,7 @@ fn fresh_brain_db_and_cache_db_apply_all_namespaces_without_meta_collision() {
             ("index", "0004_stems"),
             ("index", "0005_filters"),
             ("sessions_cache", "0001_sessions_cache"),
+            ("sessions_cache", "0002_heard"),
         ])
     );
 
@@ -512,6 +513,7 @@ fn fresh_brain_db_and_cache_db_apply_all_namespaces_without_meta_collision() {
             "schema_migrations",
             "session_exchanges",
             "session_exchanges_fts",
+            "session_heard",
             "session_reads",
             "session_records",
             "session_seen",
@@ -529,6 +531,7 @@ fn fresh_brain_db_and_cache_db_apply_all_namespaces_without_meta_collision() {
             "session_exchanges_added",
             "session_exchanges_removed",
             "session_exchanges_rewritten",
+            "session_heard_forgotten",
         ]
     );
 

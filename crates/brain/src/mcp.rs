@@ -29,6 +29,8 @@ use brain_index::rerank::Reranker;
 use brain_index::store::{FENCE_LOSS, Lost, Updating};
 use brain_index::{Due, Hit, Index, NOTHING_SHARED, Query, Scope, embed, is_gap, sessions};
 use brain_index::{OtherVault, Unresolved};
+mod chats;
+
 use brain_note::guard::fix_dashes;
 use brain_note::{Kind, Vault};
 use brain_platform::clock::Clock;
@@ -752,7 +754,10 @@ impl State {
     /// cross-encoder judged, and none unless reading was switched on. A store that cannot be
     /// read is said, and takes nothing from the notes.
     fn past(&self, query: &str) -> Vec<String> {
-        let found = crate::sessions::open(&self.dirs, self.clock.now()).and_then(|store| {
+        let found = crate::sessions::open(&self.dirs, self.clock.now()).and_then(|mut store| {
+            if !chats::may(self.door) {
+                store.without_chat_talk();
+            }
             if store.settings()?.switch != Some(sessions::Switch::On) {
                 return Ok(Vec::new());
             }
