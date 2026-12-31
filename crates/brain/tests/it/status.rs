@@ -426,6 +426,15 @@ fn a_hook_switched_off_is_not_guarded_whatever_else_cannot_be_read() {
 }
 
 #[test]
+fn hooks_switched_off_where_brain_may_not_be_is_not_said_to_be_unguarded() {
+    let h = Home::new();
+    h.init();
+    claude(&h, Some(r#"{"disableAllHooks":true}"#), Some("{}"));
+    put(&h, ".claude/plugins/known_marketplaces.json", "{ brain");
+    assert_eq!(guarded(&h), [CANNOT_TELL]);
+}
+
+#[test]
 fn a_gemini_server_with_no_arguments_is_not_guarded() {
     let h = Home::new();
     h.init();

@@ -825,7 +825,9 @@ fn card_end(text: &str, run: usize, groups: &[Range<usize>]) -> Option<usize> {
     let joined = before
         .strip_suffix('-')
         .is_some_and(|b| !(b.is_empty() || b.ends_with('\n')));
-    if (start == run && joined) || !clear(before.chars().rev()) {
+    // A written `\n`, as in pasted JSON, ends a word although its letter stands against the card.
+    let escaped = ["\\n", "\\r", "\\t"].iter().any(|e| before.ends_with(e));
+    if (start == run && joined) || !(escaped || clear(before.chars().rev())) {
         return None;
     }
     let mut digits = String::new();

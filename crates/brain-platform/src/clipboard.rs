@@ -2,6 +2,7 @@
 
 use std::ffi::OsString;
 use std::io::Write;
+use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
 use std::thread;
@@ -23,6 +24,7 @@ pub fn copy(text: &str, within: Duration) -> bool {
             stand_in(),
             std::env::consts::OS,
             std::env::var_os("WAYLAND_DISPLAY"),
+            std::env::var_os("SystemRoot"),
             &text,
         )
     })
@@ -112,6 +114,7 @@ fn program(
     named: Option<OsString>,
     os: &str,
     wayland: Option<OsString>,
+    system_root: Option<OsString>,
     text: &str,
 ) -> (Command, Vec<u8>) {
     let set = |value: Option<OsString>| value.filter(|value| !value.is_empty());
@@ -133,7 +136,10 @@ fn program(
                 .chain(text.encode_utf16())
                 .flat_map(u16::to_le_bytes)
                 .collect();
-            (Command::new("clip.exe"), marked)
+            // By its full path, so no other folder on `PATH` can answer for it.
+            let root = set(system_root).unwrap_or_else(|| r"C:\Windows".into());
+            let clip = Path::new(&root).join("System32").join("clip.exe");
+            (Command::new(clip), marked)
         }
         _ if wayland => {
             let mut wl_copy = Command::new("wl-copy");
@@ -159,7 +165,7 @@ mod tests {
     /// here is ever run.
     fn chosen(os: &str, wayland: bool) -> (String, Vec<String>, Vec<String>, Vec<u8>) {
         let wayland = wayland.then(|| "wayland-0".into());
-        let (command, bytes) = program(None, os, wayland, "é");
+        let (command, bytes) = program(None, os, wayland, Some("root".into()), "é");
         let shown = |s: &std::ffi::OsStr| s.to_string_lossy().into_owned();
         (
             shown(command.get_program()),
@@ -186,7 +192,16 @@ mod tests {
         );
         assert_eq!(
             chosen("windows", false),
-            ("clip.exe".into(), vec![], vec![], vec![0xFF, 0xFE, 0xE9, 0])
+            (
+                Path::new("root")
+                    .join("System32")
+                    .join("clip.exe")
+                    .to_string_lossy()
+                    .into_owned(),
+                vec![],
+                vec![],
+                vec![0xFF, 0xFE, 0xE9, 0]
+            )
         );
         let typed = vec!["--type".to_string(), "text/plain;charset=utf-8".to_string()];
         assert_eq!(
@@ -203,9 +218,9 @@ mod tests {
     #[test]
     fn a_variable_set_to_nothing_is_not_set() {
         let empty = || Some(OsString::new());
-        let (command, _) = program(empty(), "macos", None, "é");
+        let (command, _) = program(empty(), "macos", None, None, "é");
         assert_eq!(command.get_program(), "/usr/bin/pbcopy");
-        let (command, _) = program(None, "linux", empty(), "é");
+        let (command, _) = program(None, "linux", empty(), None, "é");
         assert_eq!(command.get_program(), "xclip");
     }
 

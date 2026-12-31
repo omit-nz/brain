@@ -889,7 +889,8 @@ fn claude_folder_guard(folder: &Path, servers: &[PathBuf]) -> Option<Guard> {
         market == Ok(true) || (market.is_ok() && server.is_ok()) || server == Ok(Found::Uncalled);
     Some(match (settings, installed) {
         // A hook that is switched off stops nothing, whatever else cannot be read.
-        (Ok((Some(false), _) | (_, true)), _) => Guard::No,
+        (Ok((Some(false), _)), _) => Guard::No,
+        (Ok((on, true)), user) if read || on.is_some() || matches!(user, Ok(Some(_))) => Guard::No,
         (Ok((Some(true), false)), Ok(Some(true))) => Guard::Stops,
         (Ok((on, _)), Ok(user)) if read || on.is_some() || user.is_some() => Guard::No,
         _ => Guard::CannotTell,

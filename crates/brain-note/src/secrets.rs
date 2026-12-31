@@ -1,5 +1,5 @@
-//! The shapes of a credential the prompt guard stops. Wider than what `holds_secret` keeps out
-//! of storage, which stays as it was.
+//! The shapes of a credential the prompt guard stops. Wider than `holds_secret` on makers'
+//! shapes, though storage also catches a name with its value, which the guard does not.
 
 use std::sync::LazyLock;
 
@@ -19,7 +19,8 @@ pub(crate) static SECRETS: LazyLock<Vec<(SecretKind, Regex)>> = LazyLock::new(||
         (Token, r"sk-ant-api[A-Za-z0-9_-]{20,}"),
         (Token, r"(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{20,}"),
         // At a word's start: `task-` and `risk-` end in the same three letters.
-        (Token, r"\bsk-[A-Za-z0-9_-]{20,}"),
+        // A key in pasted JSON or an address may follow a written `\n` or `%3D`.
+        (Token, r"(?:\b|\\[nrt]|%[0-9A-Fa-f]{2})(?P<secret>sk-[A-Za-z0-9_-]{20,})"),
         (Token, r"whsec_[A-Za-z0-9+/=]{20,}"),
         (Token, r"npm_[A-Za-z0-9]{36,}"),
         (Token, r"hf_[A-Za-z0-9]{30,}"),
@@ -38,8 +39,10 @@ pub(crate) static SECRETS: LazyLock<Vec<(SecretKind, Regex)>> = LazyLock::new(||
         (Token, r"(?i)api\.telegram\.org/(?:file/)?bot\d+:[A-Za-z0-9_-]{30,}"),
         // A key with no END line runs to the end of the text.
         (PrivateKey, r"(?s:-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----.*?(?:-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----|\z))"),
-        (AddressPassword, r"(?i)[a-z][a-z0-9+.-]*://[^\s/:@]*:(?P<secret>[^\s/]+)@"),
-        (Token, r"(?i)Authorization:\s*Basic\s+[A-Za-z0-9+/=]{8,}"),
+        // The user name may be an email address: the last `@` ends the password.
+        (AddressPassword, r"(?i)[a-z][a-z0-9+.-]*://[^\s/:]*:(?P<secret>[^\s/]+)@"),
+        // With the quotes JSON puts round the name and the value.
+        (Token, r#"(?i)Authorization["']?\s*:\s*["']?(?:Basic\s+[A-Za-z0-9+/=]{8,}|Bearer\s+[A-Za-z0-9._~\-/+=]{20,})"#),
         // gitleaks v8.28.0: SendGrid, Shopify, PyPI, DigitalOcean, Linear and Postman.
         (Token, r"SG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43,}"),
         (Token, r"shpat_[a-fA-F0-9]{32,}"),

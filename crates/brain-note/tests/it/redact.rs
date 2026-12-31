@@ -2393,3 +2393,56 @@ fn what_only_the_guard_finds_does_not_change_what_is_stored() {
         assert!(!holds_secret_as_written(&text), "{text}");
     }
 }
+
+#[test]
+fn an_email_as_a_user_name_does_not_hide_the_password() {
+    let text = cat(&[
+        "smtp://jo@example.com:",
+        "Fake-Pass-123",
+        "@smtp.example.com",
+    ]);
+    let got = found(&text);
+    assert_eq!(got.kinds, [SecretKind::AddressPassword]);
+    assert_eq!(
+        got.clean,
+        format!("smtp://jo@example.com:{GONE}@smtp.example.com")
+    );
+}
+
+#[test]
+fn a_password_holding_a_slash_is_sent() {
+    let text = cat(&["postgres://app:", "Fake/Pass9x", "@db.example.com/main"]);
+    assert_eq!(redact(&text), None);
+}
+
+#[test]
+fn a_key_after_a_written_escape_is_taken() {
+    let key = cat(&["sk-", "proj-", &run("A1b2", 8)]);
+    let oat = cat(&["sk-", "ant-oat01-", &run("A1b2", 8)]);
+    for (before, secret) in [(r"ok\n", &key), ("k%3D", &key), (r"ok\t", &oat)] {
+        let got = found(&format!("{before}{secret} end"));
+        assert_eq!(got.clean, format!("{before}{GONE} end"));
+    }
+}
+
+#[test]
+fn an_authorization_header_is_taken_in_any_case_and_in_json() {
+    let basic = cat(&["Basic ", &run("QWJj", 4)]);
+    let bearer = cat(&["bearer ", &run("x9", 12)]);
+    for text in [
+        format!("authorization: {bearer}"),
+        format!(r#""Authorization": "{bearer}""#),
+        format!(r#""Authorization": "{basic}""#),
+    ] {
+        assert_eq!(found(&text).kinds, [SecretKind::Token], "{text}");
+    }
+}
+
+#[test]
+fn a_card_after_a_written_escape_is_taken() {
+    for escape in [r"\n", r"\r", r"\t"] {
+        // A public test number.
+        let text = format!("\"note\":\"pay{escape}{}\"", cat(&["41111111", "11111111"]));
+        assert_eq!(found(&text).kinds, [SecretKind::Card], "{escape}");
+    }
+}

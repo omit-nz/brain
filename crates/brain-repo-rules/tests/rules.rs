@@ -4989,6 +4989,7 @@ fn the_detector_names_no_network_client() {
         "brain-note/src/secrets.rs",
         "brain-note/src/redact.rs",
         "brain-note/src/disclosure.rs",
+        "brain-note/src/escapes.rs",
         "brain/src/prompt_guard.rs",
     ] {
         let code = fs::read_to_string(root().join("crates").join(name)).unwrap();
