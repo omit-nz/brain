@@ -223,3 +223,12 @@ fn the_catalogue_turns_every_sensitive_kind_off() {
         assert!(kind.on_by_default());
     }
 }
+
+#[test]
+fn a_host_is_given_back_in_the_letters_it_stands_for() {
+    use brain_platform::screen::host_in_letters;
+    assert_eq!(
+        host_in_letters("www.xn--rr-guab.example"),
+        "www.rūrū.example"
+    );
+}
