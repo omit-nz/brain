@@ -76,8 +76,8 @@ the owner's name, with a line beginning `answered work:<node>`. The daemon close
 post under any other name does not. Names are not proof of who typed.
 
 A post for your own name is copied to no room, so look in `rings` or `open --owner <you>`. A session
-cannot post under this computer's owner name: answer from a terminal. `drop` ends a ring unanswered. A ring whose
-wait is released or moved to another room is no longer open.
+cannot post under this computer's owner name: answer from a terminal. `drop` ends a ring unanswered. A ring is open
+only while it waits in `rings`: `release`, `block` once started, or `await` on another room ends that.
 The `ring` tool does the same two things.
 
 ## Who closed it
