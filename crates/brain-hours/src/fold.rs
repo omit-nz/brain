@@ -7,8 +7,8 @@ pub fn fold(s: &str) -> String {
     fold_letters(&s.replace(is_sign, " "))
 }
 
-/// Every way the signs in `s` are read, each as a space or as its letters whatever the others
-/// are. Past four different signs, only all one way or all the other.
+/// The ways the signs in `s` are read, each different sign as a space or as its letters
+/// whatever the others are. Past four different signs, only all one way or all the other.
 pub fn fold_ways(s: &str) -> Vec<String> {
     let mut signs: Vec<char> = s.chars().filter(|&c| is_sign(c)).collect();
     signs.sort_unstable();

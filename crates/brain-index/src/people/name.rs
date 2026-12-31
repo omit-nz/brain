@@ -56,7 +56,9 @@ pub fn fold_chars(raw: &str, other: impl Fn(char) -> &'static str) -> String {
 /// modifier letter), and U+20E3, which makes a key cap of the digit before it. It may or may not
 /// be part of the word it is typed against.
 pub fn is_sign(c: char) -> bool {
-    c == '\u{20e3}' || (!is_name_char(c) && std::iter::once(c).nfkd().any(is_name_char))
+    // A circled or raised digit counts as a digit for a name, and is a mark beside one.
+    let mark = !is_name_char(c) || get_general_category(c) == GeneralCategory::OtherNumber;
+    c == '\u{20e3}' || (mark && std::iter::once(c).nfkd().any(|d| d != c && is_name_char(d)))
 }
 
 /// A letter that is not a modifier (an okina is an apostrophe to the person typing it), or a

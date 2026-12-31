@@ -757,3 +757,34 @@ fn a_name_loses_no_sign_but_a_trade_mark() {
         Decision::default()
     );
 }
+
+#[test]
+fn a_circled_or_raised_digit_beside_a_name_does_not_hide_it() {
+    for title in [
+        "\u{2460}Acme - plan",
+        "Acme\u{b9} - plan",
+        "1\u{fe0f}\u{20e3}Acme - plan",
+    ] {
+        let window = seg(AppType::Other, title, "", 0, 1);
+        assert_eq!(
+            classify(&window, &two(), &Signals::default()),
+            placed("a", None, Rule::Title),
+            "{title}"
+        );
+    }
+}
+
+#[test]
+fn past_four_signs_they_are_read_all_one_way() {
+    let window = seg(
+        AppType::Other,
+        "Acme\u{2122}\u{2120}\u{33c7}\u{2460}\u{2461}",
+        "",
+        0,
+        1,
+    );
+    assert_eq!(
+        classify(&window, &two(), &Signals::default()),
+        placed("a", None, Rule::Title)
+    );
+}
