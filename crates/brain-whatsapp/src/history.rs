@@ -1,7 +1,7 @@
 //! A history chunk as brain's protocol: what the phone knows of who is who first, then each chat
 //! and its messages, oldest first.
 
-use crate::map::{self, Incoming, lid_pn, plain};
+use crate::map::{self, Incoming, is_lid, lid_pn, plain};
 use brain_whatsapp_wire::proto::{self, ChatRef, Member};
 use whatsapp_rust::Jid;
 use whatsapp_rust::waproto::whatsapp as wa;
@@ -14,7 +14,7 @@ pub fn events(h: &wa::HistorySync, me: Option<&Jid>) -> Vec<proto::Event> {
         .collect();
     for c in &h.conversations {
         let is_group = c.id.ends_with("@g.us");
-        let alt = if c.id.ends_with("@lid") {
+        let alt = if is_lid(&c.id) {
             c.pn_jid.as_deref()
         } else {
             c.lid_jid.as_deref()

@@ -821,11 +821,16 @@ fn a_hosted_id_is_the_persons_own() {
     let both = vec![
         crate::said(crate::PHONE, "a", "first"),
         crate::said(&hosted, "b", "second"),
+        crate::said(crate::LID, "c", "third"),
+        crate::said(&crate::LID.replace("@lid", ":99@hosted.lid"), "d", "fourth"),
     ];
     store.apply(&crate::numbered(1, both)).unwrap();
     let chats = store.chats().unwrap();
-    assert_eq!(chats.len(), 1);
-    assert_eq!(store.messages(&chats[0].id).unwrap().len(), 2);
+    // The phone's chat and the LID's: nothing here says they are one person.
+    assert_eq!(chats.len(), 2);
+    for c in &chats {
+        assert_eq!(store.messages(&c.id).unwrap().len(), 2);
+    }
 }
 
 #[test]

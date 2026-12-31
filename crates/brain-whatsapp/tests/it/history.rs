@@ -318,3 +318,31 @@ fn a_history_copy_that_was_timed_is_not_kept() {
         assert!(matches!(&got[..], [P::Revoke { .. }]), "{got:?}");
     }
 }
+
+#[test]
+fn a_hosted_lid_is_a_lid() {
+    let hosted = ANA_LID.replace("@lid", "@hosted.lid");
+    let h = wa::HistorySync {
+        phone_number_to_lid_mappings: vec![wa::PhoneNumberToLIDMapping {
+            pn_jid: Some(ANA.into()),
+            lid_jid: Some(hosted.clone()),
+        }],
+        conversations: vec![wa::Conversation {
+            id: hosted.clone(),
+            pn_jid: Some(ANA.into()),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+
+    let out = history::events(&h, None);
+
+    assert!(
+        matches!(&out[0], P::LidPn { lid, phone } if *lid == hosted && phone == ANA),
+        "{out:?}"
+    );
+    assert!(
+        matches!(&out[1], P::Chat { chat, .. } if chat.alt.as_deref() == Some(ANA)),
+        "{out:?}"
+    );
+}

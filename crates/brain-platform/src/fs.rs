@@ -1289,6 +1289,9 @@ mod acl {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use std::cell::Cell;
+
     #[test]
     fn only_a_killed_writes_words_are_cleared() {
         let root = tempfile::tempdir().unwrap();
@@ -1322,9 +1325,6 @@ mod tests {
         #[cfg(unix)]
         assert!(outside.exists(), "a link is not followed");
     }
-
-    use super::*;
-    use std::cell::Cell;
 
     #[test]
     fn entries_but_files_keeps_folders_and_every_link() {

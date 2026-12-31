@@ -210,9 +210,14 @@ pub fn event(e: &Event, me: Option<&Jid>) -> Vec<proto::Event> {
     }
 }
 
-/// The pair a `@lid` and a phone JID make, whichever side names which.
+/// Whether an id is a LID, hosted or not.
+pub(crate) fn is_lid(id: &str) -> bool {
+    id.ends_with("@lid") || id.ends_with("@hosted.lid")
+}
+
+/// The pair a LID and a phone JID make, whichever side names which.
 pub(crate) fn lid_pn(a: &str, b: &str) -> Option<proto::Event> {
-    let (lid, phone) = match (a.ends_with("@lid"), b.ends_with("@lid")) {
+    let (lid, phone) = match (is_lid(a), is_lid(b)) {
         (true, false) => (a, b),
         (false, true) => (b, a),
         _ => return None,
