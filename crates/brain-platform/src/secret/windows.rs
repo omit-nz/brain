@@ -26,11 +26,11 @@ pub(super) fn store(service: Service, account: &str, secret: &[u8]) -> io::Resul
 }
 
 pub(super) fn load(service: Service, account: &str) -> io::Result<Option<Zeroizing<Vec<u8>>>> {
-    entry::load_probed(account, |account| item(service, account))
+    entry::load_probed(account, || Ok(()), |account| item(service, account))
 }
 
 pub(super) fn forget(service: Service, account: &str) -> io::Result<()> {
-    entry::forget_probed(account, |account| item(service, account))
+    entry::forget_probed(account, || Ok(()), |account| item(service, account))
 }
 
 pub(super) fn machine_hash() -> [u8; 32] {

@@ -54,22 +54,29 @@ pub(super) fn forget(entry: &Entry, may_look: impl FnOnce() -> io::Result<()>) -
 }
 
 /// `load` on the store whose entries `item` makes, where only a write shows that the store may be
-/// looked in: the Keychain and the Credential Manager.
+/// looked in: the Keychain and the Credential Manager. `may_write` is asked before that write, and
+/// refuses where making it would raise a window.
 #[cfg(any(windows, target_os = "macos", test))]
 pub(super) fn load_probed(
     account: &str,
+    may_write: impl FnOnce() -> io::Result<()>,
     item: impl Fn(&str) -> io::Result<Entry>,
 ) -> io::Result<Option<Zeroizing<Vec<u8>>>> {
-    load(&item(account)?, || reachable(&item))
+    load(&item(account)?, || {
+        may_write().and_then(|()| reachable(&item))
+    })
 }
 
 /// `forget`, as `load_probed` is `load`.
 #[cfg(any(windows, target_os = "macos", test))]
 pub(super) fn forget_probed(
     account: &str,
+    may_write: impl FnOnce() -> io::Result<()>,
     item: impl Fn(&str) -> io::Result<Entry>,
 ) -> io::Result<()> {
-    forget(&item(account)?, || reachable(&item))
+    forget(&item(account)?, || {
+        may_write().and_then(|()| reachable(&item))
+    })
 }
 
 /// Whether the store takes a write, asked of an entry nothing is kept under, which `item` makes.
@@ -96,6 +103,7 @@ pub(super) fn probe_account() -> String {
 #[cfg(test)]
 mod tests {
     use std::any::Any;
+    use std::cell::RefCell;
     use std::io;
     use std::sync::Arc;
 
@@ -259,12 +267,32 @@ mod tests {
     #[test]
     fn a_probed_store_that_takes_no_write_holds_nothing_back_as_missing() {
         let unreachable = |_: &str| Ok(unreachable_store(false));
-        assert!(load_probed("account", unreachable).is_err());
-        assert!(forget_probed("account", unreachable).is_err());
+        assert!(load_probed("account", looks, unreachable).is_err());
+        assert!(forget_probed("account", looks, unreachable).is_err());
         let store = mock::Store::new().unwrap();
         let item = |account: &str| Ok(store.build("service", account, None).unwrap());
-        assert!(load_probed("account", item).unwrap().is_none());
-        forget_probed("account", item).unwrap();
+        assert!(load_probed("account", looks, item).unwrap().is_none());
+        forget_probed("account", looks, item).unwrap();
+    }
+
+    #[test]
+    fn nothing_is_written_where_a_write_would_raise_a_window() {
+        let held = mock::Store::new().unwrap();
+        let asked = RefCell::new(Vec::new());
+        let item = |account: &str| {
+            asked.borrow_mut().push(account.to_string());
+            Ok(held.build("service", account, None).unwrap())
+        };
+        assert!(load_probed("account", may_not_look, item).is_err());
+        assert!(forget_probed("account", may_not_look, item).is_err());
+        assert_eq!(*asked.borrow(), ["account", "account"], "a probe was made");
+
+        // What is found needs no write, so it is read and removed as ever.
+        store(&item("account").unwrap(), b"seed").unwrap();
+        let found = load_probed("account", may_not_look, item).unwrap();
+        assert_eq!(found.unwrap().as_slice(), b"seed");
+        forget_probed("account", may_not_look, item).unwrap();
+        assert!(load(&item("account").unwrap(), looks).unwrap().is_none());
     }
 
     #[test]
