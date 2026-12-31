@@ -454,6 +454,7 @@ version = "0.9.0"
 dependencies = [
  "anyhow",
  "assert_cmd",
+ "brain-chats",
  "brain-hours",
  "brain-index",
  "brain-money",
@@ -512,6 +513,7 @@ dependencies = [
  "brain-index",
  "brain-platform",
  "brain-whatsapp-wire",
+ "jiff 0.2.46",
  "rusqlite",
  "tempfile",
  "uuid",

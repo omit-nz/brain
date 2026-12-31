@@ -22,7 +22,7 @@ pub fn claim(data_dir: &Path) -> io::Result<Option<Lock>> {
 
 /// The lock on `whatsapp.lock`, or `None` when another helper holds it. Held until dropped.
 pub fn lock(data_dir: &Path) -> io::Result<Option<Lock>> {
-    Lock::try_acquire(&data_dir.join("whatsapp.lock"))
+    Lock::try_acquire(&data_dir.join(brain_whatsapp_wire::spool::LOCK))
 }
 
 /// The path the library opens its store by. A store left open to others is tightened first and a
