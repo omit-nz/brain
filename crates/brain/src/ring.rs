@@ -21,8 +21,8 @@ const AUTHOR: &str = "brain work";
 /// The post that asks ring `id`, as it stands at `version`.
 fn asked(person: &str, question: &str, waits: &str, id: &str, version: i64) -> String {
     format!(
-        "For {person}: {}\nWaiting on it: {}\nwork:{id}. To answer: brain work answer {id} --as \
-         \"{person}\" \"<answer>\", or the ring tool. To end it unanswered: brain work drop {id} \
+        "For {person}: {}\nWaiting on it: {}\nwork:{id}. To answer from a terminal: brain work \
+         answer {id} --as \"{person}\" \"<answer>\". To end it unanswered: brain work drop {id} \
          --version {version}.",
         one_line(question),
         one_line(waits),
@@ -84,7 +84,10 @@ pub(crate) fn rang(
         Ok(said) => {
             // The post is out, so an error here would only hide the node's id.
             if let Err(why) = set_posted(conn, id) {
-                eprintln!("ring: {id} is posted but not marked so: {why}");
+                eprintln!(
+                    "{}",
+                    terminal(&format!("ring: {id} is posted but not marked so: {why}"))
+                );
             }
             // A post for this computer's owner is copied to no room (see `asks`).
             let owner = asks::recipients(&format!("For {}:", rung.person), &config.me).is_empty();

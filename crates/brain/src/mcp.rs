@@ -2197,7 +2197,8 @@ impl Server {
                 let me = Config::load(&s.dirs)?.me;
                 anyhow::ensure!(
                     !room::is_owner(name, &me),
-                    "the ring tool never acts as {me}; pass as your own name"
+                    "the ring tool never acts as {me}: {me} answers from a terminal, and a ring \
+                     needs your own name as as"
                 );
             }
             let mut work = Work::open_in(&s.data)?;

@@ -195,7 +195,7 @@ fn a_ring_whose_wait_moved_to_another_room_is_not_open() {
 fn the_ring_tool_rings_and_answers_under_the_servers_name() {
     let h = home();
     let id = rung(&said(&h, "s1", NOW, &ASK));
-    let mut person = Mcp::start_as(&h, "noor");
+    let mut person = Mcp::spawn(&h, &[], &["--as", "noor", "--now", NEXT]);
     let answer = serde_json::json!({"action": "answer", "node": id, "text": "blue"});
     let (reply, err) = person.text("ring", answer);
     assert!(!err, "{reply}");
@@ -222,11 +222,18 @@ fn the_ring_tool_never_acts_as_the_owner() {
     let answer = serde_json::json!({"action": "answer", "node": id, "text": "blue", "as": me});
     let (reply, err) = tool.text("ring", answer);
     assert!(err && reply.contains("never acts as"), "{reply}");
+    assert!(reply.contains("answers from a terminal"), "{reply}");
 
     let ask = serde_json::json!({
         "action": "ring", "person": "noor", "question": "q", "waits": "the menu", "as": me,
     });
     let (reply, err) = tool.text("ring", ask);
+    assert!(err && reply.contains("never acts as"), "{reply}");
+
+    let ask = serde_json::json!({
+        "action": "ring", "person": "noor", "question": "q", "waits": "the menu",
+    });
+    let (reply, err) = Mcp::start_as(&h, &me).text("ring", ask);
     assert!(err && reply.contains("never acts as"), "{reply}");
     assert_eq!(posts(&h, "rings").len(), 1);
 }
@@ -350,6 +357,9 @@ fn a_ring_for_the_owner_says_nobody_was_told() {
     ask[2] = &me;
     let reply = said(&h, "s1", NOW, &ask);
     assert!(reply.contains("nobody was told"), "{reply}");
+    let post = &posts(&h, "rings")[0];
+    assert!(post.contains("To answer from a terminal:"), "{post}");
+    assert!(!post.contains("ring tool"), "{post}");
     assert!(!said(&h, "s2", NOW, &ASK).contains("nobody was told"));
 }
 
