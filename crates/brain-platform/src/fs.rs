@@ -670,21 +670,33 @@ pub fn remove(path: &Path) -> io::Result<()> {
     }
 }
 
-/// Removes what a write that was killed left in `dir`. A write still running has such a file
-/// too, so only for a folder the caller alone writes to. A folder that is not there holds none.
-pub fn remove_leftovers(dir: &Path) -> io::Result<()> {
-    let entries = match fs::read_dir(dir) {
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
-        r => r?,
+/// Removes what a killed write left in `dir` and the folders in it. A write still running has
+/// such a file too, so only for a folder the caller alone writes to. An empty one stays: whoever
+/// tries for a lock makes one before holding it. Links are not followed, and what can't be
+/// removed waits for the next call.
+pub fn remove_leftovers(dir: &Path) {
+    if !fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir()) {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
     };
-    for entry in entries {
-        let entry = entry?;
-        let name = entry.file_name();
-        if name.as_encoded_bytes().starts_with(TEMP.as_bytes()) && entry.file_type()?.is_file() {
-            remove(&entry.path())?;
+    for entry in entries.flatten() {
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        if kind.is_dir() {
+            remove_leftovers(&entry.path());
+        } else if kind.is_file()
+            && entry
+                .file_name()
+                .as_encoded_bytes()
+                .starts_with(TEMP.as_bytes())
+            && entry.metadata().is_ok_and(|m| m.len() > 0)
+        {
+            let _ = remove(&entry.path());
         }
     }
-    Ok(())
 }
 
 /// Removes the folder at `path` only if it is empty; a folder that still holds anything, or is
@@ -1277,6 +1289,40 @@ mod acl {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_a_killed_writes_words_are_cleared() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("own");
+        let deep = dir.join("media").join(".brain-folder");
+        fs::create_dir_all(&deep).unwrap();
+        let goes = [dir.join(".brain-a"), deep.join(".brain-b")];
+        let stays = [dir.join("spool"), dir.join("media").join("a.ogg")];
+        for file in goes.iter().chain(&stays) {
+            fs::write(file, "words").unwrap();
+        }
+        let being_made = dir.join(".brain-empty");
+        fs::write(&being_made, "").unwrap();
+        #[cfg(unix)]
+        let outside = {
+            let other = root.path().join("other");
+            fs::create_dir(&other).unwrap();
+            fs::write(other.join(".brain-c"), "words").unwrap();
+            std::os::unix::fs::symlink(&other, dir.join("linked")).unwrap();
+            std::os::unix::fs::symlink(&other, root.path().join("a-link")).unwrap();
+            remove_leftovers(&root.path().join("a-link"));
+            other.join(".brain-c")
+        };
+
+        remove_leftovers(&dir);
+
+        assert!(goes.iter().all(|f| !f.exists()));
+        assert!(stays.iter().all(|f| f.exists()));
+        assert!(being_made.exists(), "a lock is being tried for");
+        assert!(deep.exists());
+        #[cfg(unix)]
+        assert!(outside.exists(), "a link is not followed");
+    }
+
     use super::*;
     use std::cell::Cell;
 

@@ -6,13 +6,23 @@ pub(crate) const PHONE: &str = "@s.whatsapp.net";
 pub(crate) const LID: &str = "@lid";
 const GROUP: &str = "@g.us";
 
-/// An id lowercased and without its `:device` part. Broadcasts, newsletters and anything else
-/// are not chats or people.
+/// The servers brain keeps, each with the one it is kept under: a hosted id is the same person's
+/// phone or LID.
+const SERVERS: [(&str, &str); 5] = [
+    (PHONE, PHONE),
+    ("@hosted", PHONE),
+    (LID, LID),
+    ("@hosted.lid", LID),
+    (GROUP, GROUP),
+];
+
+/// An id lowercased, without its `:device` part and under the server brain keeps it by.
+/// Broadcasts, newsletters and anything else are not chats or people.
 pub(crate) fn normalise(raw: &str) -> Option<String> {
     let raw = raw.trim().to_lowercase();
-    [PHONE, LID, GROUP].iter().find_map(|suffix| {
-        let user = raw.strip_suffix(suffix)?.split(':').next()?;
-        (!user.is_empty()).then(|| format!("{user}{suffix}"))
+    SERVERS.iter().find_map(|(server, kept)| {
+        let user = raw.strip_suffix(server)?.split(':').next()?;
+        (!user.is_empty()).then(|| format!("{user}{kept}"))
     })
 }
 

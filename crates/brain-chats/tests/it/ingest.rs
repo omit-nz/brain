@@ -812,12 +812,28 @@ fn a_second_delete_of_a_deleted_message_holds_nothing() {
 }
 
 #[test]
+fn a_hosted_id_is_the_persons_own() {
+    let hosted = crate::PHONE
+        .replace('@', ":99@")
+        .replace("s.whatsapp.net", "hosted");
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = brain_chats::Store::open(dir.path()).unwrap();
+    let both = vec![
+        crate::said(crate::PHONE, "a", "first"),
+        crate::said(&hosted, "b", "second"),
+    ];
+    store.apply(&crate::numbered(1, both)).unwrap();
+    let chats = store.chats().unwrap();
+    assert_eq!(chats.len(), 1);
+    assert_eq!(store.messages(&chats[0].id).unwrap().len(), 2);
+}
+
+#[test]
 fn a_chat_of_a_kind_not_kept_is_not_filed_under_the_person_it_names() {
     for jid in [
         "status@broadcast",
         "120000000000000001@newsletter",
         "120000000000000001@bot",
-        "120000000000000001@hosted",
         "120000000000000001@call",
     ] {
         let dir = tempfile::tempdir().unwrap();

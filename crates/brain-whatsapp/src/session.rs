@@ -20,7 +20,7 @@ pub fn claim(data_dir: &Path) -> io::Result<Option<Lock>> {
     brain_platform::fs::create_dir_private(data_dir)?;
     let held = lock(data_dir)?;
     if held.is_some() {
-        brain_platform::fs::remove_leftovers(data_dir)?;
+        brain_platform::fs::remove_leftovers(data_dir);
     }
     Ok(held)
 }

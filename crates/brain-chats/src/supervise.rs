@@ -331,7 +331,7 @@ impl Start for Program {
             return Ok(Unsent::Held);
         };
         // With the lock no one else writes here: what a killed rewrite left holds words.
-        remove_leftovers(&self.dir)?;
+        remove_leftovers(&self.dir);
         let events = Spool::open(&self.dir.join(SPOOL))?.hello(acked)?;
         Ok(Unsent::Spool(events, Some(lock)))
     }
