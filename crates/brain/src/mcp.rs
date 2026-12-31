@@ -1682,7 +1682,7 @@ impl Server {
                 .unwrap_or_else(|| s.name.as_deref().unwrap_or(&me));
             if let Some(at) = &a.at {
                 let tz = jiff::tz::TimeZone::system();
-                let held = scheduled::schedule(
+                let (held, unreached) = scheduled::schedule(
                     &vault,
                     &s.data,
                     &guard,
@@ -1704,6 +1704,9 @@ impl Server {
                     held.id,
                     scheduled::local(held.at, &tz)
                 );
+                if let Some(line) = unreached {
+                    reply.push_str(&format!("\n{line}"));
+                }
                 if !daemon::running(&s.dirs) {
                     reply.push_str("\nNothing will be posted until brain's daemon is running.");
                 }
@@ -1727,10 +1730,15 @@ impl Server {
                 fence_ref(p.id, &p.rel, &p.title, None)
             );
             for to in &p.copies {
-                reply.push_str(&format!("\nCopied to {to}, the room its addressee reads."));
+                reply.push_str(&format!(
+                    "\nCopied to {to}, the room a name on the post reads."
+                ));
             }
             for (to, why) in &p.failed {
                 reply.push_str(&format!("\nNot copied to {to}: {why}."));
+            }
+            for line in &p.said {
+                reply.push_str(&format!("\n{line}"));
             }
             Ok(reply)
         })
