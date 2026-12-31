@@ -3,15 +3,12 @@
 //! model could write only asks for the window.
 
 #[cfg(unix)]
+use brain_platform::clock::{Clock, SystemClock};
+use serde_json::json;
+#[cfg(unix)]
 use std::fs;
 use std::path::PathBuf;
 use std::process::Output;
-#[cfg(unix)]
-use std::time::Duration;
-
-#[cfg(unix)]
-use brain_platform::clock::{Clock, SystemClock};
-use serde_json::json;
 
 use super::Home;
 use super::confirm::{ASKED, lost, may_record};
@@ -45,6 +42,18 @@ fn said(out: &Output) -> String {
     String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr)
 }
 
+/// `brain confirm fence_loss` with no stand-in named and none refused, so the platform itself
+/// says whether there is a window.
+#[cfg(not(target_os = "macos"))]
+fn piped_on_the_platform(h: &Home, env: &[(&str, &str)]) -> Output {
+    h.brain()
+        .env_remove("BRAIN_TEST_DIALOG")
+        .args(["confirm", "fence_loss"])
+        .envs(env.iter().copied())
+        .output()
+        .unwrap()
+}
+
 /// A reply that tells the person of the window, and gives them no command to type.
 #[cfg(unix)]
 fn tells_of_the_window(said: &str) {
@@ -65,6 +74,8 @@ fn asking_with(h: &Home, stub: &str, more: &[(&str, &str)]) -> Daemon {
     let mut env = vec![
         ("BRAIN_TEST_DIALOG", stub),
         ("BRAIN_TEST_REQUEST_EVERY_MS", "50"),
+        ("BRAIN_TEST_FOLLOW_EVERY_MS", "100"),
+        ("BRAIN_TEST_LOOKS", "1"),
     ];
     env.extend_from_slice(more);
     let d = Daemon::start_with(h, &env);
@@ -90,10 +101,15 @@ fn clock_at(h: &Home, at: jiff::Timestamp) -> PathBuf {
     file
 }
 
-/// Long enough for the daemon to look for a request many times over.
+/// Waits for the daemon to have looked twice more, at what is left for it and at what it follows:
+/// the first of the two may have begun before what was just done.
 #[cfg(unix)]
-fn a_while() {
-    std::thread::sleep(Duration::from_millis(800));
+fn looks(d: &Daemon) {
+    for look in ["looked: poll", "looked: follow"] {
+        let count = || d.stderr().matches(look).count();
+        let then = count();
+        until(look, || count() >= then + 2, || d.stderr());
+    }
 }
 
 #[test]
@@ -169,11 +185,15 @@ fn the_tool_never_takes_the_yes_itself_even_beside_a_terminal() {
 #[test]
 fn a_window_answered_no_leaves_recording_paused() {
     let h = lost();
-    let d = asking(&h, &window(&h, "exit 1"));
-    let out = piped(&h, &[("BRAIN_TEST_DIALOG", &window(&h, "exit 1"))]);
+    let stub = window(&h, "exit 1");
+    let d = asking(&h, &stub);
+    let out = piped(&h, &[("BRAIN_TEST_DIALOG", &stub)]);
     assert!(out.status.success(), "{}", said(&out));
-    until("the window to open", || shown(&h).len() == 1, || d.stderr());
-    a_while();
+    until(
+        "the no to be kept",
+        || left_said(&h).is_some(),
+        || d.stderr(),
+    );
     assert_eq!(may_record(&h), DENY);
     assert!(h.run(&["status"]).contains(ASKED));
 }
@@ -182,8 +202,10 @@ fn a_window_answered_no_leaves_recording_paused() {
 #[test]
 fn a_window_that_fails_is_no_yes() {
     let h = lost();
-    let d = asking(&h, &window(&h, "exit 3"));
-    piped(&h, &[("BRAIN_TEST_DIALOG", &window(&h, "exit 3"))]);
+    let stub = window(&h, "exit 3");
+    let d = asking(&h, &stub);
+    let out = piped(&h, &[("BRAIN_TEST_DIALOG", &stub)]);
+    assert!(out.status.success(), "{}", said(&out));
     until(
         "the failure to be said",
         || d.stderr().contains("fence_loss: the window did not open"),
@@ -199,8 +221,12 @@ fn a_request_file_opens_the_window_and_is_never_the_answer() {
     let d = asking(&h, &window(&h, "exit 1"));
     fs::create_dir_all(request(&h).parent().unwrap()).unwrap();
     fs::write(request(&h), "yes").unwrap();
-    until("the window to open", || shown(&h).len() == 1, || d.stderr());
-    a_while();
+    until(
+        "the no to be kept",
+        || left_said(&h).is_some(),
+        || d.stderr(),
+    );
+    assert_eq!(shown(&h).len(), 1);
     assert_eq!(may_record(&h), DENY);
     assert!(!request(&h).exists(), "the request was left");
 }
@@ -209,28 +235,29 @@ fn a_request_file_opens_the_window_and_is_never_the_answer() {
 #[test]
 fn a_second_request_while_the_window_is_open_opens_no_second_window() {
     let h = lost();
-    let gate = h.home.path().join("answer");
-    let then = format!(
-        "n=0; while [ ! -f '{}' ] && [ $n -lt 600 ]; do sleep 0.05; n=$((n+1)); done; exit 1",
-        gate.display()
-    );
-    let stub = window(&h, &then);
+    let (gate, stub) = held(&h, 1);
     let d = asking(&h, &stub);
     let env = [("BRAIN_TEST_DIALOG", stub.as_str())];
     assert!(piped(&h, &env).status.success());
     until("the window to open", || shown(&h).len() == 1, || d.stderr());
     for _ in 0..2 {
         assert!(piped(&h, &env).status.success());
-        a_while();
+        until(
+            "the request to be dropped",
+            || !request(&h).exists(),
+            || d.stderr(),
+        );
     }
     assert_eq!(shown(&h).len(), 1, "a second window opened");
     fs::write(&gate, "").unwrap();
-    a_while();
-    assert_eq!(
-        shown(&h).len(),
-        1,
-        "a request made while it was open opened one later"
+    until(
+        "the no to be kept",
+        || left_said(&h).is_some(),
+        || d.stderr(),
     );
+    looks(&d);
+    assert_eq!(left_said(&h).as_deref(), Some("no"), "asked again later");
+    assert_eq!(shown(&h).len(), 1);
     assert_eq!(may_record(&h), DENY);
 }
 
@@ -256,10 +283,11 @@ fn with_no_daemon_the_yes_is_refused_and_recording_stays_paused() {
 fn with_no_window_the_yes_is_refused_and_recording_stays_paused() {
     let h = lost();
     let _daemon = daemon_lock(&h);
-    let out = piped(&h, &[]);
+    let out = piped_on_the_platform(&h, &[]);
     assert!(!out.status.success(), "{}", said(&out));
     assert!(!said(&out).contains(TAKEN), "{}", said(&out));
-    let (reply, failed) = Mcp::start(&h).text("confirm", json!({"target": "fence_loss"}));
+    let (reply, failed) = Mcp::start_without(&h, "BRAIN_TEST_DIALOG", &[])
+        .text("confirm", json!({"target": "fence_loss"}));
     assert!(failed, "{reply}");
     assert!(!reply.contains(TAKEN), "{reply}");
     assert!(!reply.contains(OPENED), "{reply}");
@@ -276,7 +304,7 @@ fn a_share_request_while_the_fence_window_is_open_waits_for_it() {
     assert!(piped(&h, &[("BRAIN_TEST_DIALOG", &stub)]).status.success());
     until("the window to open", || shown(&h).len() == 1, || d.stderr());
     super::share::leave(&h, "3-permanent", SystemClock.now());
-    a_while();
+    looks(&d);
     assert_eq!(
         shown(&h).len(),
         1,
@@ -437,7 +465,7 @@ fn the_cool_down_never_holds_the_person_at_a_terminal() {
 fn with_no_window_the_refusal_and_the_notice_name_the_terminal() {
     let h = lost();
     let _daemon = daemon_lock(&h);
-    let out = piped(&h, &[]);
+    let out = piped_on_the_platform(&h, &[]);
     assert_eq!(
         String::from_utf8_lossy(&out.stderr).trim_end(),
         "brain: brain cannot open a window on this computer, so it cannot take the person's yes \
@@ -463,10 +491,20 @@ type Who = (
 
 /// Not the person, though a terminal is there: a tool that names its caller id, by the flag or
 /// the launcher's variable, or a Claude Code session.
-const NOT_THE_PERSON: [Who; 3] = [
+const NOT_THE_PERSON: [Who; 5] = [
     ("--caller", &["--caller", "x"], &[]),
     ("BRAIN_CALLER", &[], &[("BRAIN_CALLER", "x")]),
     ("a session", &[], &[("CLAUDE_CODE_SESSION_ID", "s-1")]),
+    (
+        "a session no file could carry",
+        &[],
+        &[("CLAUDE_CODE_SESSION_ID", "s_1")],
+    ),
+    (
+        "an empty --caller beside BRAIN_CALLER",
+        &["--caller", ""],
+        &[("BRAIN_CALLER", "x")],
+    ),
 ];
 
 #[cfg(unix)]
@@ -532,6 +570,27 @@ fn with_a_caller_id_and_no_daemon_the_terminal_is_no_way_round_the_window() {
     );
 }
 
+/// Where no window would be seen the terminal decides, so it must be the person's.
+#[test]
+fn with_no_screen_a_caller_id_or_a_session_at_a_terminal_is_no_yes() {
+    let h = lost();
+    let stub = h.home.path().join("no-window");
+    for (who, args, env) in NOT_THE_PERSON {
+        let out = h
+            .brain()
+            .args(args)
+            .args(["confirm", "fence_loss"])
+            .env("BRAIN_TEST_TERMINAL", "1")
+            .env("BRAIN_TEST_DIALOG", &stub)
+            .env("BRAIN_TEST_NO_SCREEN", "1")
+            .envs(env.iter().copied())
+            .output()
+            .unwrap();
+        assert!(!out.status.success(), "{who}: {}", said(&out));
+        assert_eq!(may_record(&h), DENY, "{who} was taken as the person");
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn the_reply_does_not_say_the_window_is_up_before_it_is() {
@@ -574,7 +633,7 @@ fn a_reply_in_the_cool_down_says_the_window_is_not_opened_again_for_now() {
         said(&out)
     );
     until("the request to go", || !request(&h).exists(), || d.stderr());
-    a_while();
+    looks(&d);
     assert_eq!(shown(&h).len(), 1, "a window opened in the cool-down");
 }
 
@@ -689,10 +748,10 @@ fn an_answered_window_is_not_said_as_lost_after_a_restart() {
     assert!(!status.contains("brain restarted"), "{status}");
 }
 
-/// A Mac reached over ssh cannot show the window, and the terminal is the one way left there.
+/// Where a window can be seen, one that did not open is a no, never a way back to typing.
 #[cfg(unix)]
 #[test]
-fn a_window_that_did_not_open_names_the_terminal() {
+fn a_window_that_did_not_open_offers_no_typed_way() {
     let h = lost();
     let stub = window(&h, "exit 3");
     let d = asking(&h, &stub);
@@ -706,10 +765,55 @@ fn a_window_that_did_not_open_names_the_terminal() {
     let (reply, failed) =
         Mcp::start_with(&h, &env).text("confirm", json!({"target": "fence_loss"}));
     assert!(!failed, "{reply}");
-    assert!(
-        reply.contains("typing `brain confirm fence_loss` in a terminal on this computer"),
-        "{reply}"
+    assert!(reply.contains(NOT_OPENED), "{reply}");
+    assert!(!reply.contains("brain confirm"), "{reply}");
+}
+
+#[cfg(unix)]
+#[test]
+fn where_a_window_can_be_seen_a_typed_yes_only_opens_it() {
+    let h = lost();
+    let (answer, stub) = held_window(&h);
+    let d = asking(&h, &stub);
+    let typed = [
+        ("BRAIN_TEST_DIALOG", stub.as_str()),
+        ("BRAIN_TEST_TERMINAL", "1"),
+    ];
+    let out = piped(&h, &typed);
+    assert!(out.status.success(), "{}", said(&out));
+    tells_of_the_window(&said(&out));
+    until("the window to open", || shown(&h).len() == 1, || d.stderr());
+    assert_eq!(may_record(&h), DENY, "the typed yes was taken");
+    fs::write(&answer, "").unwrap();
+    until(
+        "the click to be the yes",
+        || may_record(&h) == ALLOW,
+        || d.stderr(),
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn with_no_screen_a_typed_yes_counts_and_no_window_opens() {
+    let h = lost();
+    let stub = window(&h, "exit 0");
+    let none = [("BRAIN_TEST_NO_SCREEN", "1")];
+    let d = asking_with(&h, &stub, &none);
+    let env = [
+        ("BRAIN_TEST_DIALOG", stub.as_str()),
+        ("BRAIN_TEST_NO_SCREEN", "1"),
+    ];
+    let piped_out = piped(&h, &env);
+    assert!(!piped_out.status.success(), "{}", said(&piped_out));
+    fs::create_dir_all(request(&h).parent().unwrap()).unwrap();
+    fs::write(request(&h), "").unwrap();
+    until("the request to go", || !request(&h).exists(), || d.stderr());
+    looks(&d);
+    assert!(shown(&h).is_empty(), "a window opened with no screen");
+    assert_eq!(may_record(&h), DENY);
+    let out = piped(&h, &[env[0], env[1], ("BRAIN_TEST_TERMINAL", "1")]);
+    assert!(said(&out).contains(TAKEN), "{}", said(&out));
+    assert_eq!(may_record(&h), ALLOW);
 }
 
 /// With no window to fall back on, a terminal that is not the person's is told why, not told to
@@ -725,6 +829,7 @@ fn with_no_window_a_terminal_that_is_not_the_persons_is_told_why() {
             .args(args)
             .args(["confirm", "fence_loss"])
             .env("BRAIN_TEST_TERMINAL", "1")
+            .env_remove("BRAIN_TEST_DIALOG")
             .envs(env.iter().copied())
             .output()
             .unwrap();
@@ -735,8 +840,8 @@ fn with_no_window_a_terminal_that_is_not_the_persons_is_told_why() {
         assert_eq!(may_record(&h), DENY, "{who} was taken as the person");
     }
     let env = [("BRAIN_TEST_TERMINAL", "1")];
-    let (reply, failed) =
-        Mcp::start_with(&h, &env).text("confirm", json!({"target": "fence_loss"}));
+    let (reply, failed) = Mcp::start_without(&h, "BRAIN_TEST_DIALOG", &env)
+        .text("confirm", json!({"target": "fence_loss"}));
     assert!(failed, "{reply}");
     assert!(!reply.contains("CLAUDE_CODE_SESSION_ID"), "{reply}");
 }
@@ -764,11 +869,11 @@ fn a_folder_where_the_request_goes_is_cleared_and_the_next_request_asks() {
 #[cfg(unix)]
 fn waits_for_the_fence_window(h: &Home, text: &str, due: impl FnOnce(&Home)) {
     let (answer, stub) = held_window(h);
-    let d = asking_with(h, &stub, &[("BRAIN_TEST_FOLLOW_EVERY_MS", "100")]);
+    let d = asking(h, &stub);
     assert!(piped(h, &[("BRAIN_TEST_DIALOG", &stub)]).status.success());
     until("the window to open", || shown(h).len() == 1, || d.stderr());
     due(h);
-    a_while();
+    looks(&d);
     assert_eq!(shown(h).len(), 1, "a window opened over the fence window");
     fs::write(&answer, "").unwrap();
     until("the other window", || shown(h).len() == 2, || d.stderr());
@@ -799,6 +904,8 @@ fn an_hours_question_while_the_fence_window_is_open_waits_for_it() {
 }
 
 #[cfg(unix)]
+const TITLE_ASKED: &str = "Record people again?";
+#[cfg(unix)]
 const NAMES_ASKED: &str = "Forget removed names?|1 name that brain checked for";
 
 #[cfg(unix)]
@@ -822,15 +929,16 @@ fn a_fence_request_while_the_names_window_is_open_waits_for_it() {
     let h = lost();
     super::names::name_goes(&h);
     let (answer, stub) = held_window(&h);
-    let d = asking_with(&h, &stub, &[]);
+    let d = asking(&h, &stub);
     ask_about_names(&h);
     until("the names window", || shown(&h).len() == 1, || d.stderr());
     assert!(piped(&h, &[("BRAIN_TEST_DIALOG", &stub)]).status.success());
-    a_while();
+    looks(&d);
     assert_eq!(shown(&h).len(), 1, "a window opened over the names window");
     fs::write(&answer, "").unwrap();
     until("the fence window", || shown(&h).len() == 2, || d.stderr());
     assert!(shown(&h)[0].starts_with(&format!("run|{NAMES_ASKED}")));
+    assert!(shown(&h)[1].starts_with(&format!("run|{TITLE_ASKED}|")));
 }
 
 /// A window is about the loss it was opened for: its yes answers no loss that came since.
@@ -850,8 +958,14 @@ fn a_yes_in_the_window_answers_only_the_loss_it_was_shown_for() {
         )
         .unwrap();
     fs::write(&answer, "").unwrap();
-    a_while();
-    a_while();
+    until(
+        "the yes to be found stale",
+        || {
+            d.stderr()
+                .contains("the loss the window was about no longer waits")
+        },
+        || d.stderr(),
+    );
     assert_eq!(may_record(&h), DENY, "a loss not yet shown was answered");
     assert!(h.run(&["status"]).contains(ASKED), "{}", d.stderr());
 }
@@ -940,8 +1054,8 @@ fn nothing_is_removed_through_a_linked_requests_folder() {
     let requests = h.home.path().join("data/requests");
     let _ = fs::remove_dir_all(&requests);
     std::os::unix::fs::symlink(&elsewhere, &requests).unwrap();
-    let _d = asking(&h, &window(&h, "exit 1"));
-    a_while();
+    let d = asking(&h, &window(&h, "exit 1"));
+    looks(&d);
     assert!(kept.exists(), "removed through the link");
     assert!(shown(&h).is_empty(), "asked through the link");
 }
@@ -985,7 +1099,7 @@ fn an_unseen_result_stands_through_the_cool_down() {
         );
         assert!(piped(&h, &env).status.success());
         until("the request to go", || !request(&h).exists(), || d.stderr());
-        a_while();
+        looks(&d);
         let status = typed_status(&h);
         assert!(status.contains(result), "{status}");
     }
@@ -1046,7 +1160,14 @@ fn a_request_that_cannot_be_removed_marks_no_window_open() {
     let shut = request(&h).join("shut");
     fs::create_dir_all(&shut).unwrap();
     fs::write(shut.join("file"), "").unwrap();
+    struct Reopen(PathBuf);
+    impl Drop for Reopen {
+        fn drop(&mut self) {
+            let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o700));
+        }
+    }
     fs::set_permissions(&shut, fs::Permissions::from_mode(0o000)).unwrap();
+    let reopen = Reopen(shut.clone());
     // One look only, so what it left is read with no other under way.
     let once = [("BRAIN_TEST_REQUEST_EVERY_MS", "600000")];
     let d = asking_with(&h, &stub, &once);
@@ -1060,11 +1181,151 @@ fn a_request_that_cannot_be_removed_marks_no_window_open() {
         .meta("fence_loss.open")
         .unwrap();
     drop(d);
-    fs::set_permissions(&shut, fs::Permissions::from_mode(0o700)).unwrap();
+    drop(reopen);
     fs::remove_dir_all(request(&h)).unwrap();
     assert_eq!(open.unwrap_or_default(), "", "marked open with no window");
     assert_eq!(shown(&h).len(), 1, "a window opened");
     let _d = asking(&h, &stub);
     let status = typed_status(&h);
     assert!(status.contains(SAID_NO), "{status}");
+}
+
+/// The window `open` makes due is answered before the fence window, asked for meanwhile, opens.
+#[cfg(unix)]
+fn the_fence_window_waits_for(h: &Home, text: &str, open: impl FnOnce(&Home)) {
+    let (answer, stub) = held(h, 1);
+    let d = asking(h, &stub);
+    open(h);
+    until("the other window", || shown(h).len() == 1, || d.stderr());
+    assert!(shown(h)[0].contains(&format!("|{text}")), "{:?}", shown(h));
+    assert!(piped(h, &[("BRAIN_TEST_DIALOG", &stub)]).status.success());
+    looks(&d);
+    assert_eq!(shown(h).len(), 1, "the fence window opened over another");
+    fs::write(&answer, "").unwrap();
+    until("the fence window", || shown(h).len() == 2, || d.stderr());
+    assert!(shown(h)[1].starts_with(&format!("run|{TITLE_ASKED}|")));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_fence_request_while_the_share_window_is_open_waits_for_it() {
+    the_fence_window_waits_for(&lost(), "Share these notes?", |h| {
+        super::share::leave(h, "3-permanent", SystemClock.now());
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn a_fence_request_while_the_memory_trim_window_is_open_waits_for_it() {
+    let claude = super::memory_trim::Claude::new(200);
+    let projects = claude.projects.path().to_str().unwrap();
+    the_fence_window_waits_for(&lost(), "Claude Code only loads", |h| {
+        h.run(&["memory", "follow", projects]);
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn a_fence_request_while_the_hours_window_is_open_waits_for_it() {
+    let h = lost();
+    h.run(&["clients"]);
+    the_fence_window_waits_for(
+        &h,
+        "Let brain keep track",
+        super::clients::window::name_a_capture,
+    );
+}
+
+/// A trim question left on screen after memory is no longer followed holds no window back once
+/// it is answered.
+#[cfg(unix)]
+#[test]
+fn an_answered_trim_window_holds_nothing_back_once_memory_is_unfollowed() {
+    let claude = super::memory_trim::Claude::new(200);
+    let h = lost();
+    let (answer, stub) = held(&h, 1);
+    let d = asking(&h, &stub);
+    h.run(&["memory", "follow", claude.projects.path().to_str().unwrap()]);
+    until("the trim window", || shown(&h).len() == 1, || d.stderr());
+    h.run(&["memory", "unfollow"]);
+    fs::write(&answer, "").unwrap();
+    assert!(piped(&h, &[("BRAIN_TEST_DIALOG", &stub)]).status.success());
+    until("the fence window", || shown(&h).len() == 2, || d.stderr());
+}
+
+/// A request about a loss that came while a window was open is asked once that window closes,
+/// whatever the window was answered.
+#[cfg(unix)]
+#[test]
+fn a_request_about_a_later_loss_is_not_dropped_with_the_open_window() {
+    let h = lost();
+    let (answer, stub) = held(&h, 1);
+    let d = asking(&h, &stub);
+    let env = [("BRAIN_TEST_DIALOG", stub.as_str())];
+    assert!(piped(&h, &env).status.success());
+    until("the window to open", || shown(&h).len() == 1, || d.stderr());
+    rusqlite::Connection::open(h.store_db())
+        .unwrap()
+        .execute(
+            "INSERT OR REPLACE INTO meta(key, value) VALUES ('notice.fence_loss.id', 'later')",
+            [],
+        )
+        .unwrap();
+    assert!(piped(&h, &env).status.success());
+    looks(&d);
+    assert!(request(&h).exists(), "the request was dropped");
+    fs::write(&answer, "").unwrap();
+    until("the second window", || shown(&h).len() == 2, || d.stderr());
+}
+
+/// A result the store is too busy to mark is still shown, and shown again the next time.
+#[cfg(unix)]
+#[test]
+fn a_result_that_cannot_be_marked_is_still_said() {
+    let h = lost();
+    let stub = window(&h, "exit 1");
+    let d = asking(&h, &stub);
+    assert!(piped(&h, &[("BRAIN_TEST_DIALOG", &stub)]).status.success());
+    until(
+        "the no to be kept",
+        || left_said(&h).is_some(),
+        || d.stderr(),
+    );
+    drop(d);
+    let store = rusqlite::Connection::open(h.store_db()).unwrap();
+    store.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let status = typed_status(&h);
+    assert!(status.contains(SAID_NO), "{status}");
+    store.execute_batch("ROLLBACK").unwrap();
+    let again = typed_status(&h);
+    assert!(again.contains(SAID_NO), "{again}");
+}
+
+/// What comes of this request is never told in its own reply as what came of the last.
+#[cfg(unix)]
+#[test]
+fn a_reply_never_tells_its_own_result_as_the_last() {
+    let h = lost();
+    let stub = window(&h, "exit 3");
+    let d = asking(&h, &stub);
+    let gate = h.home.path().join("gate");
+    fs::write(&gate, "").unwrap();
+    let child = h
+        .command()
+        .args(["confirm", "fence_loss"])
+        .env("BRAIN_TEST_DIALOG", &stub)
+        .env("BRAIN_TEST_FENCE_ASKED_GATE", &gate)
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let waiting = h.home.path().join("gate.waiting");
+    until("the request to be left", || waiting.exists(), String::new);
+    until(
+        "what comes of it",
+        || left_said(&h).is_some(),
+        || d.stderr(),
+    );
+    fs::remove_file(&waiting).unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(!said(&out).contains("Last time"), "{}", said(&out));
 }

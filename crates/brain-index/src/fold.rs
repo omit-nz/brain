@@ -1300,6 +1300,16 @@ pub(crate) fn fail_closed(
     if !union_lost(data, conn)? {
         shut(conn)?;
     }
+    // A copy can bring back an older loss's id, or a notice with none, and a window opened for
+    // another loss must not answer this one.
+    let waits: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM meta WHERE key = 'notice.fence_loss')",
+        [],
+        |r| r.get(0),
+    )?;
+    if waits {
+        fresh_loss_id(conn)?;
+    }
     Ok(())
 }
 
@@ -1307,7 +1317,11 @@ pub(crate) fn fail_closed(
 /// was said of an earlier loss. It stands until the person answers it.
 fn say_lost(conn: &Connection) -> rusqlite::Result<()> {
     store::raise_anew(conn, store::FENCE_LOSS, lost_notice(dialog::supported()))?;
-    // Random, since a record made anew has no count to go on from.
+    fresh_loss_id(conn)
+}
+
+/// Random, since a record made anew has no count to go on from.
+fn fresh_loss_id(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute(
         "INSERT OR REPLACE INTO meta(key, value) VALUES (?1, lower(hex(randomblob(16))))",
         [store::FENCE_LOSS_ID],

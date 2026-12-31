@@ -3835,6 +3835,35 @@ fn acknowledging_fence_loss_allows_facts_again() {
     assert_eq!(asked(&f, &sam()), Verdict::Allow);
 }
 
+const OPEN: &str = "fence_loss.open";
+
+/// A stop after the yes must not leave the answered window on record as open.
+#[test]
+fn a_yes_for_a_shown_loss_empties_the_window_mark_with_it() {
+    let f = told_since_the_copy();
+    lose_store(&f);
+    lose_mirror(&f);
+    start(&f);
+    let loss = loss_waiting(&open_store(&f)).unwrap().unwrap();
+    open_store(&f).set_meta(OPEN, "open x").unwrap();
+    assert!(acknowledge_loss_shown(&open_store(&f), &loss, OPEN).unwrap());
+    assert_eq!(open_store(&f).meta(OPEN).unwrap().as_deref(), Some(""));
+}
+
+/// A loss brought back with the copy beside the words is not the one an earlier window was about.
+#[test]
+fn a_loss_brought_back_gets_an_id_of_its_own() {
+    let f = told_since_the_copy();
+    lose_store(&f);
+    lose_mirror(&f);
+    start(&f);
+    let first = loss_waiting(&open_store(&f)).unwrap().unwrap();
+    lose_store(&f);
+    start(&f);
+    let again = loss_waiting(&open_store(&f)).unwrap().unwrap();
+    assert!(!again.is_empty() && again != first, "{first} {again}");
+}
+
 /// A yes given for one loss is no yes to a loss that came after it.
 #[test]
 fn a_yes_for_a_shown_loss_leaves_a_later_one_waiting() {
@@ -3849,11 +3878,11 @@ fn a_yes_for_a_shown_loss_leaves_a_later_one_waiting() {
     let later = loss_waiting(&open_store(&f)).unwrap().unwrap();
     assert!(!first.is_empty() && first != later, "{first} {later}");
 
-    assert!(!acknowledge_loss_shown(&open_store(&f), &first).unwrap());
+    assert!(!acknowledge_loss_shown(&open_store(&f), &first, OPEN).unwrap());
     assert_eq!(asked(&f, &sam()), Verdict::Declined);
     assert_eq!(unsaid(&f), BOTH_DOORS);
 
-    assert!(acknowledge_loss_shown(&open_store(&f), &later).unwrap());
+    assert!(acknowledge_loss_shown(&open_store(&f), &later, OPEN).unwrap());
     assert_eq!(asked(&f, &sam()), Verdict::Allow);
     assert_eq!(loss_waiting(&open_store(&f)).unwrap(), None);
 }

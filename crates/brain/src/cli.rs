@@ -56,6 +56,7 @@ use crate::slips;
 use crate::usage;
 use crate::work_cmd;
 use crate::zernio;
+use brain_platform::dialog;
 
 #[derive(Parser)]
 #[command(
@@ -1002,7 +1003,10 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
     };
     // A launcher's variable names the caller of a command; a server or listener takes only its flag.
     let flag = cli.caller;
-    let asking = flag.clone().or_else(|| std::env::var("BRAIN_CALLER").ok());
+    let asking = flag
+        .clone()
+        .filter(|id| !id.is_empty())
+        .or_else(|| std::env::var("BRAIN_CALLER").ok());
     let asking = asking.as_deref();
     match cli.command {
         Command::Init { me, vault } => init(dirs, me, vault),
@@ -1055,10 +1059,10 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             usage::count(&dirs.data, today, Event::Correction, Some(Door::Cli));
             Ok(())
         }
-        // Only a person's yes: typed by them at a terminal, or else their click in the daemon's
-        // window. A caller id or a session at a terminal is not the person.
+        // Only a person's yes: their click in the daemon's window, and where no window would be
+        // seen, what they type at a terminal. A caller id or a session there is not the person.
         Command::Confirm { target } if target == store::FENCE_LOSS => {
-            let said = if callers::person_typing(asking) {
+            let said = if !dialog::can_show() && callers::person_typing(asking) {
                 capture::accept_fence_loss(&dirs.data)?.to_string()
             } else {
                 let no_window = if callers::at_terminal() {
@@ -2875,8 +2879,12 @@ fn status(
     // A store that cannot be read is named further down.
     lines.extend(share::last_failure(dirs).ok().flatten());
     // Said until the person has seen it typed: what came of the last fence_loss request.
-    let seen = callers::person_typing(asking);
-    lines.extend(fence_loss::said(dirs, seen).map(|said| format!("fence_loss: {said}")));
+    let fence = fence_loss::said(dirs);
+    lines.extend(
+        fence
+            .iter()
+            .map(|fence| format!("fence_loss: {}", fence.text)),
+    );
     lines.extend(mark);
     for (reason, n) in &s.skipped {
         lines.push(format!("skipped, {reason}: {n}"));
@@ -2956,6 +2964,11 @@ fn status(
     }
     println!("{}", terminal(&lines.join("\n")));
     said();
+    if let Some(fence) = fence.filter(|_| callers::person_typing(asking))
+        && let Err(e) = fence.seen(dirs)
+    {
+        eprintln!("{}", terminal(&format!("{e:#}")));
+    }
     Ok(())
 }
 

@@ -395,6 +395,9 @@ impl Trimmer {
         another_window: bool,
     ) -> anyhow::Result<Option<String>> {
         let Some(followed) = Config::load(dirs)?.memory.projects else {
+            // Nothing to ask about any more: an answered window must not hold the others back.
+            self.asking
+                .take_if(|a| !matches!(a.answer.try_recv(), Err(TryRecvError::Empty)));
             return Ok(None);
         };
         let Some(_held) = Lock::try_acquire(&dirs.data.join(LOCK))? else {

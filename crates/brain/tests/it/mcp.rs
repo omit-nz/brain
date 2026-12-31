@@ -47,6 +47,13 @@ impl Mcp {
         Mcp::spawn(h, env, &[])
     }
 
+    /// `start`, with one variable the test harness sets left unset.
+    #[cfg(not(target_os = "macos"))]
+    pub(crate) fn start_without(h: &Home, unset: &str, env: &[(&str, &str)]) -> Mcp {
+        let exe = crate::built();
+        Mcp::launch(&exe, h, "claude-code", env, &[], "mcp.err", Some(unset))
+    }
+
     /// `start` with `brain mcp --as <name>`.
     pub(crate) fn start_as(h: &Home, name: &str) -> Mcp {
         Mcp::spawn(h, &[], &["--as", name])
@@ -64,7 +71,7 @@ impl Mcp {
     /// `start_with`, the server's stderr going to `err` in the brain home so that servers started
     /// together each keep their own.
     pub(crate) fn start_logging(h: &Home, env: &[(&str, &str)], err: &str) -> Mcp {
-        Mcp::launch(&crate::built(), h, "claude-code", env, &[], err)
+        Mcp::launch(&crate::built(), h, "claude-code", env, &[], err, None)
     }
 
     /// `through`, running the brain at `exe`.
@@ -75,7 +82,7 @@ impl Mcp {
         env: &[(&str, &str)],
         extra: &[&str],
     ) -> Mcp {
-        Mcp::launch(exe, h, door, env, extra, "mcp.err")
+        Mcp::launch(exe, h, door, env, extra, "mcp.err", None)
     }
 
     fn launch(
@@ -85,6 +92,7 @@ impl Mcp {
         env: &[(&str, &str)],
         extra: &[&str],
         err: &str,
+        unset: Option<&str>,
     ) -> Mcp {
         crate::seed_models_for_runtime(h.home.path(), env);
         let runtime = env.iter().any(|(k, _)| *k == "ORT_DYLIB_PATH");
@@ -95,7 +103,11 @@ impl Mcp {
         } else {
             err.to_string()
         };
-        let mut child = crate::confined(exe, h.user.path())
+        let mut command = crate::confined(exe, h.user.path());
+        if let Some(unset) = unset {
+            command.env_remove(unset);
+        }
+        let mut child = command
             .args(["mcp", "--door", door])
             .args(extra)
             .env("BRAIN_HOME", h.home.path())

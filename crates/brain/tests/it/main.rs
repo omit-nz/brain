@@ -157,6 +157,7 @@ pub(crate) fn confined(program: &Path, user: &Path) -> std::process::Command {
 }
 
 /// What `c` printed, failing the test when it has not ended within 20 seconds or did not succeed.
+/// Its pipes are read once it has ended, so it is for a command that prints a few lines.
 pub(crate) fn printed_within_a_limit(mut c: std::process::Command) -> String {
     let mut child = c
         .stdout(std::process::Stdio::piped())

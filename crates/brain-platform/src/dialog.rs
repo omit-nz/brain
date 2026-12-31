@@ -104,6 +104,48 @@ pub fn can_ask() -> bool {
     !none_in_tests() && (supported() || stand_in().is_some())
 }
 
+/// What macOS names, as vendor and model, the display it makes up for a Mac that has none.
+const MADE_UP: (u32, u32) = (u32::from_be_bytes(*b"unkn"), u32::from_be_bytes(*b"virt"));
+
+/// Whether one of `displays`, each a vendor and a model, is a screen a person could look at.
+fn any_screen(displays: &[(u32, u32)]) -> bool {
+    displays.iter().any(|display| *display != MADE_UP)
+}
+
+/// Whether a screen is connected, asleep or not. What the system will not say counts as one, so
+/// that a failed read never lets a typed yes count.
+#[cfg(target_os = "macos")]
+fn screen() -> bool {
+    use objc2_core_graphics::{
+        CGDisplayModelNumber, CGDisplayVendorNumber, CGError, CGGetOnlineDisplayList,
+    };
+    let mut ids = [0; 32];
+    let mut count = 0;
+    // SAFETY: `ids` has room for the 32 named, and both outlive the call.
+    let read = unsafe { CGGetOnlineDisplayList(32, ids.as_mut_ptr(), &mut count) };
+    if read != CGError::Success {
+        return true;
+    }
+    let displays: Vec<_> = ids
+        .iter()
+        .take(count as usize)
+        .map(|&id| (CGDisplayVendorNumber(id), CGDisplayModelNumber(id)))
+        .collect();
+    any_screen(&displays)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn screen() -> bool {
+    any_screen(&[])
+}
+
+/// Whether a window would be seen: `can_ask`, and a screen to show it on. A debug build's
+/// stand-in window has a screen unless `BRAIN_TEST_NO_SCREEN` is set.
+pub fn can_show() -> bool {
+    let without = cfg!(debug_assertions) && std::env::var_os("BRAIN_TEST_NO_SCREEN").is_some();
+    can_ask() && !without && (stand_in().is_some() || screen())
+}
+
 /// A window of words is not the file builder's: the recovery kit and a code are in no file and no
 /// argument, so `Show` and `Type` go to `osascript_window`, which reads them on standard input.
 fn refused() -> io::Error {
@@ -248,6 +290,15 @@ mod tests {
 
     /// A window left unanswered gives up after 300 seconds; osascript then says -128, as for a
     /// close, and that is a no, never a yes or an error.
+    #[test]
+    fn the_display_made_up_for_a_mac_with_none_is_no_screen() {
+        let real = (1552, 41057);
+        assert!(!any_screen(&[]));
+        assert!(!any_screen(&[MADE_UP]));
+        assert!(any_screen(&[real]));
+        assert!(any_screen(&[MADE_UP, real]));
+    }
+
     #[test]
     fn a_window_that_gives_up_is_a_no() {
         for ask in [

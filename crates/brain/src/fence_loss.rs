@@ -1,6 +1,7 @@
 //! The person's yes to the `fence_loss` notice, which lets brain record people again. Only a
-//! person gives it: at a terminal, or by a click in a window the daemon opens. A request, which a
-//! model or a pipe can leave, only asks the daemon to open that window; it is never the answer.
+//! person gives it: by a click in a window the daemon opens, and where no window would be seen, at
+//! a terminal. A request, which a model or a pipe can leave, only asks the daemon to open that
+//! window; it is never the answer.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -51,8 +52,8 @@ pub const NOT_THEIR_TERMINAL: &str = "brain cannot open a window on this compute
 pub const NO_DAEMON: &str = "brain's background updating is not running, so it cannot ask the \
     person on their screen, and nobody is recorded. Say so in plain words.";
 
-/// How long after a window that gave no yes no other one opens, so a request left over and over
-/// cannot keep asking. Kept in the daemon's memory; the terminal is never held by it.
+/// How long after a window that gave no yes no other one opens about the same loss, so a request
+/// left over and over cannot keep asking. Kept in the daemon's memory.
 const QUIET: SignedDuration = SignedDuration::from_mins(10);
 
 /// What came of a request that brought no yes.
@@ -81,8 +82,8 @@ impl Said {
         match self {
             Said::No => "the person did not say yes in the window, so recording stays paused",
             Said::NotOpened => {
-                "the window did not open, so recording stays paused; the person can also say yes \
-                 by typing `brain confirm fence_loss` in a terminal on this computer"
+                "the window did not open, so recording stays paused; brain can ask again in 10 \
+                 minutes"
             }
             Said::AskedAlready => {
                 "brain was asked again within 10 minutes of a window that brought no yes, so it \
@@ -114,31 +115,46 @@ pub fn ask(
         loss_waiting(&Store::open(&dirs.data)?)?.is_some(),
         NONE_WAITING
     );
-    ensure!(dialog::can_ask(), no_window);
+    ensure!(dialog::can_show(), no_window);
     if !daemon::running(dirs) {
         bail!(no_daemon());
     }
+    // Read before the request is left, so what comes of this one is never told as the last. Not
+    // used up here: whoever asks is not the person.
+    let last = said(dirs);
     let rel = Path::new(REQUESTS).join(REQUEST);
     write_atomic(&dirs.data, &rel, b"", Privacy::Private)?;
-    // Not used up here: whoever asks is not the person.
-    Ok(match said(dirs, false) {
-        Some(said) => format!("Last time: {said}.\n{ASKED}"),
+    wait_at_gate("BRAIN_TEST_FENCE_ASKED_GATE");
+    Ok(match last {
+        Some(last) => format!("Last time: {}.\n{ASKED}", last.text),
         None => ASKED.to_string(),
     })
 }
 
 /// What came of the last request that brought no yes, while the loss it was about still waits.
-/// `seen` when the person is the one told: it is not said again then.
-pub fn said(dirs: &Dirs, seen: bool) -> Option<&'static str> {
+pub fn said(dirs: &Dirs) -> Option<Kept> {
     let store = Store::open(&dirs.data).ok()?;
     let waits = loss_waiting(&store).ok()??;
     let (said, value) = kept(&store, &waits).ok()??;
-    if seen {
+    Some(Kept {
+        text: said.text(),
+        value,
+    })
+}
+
+/// A result, to be marked once the person has been shown it.
+pub struct Kept {
+    pub text: &'static str,
+    value: String,
+}
+
+impl Kept {
+    /// Says it no more. Only this one: the daemon may have kept another since.
+    pub fn seen(&self, dirs: &Dirs) -> anyhow::Result<()> {
         wait_at_gate("BRAIN_TEST_FENCE_SAID_GATE");
-        // Only what is said here: the daemon may have kept another result since.
-        store.clear_meta(SAID, &value).ok()?;
+        Store::open(&dirs.data)?.clear_meta(SAID, &self.value)?;
+        Ok(())
     }
-    Some(said.text())
 }
 
 /// The result kept about the loss `about` and not yet seen, with the value that holds it.
@@ -210,9 +226,8 @@ impl Owed {
         let store = Store::open(&dirs.data)?;
         match self.outcome {
             Outcome::Yes => {
-                let taken = acknowledge_loss_shown(&store, &self.about)?;
-                store.set_meta(OPEN, "")?;
-                if !taken {
+                if !acknowledge_loss_shown(&store, &self.about, OPEN)? {
+                    store.set_meta(OPEN, "")?;
                     return Ok("fence_loss: the loss the window was about no longer waits".into());
                 }
             }
@@ -228,7 +243,8 @@ impl Owed {
 pub struct Turn {
     asking: Option<(String, Receiver<io::Result<Answer>>)>,
     owed: Option<Owed>,
-    quiet_until: Option<Timestamp>,
+    /// The loss whose window gave no yes, and until when it is not asked about again.
+    quiet: Option<(String, Timestamp)>,
 }
 
 impl Turn {
@@ -237,8 +253,9 @@ impl Turn {
     }
 
     /// One look at `now`, which never waits: the open window's answer, or else the window for a
-    /// waiting request. A request left while a window is open is dropped, so it opens no second
-    /// one, and so is one left within `QUIET` of a window that gave no yes. Opens nothing while
+    /// waiting request. A request left while a window is open about the same loss is dropped, so
+    /// it opens no second one, and so is one left within `QUIET` of a window that gave no yes
+    /// about that loss. Opens nothing while
     /// `another_window` is open. Says what came of a window.
     pub fn turn(
         &mut self,
@@ -249,8 +266,12 @@ impl Turn {
         if let Some((about, answer)) = self.asking.take() {
             let got = match answer.try_recv() {
                 Err(TryRecvError::Empty) => {
+                    // A request about a loss that came since waits for this window to close.
+                    let other = waiting(dirs)
+                        && loss_waiting(&Store::open(&dirs.data)?)?
+                            .is_some_and(|loss| loss != about);
                     self.asking = Some((about, answer));
-                    if waiting(dirs) {
+                    if !other && waiting(dirs) {
                         drop_request(dirs)?;
                     }
                     return Ok(None);
@@ -274,7 +295,7 @@ impl Turn {
                 ),
             };
             if matches!(outcome, Outcome::Not(_)) {
-                self.quiet_until = Some(now + QUIET);
+                self.quiet = Some((about.clone(), now + QUIET));
             }
             self.owed = Some(Owed {
                 about,
@@ -293,7 +314,7 @@ impl Turn {
         if another_window || !waiting(dirs) {
             return Ok(None);
         }
-        if !dialog::can_ask() {
+        if !dialog::can_show() {
             drop_request(dirs)?;
             return Ok(None);
         }
@@ -305,7 +326,11 @@ impl Turn {
             drop_request(dirs)?;
             return Ok(None);
         };
-        if self.quiet_until.is_some_and(|until| now < until) {
+        if self
+            .quiet
+            .as_ref()
+            .is_some_and(|(loss, until)| *loss == about && now < *until)
+        {
             // What the person has not seen yet says more than that it was asked again.
             if kept(&store, &about).context(busy)?.is_none() {
                 keep(&store, &about, Said::AskedAlready).context(busy)?;

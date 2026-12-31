@@ -61,7 +61,9 @@ pub fn is_person(id: Option<&str>, terminal: bool) -> bool {
 /// process's terminal, and not inside a Claude Code session, which the room also takes for not the
 /// person (`room::post`). A model driving a terminal with neither still passes.
 pub fn person_typing(id: Option<&str>) -> bool {
-    crate::push::session().is_none() && is_person(id, at_terminal())
+    // Any id at all, also one `push::session` would not take for a file name.
+    std::env::var_os("CLAUDE_CODE_SESSION_ID").is_none_or(|session| session.is_empty())
+        && is_person(id, at_terminal())
 }
 
 /// `id` as the first sixteen hex digits of its hash: what names a caller's staged folder and what

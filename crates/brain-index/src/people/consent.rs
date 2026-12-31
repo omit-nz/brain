@@ -152,20 +152,28 @@ pub fn acknowledge_loss(store: &Store) -> anyhow::Result<bool> {
 
 /// As `acknowledge_loss`, for the loss `loss_waiting` named `shown` and no other: `false`, and
 /// nothing changes, when another waits by now.
-pub fn acknowledge_loss_shown(store: &Store, shown: &str) -> anyhow::Result<bool> {
-    acknowledge(store, Some(shown))
+///
+/// `open` is the caller's mark of the window that was answered, emptied in the same commit so a
+/// stop cannot leave it saying that window is still open.
+pub fn acknowledge_loss_shown(store: &Store, shown: &str, open: &str) -> anyhow::Result<bool> {
+    acknowledge(store, Some((shown, open)))
 }
 
-fn acknowledge(store: &Store, shown: Option<&str>) -> anyhow::Result<bool> {
+fn acknowledge(store: &Store, shown: Option<(&str, &str)>) -> anyhow::Result<bool> {
     crate::sessions::fenced(&store.data, &store.conn, |_| {
         let waiting = waiting(&store.conn)?;
-        if waiting.is_none() || shown.is_some_and(|shown| waiting.as_deref() != Some(shown)) {
+        if waiting.is_none() || shown.is_some_and(|(shown, _)| waiting.as_deref() != Some(shown)) {
             return Ok(false);
         }
         store.withdraw(FENCE_LOSS)?;
         store
             .conn
             .execute("DELETE FROM meta WHERE key = ?1", [FENCE_LOSS_ID])?;
+        if let Some((_, open)) = shown {
+            store
+                .conn
+                .execute("UPDATE meta SET value = '' WHERE key = ?1", [open])?;
+        }
         Ok(true)
     })
 }
