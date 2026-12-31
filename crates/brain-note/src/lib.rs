@@ -14,6 +14,7 @@ mod no_ai;
 pub mod norm;
 mod note;
 mod prose;
+pub mod script;
 pub mod sharing;
 mod vault;
 

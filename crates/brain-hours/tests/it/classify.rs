@@ -22,7 +22,7 @@ fn monday() -> i64 {
     day_start("2026-12-07T10:00:00+13:00".parse().unwrap(), &tz()).as_millisecond()
 }
 
-fn client(id: &str, name: &str) -> DirectoryClient {
+pub(crate) fn client(id: &str, name: &str) -> DirectoryClient {
     DirectoryClient {
         id: id.into(),
         name: name.into(),
@@ -56,7 +56,13 @@ fn two() -> Directory {
     }
 }
 
-fn seg(app_type: AppType, title: &str, url: &str, from_min: i64, to_min: i64) -> Segment {
+pub(crate) fn seg(
+    app_type: AppType,
+    title: &str,
+    url: &str,
+    from_min: i64,
+    to_min: i64,
+) -> Segment {
     Segment {
         uid: "s1".into(),
         bundle_id: "test.app".into(),
@@ -79,7 +85,7 @@ fn typed_in(folder: &Path, branch: Option<&str>) -> Signals {
     }
 }
 
-fn placed(client: &str, project: Option<&str>, rule: Rule) -> Decision {
+pub(crate) fn placed(client: &str, project: Option<&str>, rule: Rule) -> Decision {
     Decision {
         client_id: Some(client.into()),
         project_id: project.map(String::from),
