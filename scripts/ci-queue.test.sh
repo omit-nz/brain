@@ -179,9 +179,12 @@ grep -qxF '    needs: mac-missed' <<<"$(section jobs mac-second)" || { echo "the
 # and nothing else about them, is conditioned on that system alone.
 # shellcheck disable=SC2016
 built=$(section jobs test | awk '/^    (  )?- /{on=0} $0 == "      - if: matrix.os == \047macos-15\047"{on=1} on')
-# shellcheck disable=SC2016
+# shellcheck disable=SC2016,SC1003  # the backslash is the workflow line's own
 for line in '        run: cargo build --locked -p brain' \
+  '          scripts/pack-release.sh aarch64-apple-darwin target/debug/brain "$release"' \
   '          scripts/build-pkg.sh "$release" 0.0.1 "$RUNNER_TEMP/brain.pkg"' \
+  '          python3 -I scripts/check-notices.py files \' \
+  '            "$RUNNER_TEMP/pkg/brain-component.pkg/Payload/Library/Application Support/nz.omit.brain/bin/brain-current"' \
   '          if lsbom "$RUNNER_TEMP/expanded/brain-component.pkg/Bom" | grep -q '"'"'/\._'"'"'; then' \
   '          installer -pkg "$RUNNER_TEMP/brain.pkg" -target CurrentUserHomeDirectory' \
   '          grep -q '"'"'added by brain.pkg'"'"' "$HOME/.zprofile"' \
@@ -372,7 +375,11 @@ unbuilt=$(awk -v sep="$sep" '
 expected=$(cat <<'ROWS'
 github.event_name == 'push' => id: queue
 steps.queue.outputs.proved != 'true' || steps.rust.outputs.cache-hit != 'true' => name: cargo-nextest
+runner.os == 'Windows' => id: toolset
+runner.os == 'Windows' => id: ort
 matrix.os != 'LINUX' && steps.queue.outputs.proved != 'true' => name: ONNX Runtime
+runner.os == 'Windows' && steps.queue.outputs.proved == 'true' && steps.ort.outputs.cache-hit != 'true' => run: scripts/fetch-ort.sh x86_64-pc-windows-msvc "$RUNNER_TEMP/ort"
+runner.os == 'Windows' && steps.ort.outputs.cache-hit != 'true' => uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
 matrix.os == 'windows-2025' => name: Temporary files on D
 matrix.os == 'windows-2025' => name: Perl for OpenSSL
 steps.queue.outputs.proved == 'true' && steps.rust.outputs.cache-hit != 'true' && matrix.os != 'ubuntu-24.04' => name: What the compile cache lacks
@@ -397,10 +404,11 @@ matrix.os == 'ubuntu-24.04' && steps.queue.outputs.proved != 'true' => run: carg
 matrix.os != 'windows-2025' && steps.queue.outputs.proved != 'true' => run: python3 -I scripts/slips-replay.test.py target/debug/brain
 steps.queue.outputs.proved != 'true' => run: cargo test --doc --workspace --locked
 matrix.os == 'ubuntu-24.04' => run: cargo check --locked --manifest-path crates/brain-seal/fuzz/Cargo.toml
-matrix.os == 'windows-2025' && steps.queue.outputs.proved != 'true' => run: |
-matrix.os == 'windows-2025' && steps.queue.outputs.proved != 'true' => python3 -I scripts/windows-runtime.py "$dir"
+matrix.os != 'macos-15' && steps.queue.outputs.proved != 'true' => name: Pack as the release does
+matrix.os != 'macos-15' && steps.queue.outputs.proved != 'true' => scripts/pack-release.sh "$target" "target/debug/$exe" "$RUNNER_TEMP/packed"
 matrix.os == 'macos-15' => run: cargo build --locked -p brain
 matrix.os == 'macos-15' => name: Build, check and install brain.pkg
+matrix.os == 'macos-15' => scripts/pack-release.sh aarch64-apple-darwin target/debug/brain "$release"
 matrix.os == 'macos-15' && steps.queue.outputs.proved != 'true' => name: Install brain.pkg over a running brain
 matrix.os == 'macos-15' => run: bash scripts/sign-macos.test.sh
 ROWS
@@ -410,7 +418,7 @@ expected=${expected/LINUX/ubuntu-24.04}
 found=$(awk -v sep="$sep" '
   /^$/ {first=1; next}
   {conditioned = index($0, sep) > 1; sub(sep, " => ")}
-  (first && conditioned) || /cargo (nextest|test)( |$)|\.test\.(py|sh)|scripts\/windows-runtime\.py/
+  (first && conditioned) || /cargo (nextest|test)( |$)|\.test\.(py|sh)|scripts\/pack-release\.sh/
   {first=0}' <<<"$steps")
 if [ "$found" != "$expected" ]; then
   echo "a test step does not carry its own condition (< expected, > found):" >&2
@@ -491,6 +499,27 @@ if grep -E '^[^#]*NEXTEST_(PROFILE|NO_TESTS)' "$ci" >&2; then
   exit 1
 fi
 
+# Stale crate notices must not merge, so a required job asks for them, in steps that cannot be passed over.
+required=$(awk '$0 == "  scripts:" {on=1;next} /^  [a-z-]+:$/{on=0} on' "$ci")
+for step in 'python3 -I scripts/check-notices.py crates' 'scripts/crate-notices.sh check'; do
+  grep -qxF "      - run: $step" <<<"$required" || { echo "the scripts job, a required check, does not run $step" >&2; exit 1; }
+done
+if grep -E '^ +(- )?(if|continue-on-error):' <<<"$required"; then
+  echo "a step of the scripts job can be passed over" >&2
+  exit 1
+fi
+# cargo-about is built from source, which takes over a minute, so the job keeps the built tool under
+# the version crate-notices.sh installs, and restores it before that script looks for it.
+about=$(sed -n 's/^version=//p' scripts/crate-notices.sh)
+# shellcheck disable=SC2016  # the ${{ }} is the workflow's, not the shell's
+kept='      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: target/cargo-about-'$about'
+          key: cargo-about-'$about'-${{ runner.os }}
+      - run: scripts/crate-notices.sh check'
+[[ "$(section jobs scripts | grep -v '^ *$')" == *"$kept"* ]] \
+  || { echo "the scripts job does not keep the built cargo-about under its version" >&2; exit 1; }
+
 # The title check needs a pull request's title, so it is that event's alone.
 grep -q "if: github.event_name == 'pull_request'" "$ci" || { echo "the title check is not held to pull_request" >&2; exit 1; }
 
@@ -557,6 +586,20 @@ if [ -z "${CI_YML:-}${HISTORY_YML:-}" ]; then
 &/' \
     '/^        run: cargo build --locked -p brain$/d; s/^        run: bash scripts\/sign-macos.test.sh$/&\
         run: cargo build --locked -p brain/' \
+    's/^      - run: python3 -I scripts\/check-notices.py crates$/  notices:\
+&/' \
+    's/^      - run: scripts\/crate-notices.sh check$/&\
+        continue-on-error: true/' \
+    's/^      - run: scripts\/crate-notices.sh check$/&\
+        if: false/' \
+    's/^      - run: scripts\/crate-notices.sh check$/& || true/' \
+    's/^          path: target\/cargo-about-.*/          path: target/' \
+    's/^          key: cargo-about-.*/          key: cargo-about-${{ runner.os }}/' \
+    '/^          scripts\/pack-release.sh "\$target" /d' \
+    '/^          scripts\/pack-release.sh aarch64-apple-darwin /d' \
+    '/^          python3 -I scripts\/check-notices.py files /d' \
+    '/^        run: scripts\/fetch-ort.sh x86_64-pc-windows-msvc /d' \
+    "s/proved == 'true' \&\& steps.ort.outputs.cache-hit/proved != 'true' \&\& steps.ort.outputs.cache-hit/" \
     's/^        run: bash scripts\/sign-macos.test.sh$/&\
       - run: cargo nextest run -p brain --locked --features team-sync/' \
     "/^      - if: matrix.os != 'ubuntu-24.04' && steps.queue.outputs.proved != 'true'\$/{N;/--features team-sync /{h;d;};}; /^        run: bash scripts\/sign-macos.test.sh\$/{p;x;}" \
@@ -655,7 +698,8 @@ if [ -z "${CI_YML:-}${HISTORY_YML:-}" ]; then
     "s/^        run: bash scripts\/sign-macos.test.sh\$/&\\
       - if: matrix.os == 'windows-2025'\\
         run: target\\\\debug\\\\brain.exe --version/" \
-    "s/if: matrix.os == 'windows-2025' \&\& steps.queue.outputs.proved != 'true'/if: matrix.os == 'windows-2025'/" \
+    "s/if: matrix.os != 'macos-15' \&\& steps.queue.outputs.proved != 'true'/if: matrix.os != 'macos-15'/" \
+    "s/if: matrix.os != 'macos-15' \&\& steps.queue.outputs.proved != 'true'/if: matrix.os == 'windows-2025'/" \
     "s/proved == 'true' \&\& steps.rust.outputs.cache-hit != 'true'/proved == 'true' \&\& false/" \
     's/^      - run: cargo fmt --all --check$/      - "id": queue\
         run: |\
