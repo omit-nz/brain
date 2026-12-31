@@ -1303,8 +1303,8 @@ pub(crate) fn fail_closed(
     // A copy can bring back an older loss's id, or a notice with none, and a window opened for
     // another loss must not answer this one.
     let waits: bool = conn.query_row(
-        "SELECT EXISTS (SELECT 1 FROM meta WHERE key = 'notice.fence_loss')",
-        [],
+        "SELECT EXISTS (SELECT 1 FROM meta WHERE key = ?1)",
+        [store::notice_key(store::FENCE_LOSS)],
         |r| r.get(0),
     )?;
     if waits {
@@ -1316,7 +1316,11 @@ pub(crate) fn fail_closed(
 /// Leaves the notice that not all of what was fenced came back, to be said at each door whatever
 /// was said of an earlier loss. It stands until the person answers it.
 fn say_lost(conn: &Connection) -> rusqlite::Result<()> {
-    store::raise_anew(conn, store::FENCE_LOSS, lost_notice(dialog::supported()))?;
+    store::raise_anew(
+        conn,
+        store::FENCE_LOSS,
+        lost_notice(dialog::supported() && dialog::screen() != dialog::Screen::Without),
+    )?;
     fresh_loss_id(conn)
 }
 

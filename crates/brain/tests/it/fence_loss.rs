@@ -582,7 +582,7 @@ fn with_no_screen_a_caller_id_or_a_session_at_a_terminal_is_no_yes() {
             .args(["confirm", "fence_loss"])
             .env("BRAIN_TEST_TERMINAL", "1")
             .env("BRAIN_TEST_DIALOG", &stub)
-            .env("BRAIN_TEST_NO_SCREEN", "1")
+            .env("BRAIN_TEST_SCREEN", "without")
             .envs(env.iter().copied())
             .output()
             .unwrap();
@@ -816,11 +816,11 @@ fn where_a_window_can_be_seen_a_typed_yes_only_opens_it() {
 fn with_no_screen_a_typed_yes_counts_and_no_window_opens() {
     let h = lost();
     let stub = window(&h, "exit 0");
-    let none = [("BRAIN_TEST_NO_SCREEN", "1")];
+    let none = [("BRAIN_TEST_SCREEN", "without")];
     let d = asking_with(&h, &stub, &none);
     let env = [
         ("BRAIN_TEST_DIALOG", stub.as_str()),
-        ("BRAIN_TEST_NO_SCREEN", "1"),
+        ("BRAIN_TEST_SCREEN", "without"),
     ];
     let piped_out = piped(&h, &env);
     assert!(!piped_out.status.success(), "{}", said(&piped_out));
@@ -1346,4 +1346,117 @@ fn a_reply_never_tells_its_own_result_as_the_last() {
     fs::remove_file(&waiting).unwrap();
     let out = child.wait_with_output().unwrap();
     assert!(!said(&out).contains("Last time"), "{}", said(&out));
+}
+
+/// Under a sandbox that hides the hardware's properties brain cannot tell what the Mac has, on
+/// whatever Mac this runs on. A typed yes does not count there.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_mac_that_will_not_say_what_screen_it_has_takes_no_typed_yes() {
+    let h = lost();
+    let mut brain = h.command();
+    brain
+        .env("BRAIN_TEST_TERMINAL", "1")
+        .env_remove("BRAIN_TEST_DIALOG");
+    let mut boxed = std::process::Command::new("/usr/bin/sandbox-exec");
+    boxed
+        .args([
+            "-p",
+            "(version 1)(allow default)(deny iokit-get-properties)",
+        ])
+        .arg(brain.get_program())
+        .args(["confirm", "fence_loss"])
+        .current_dir(brain.get_current_dir().unwrap());
+    for (name, value) in brain.get_envs() {
+        match value {
+            Some(value) => boxed.env(name, value),
+            None => boxed.env_remove(name),
+        };
+    }
+    let out = boxed.output().unwrap();
+    assert!(!out.status.success(), "{}", said(&out));
+    assert_eq!(may_record(&h), DENY, "the typed yes was taken");
+}
+
+#[cfg(unix)]
+#[test]
+fn where_brain_cannot_tell_of_a_screen_a_typed_yes_only_asks_and_says_why() {
+    let h = lost();
+    let (_answer, stub) = held(&h, 1);
+    let unknown = [("BRAIN_TEST_SCREEN", "unknown")];
+    let d = asking_with(&h, &stub, &unknown);
+    let out = piped(
+        &h,
+        &[
+            ("BRAIN_TEST_DIALOG", &stub),
+            unknown[0],
+            ("BRAIN_TEST_TERMINAL", "1"),
+        ],
+    );
+    assert!(out.status.success(), "{}", said(&out));
+    assert!(said(&out).contains("could not tell"), "{}", said(&out));
+    until("the window to open", || shown(&h).len() == 1, || d.stderr());
+    assert_eq!(may_record(&h), DENY, "the typed yes was taken");
+}
+
+/// The caller and the daemon can be told differently, as when a monitor is unplugged between.
+#[cfg(unix)]
+#[test]
+fn a_request_the_daemon_has_no_screen_for_is_said() {
+    let h = lost();
+    let stub = window(&h, "exit 0");
+    let d = asking_with(&h, &stub, &[("BRAIN_TEST_SCREEN", "without")]);
+    assert!(piped(&h, &[("BRAIN_TEST_DIALOG", &stub)]).status.success());
+    until("it to be kept", || left_said(&h).is_some(), || d.stderr());
+    assert_eq!(left_said(&h).as_deref(), Some("not-opened"));
+    assert!(shown(&h).is_empty());
+}
+
+/// A look the store fails must not lose the window that is open.
+#[cfg(unix)]
+#[test]
+fn a_store_that_fails_a_look_keeps_the_open_window() {
+    let h = lost();
+    let (answer, stub) = held_window(&h);
+    let d = asking(&h, &stub);
+    let env = [("BRAIN_TEST_DIALOG", stub.as_str())];
+    assert!(piped(&h, &env).status.success());
+    until("the window to open", || shown(&h).len() == 1, || d.stderr());
+    let store = rusqlite::Connection::open(h.store_db()).unwrap();
+    store
+        .execute("ALTER TABLE meta RENAME TO meta_away", [])
+        .unwrap();
+    fs::write(request(&h), "").unwrap();
+    until(
+        "the failed look",
+        || d.stderr().contains("no such table: meta"),
+        || d.stderr(),
+    );
+    store
+        .execute("ALTER TABLE meta_away RENAME TO meta", [])
+        .unwrap();
+    looks(&d);
+    assert_eq!(
+        shown(&h).len(),
+        1,
+        "a second window opened beside the first"
+    );
+    fs::write(&answer, "").unwrap();
+    until("the first yes", || may_record(&h) == ALLOW, || d.stderr());
+}
+
+/// An answered window holds no other back while what it came to cannot be acted on.
+#[cfg(unix)]
+#[test]
+fn an_answered_trim_window_holds_nothing_back_while_its_state_cannot_be_read() {
+    let claude = super::memory_trim::Claude::new(200);
+    let h = lost();
+    let (answer, stub) = held(&h, 1);
+    let d = asking(&h, &stub);
+    h.run(&["memory", "follow", claude.projects.path().to_str().unwrap()]);
+    until("the trim window", || shown(&h).len() == 1, || d.stderr());
+    fs::write(h.home.path().join("data/memory-trim.json"), "{").unwrap();
+    fs::write(&answer, "").unwrap();
+    assert!(piped(&h, &[("BRAIN_TEST_DIALOG", &stub)]).status.success());
+    until("the fence window", || shown(&h).len() == 2, || d.stderr());
 }

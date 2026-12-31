@@ -104,46 +104,93 @@ pub fn can_ask() -> bool {
     !none_in_tests() && (supported() || stand_in().is_some())
 }
 
-/// What macOS names, as vendor and model, the display it makes up for a Mac that has none.
-const MADE_UP: (u32, u32) = (u32::from_be_bytes(*b"unkn"), u32::from_be_bytes(*b"virt"));
-
-/// Whether one of `displays`, each a vendor and a model, is a screen a person could look at.
-fn any_screen(displays: &[(u32, u32)]) -> bool {
-    displays.iter().any(|display| *display != MADE_UP)
+/// What this computer has to show a window on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Screen {
+    Has,
+    Without,
+    Unknown,
 }
 
-/// Whether a screen is connected, asleep or not. What the system will not say counts as one, so
-/// that a failed read never lets a typed yes count.
-#[cfg(target_os = "macos")]
-fn screen() -> bool {
-    use objc2_core_graphics::{
-        CGDisplayModelNumber, CGDisplayVendorNumber, CGError, CGGetOnlineDisplayList,
-    };
-    let mut ids = [0; 32];
-    let mut count = 0;
-    // SAFETY: `ids` has room for the 32 named, and both outlive the call.
-    let read = unsafe { CGGetOnlineDisplayList(32, ids.as_mut_ptr(), &mut count) };
-    if read != CGError::Success {
-        return true;
+/// What a framebuffer says of itself only once a panel or a monitor is on it.
+const OF_A_PANEL: [&str; 5] = [
+    "DisplayWidth",
+    "DisplayHeight",
+    "DisplayAttributes",
+    "DPTimingModeId",
+    "EDID UUID",
+];
+
+/// Reads `ioreg`'s list of the framebuffers, one for each built-in panel and each port. Only a
+/// list in which every one is an empty port says there is no screen; a sleeping panel or a closed
+/// laptop is not one.
+fn read_screens(listed: &str) -> Screen {
+    let mut ports: Vec<Vec<(&str, &str)>> = Vec::new();
+    for line in listed.lines() {
+        let line = line.trim_start_matches([' ', '|']);
+        if line.starts_with("+-o ") {
+            ports.push(Vec::new());
+        } else if let (Some(port), Some((key, value))) = (ports.last_mut(), line.split_once(" = "))
+        {
+            port.push((key.trim_matches('"'), value));
+        }
     }
-    let displays: Vec<_> = ids
-        .iter()
-        .take(count as usize)
-        .map(|&id| (CGDisplayVendorNumber(id), CGDisplayModelNumber(id)))
-        .collect();
-    any_screen(&displays)
+    let mut read = !ports.is_empty();
+    for port in &ports {
+        let says = |key: &str| port.iter().find(|(k, _)| *k == key).map(|(_, v)| *v);
+        match says("NormalModeEnable") {
+            Some("No")
+                if says("external") == Some("Yes")
+                    && OF_A_PANEL.iter().all(|key| says(key).is_none()) => {}
+            Some(_) => return Screen::Has,
+            None => read = false,
+        }
+    }
+    if read {
+        Screen::Without
+    } else {
+        Screen::Unknown
+    }
+}
+
+/// Asked of the hardware registry, which reads the same to a command and the daemon: over SSH,
+/// from launchd, and where the window server cannot be reached.
+#[cfg(target_os = "macos")]
+fn hardware() -> Screen {
+    let listed = Command::new("/usr/sbin/ioreg")
+        .args(["-r", "-c", "IOMobileFramebuffer", "-d", "1", "-w", "0"])
+        .env_clear()
+        .output();
+    match listed {
+        Ok(out) if out.status.success() => read_screens(&String::from_utf8_lossy(&out.stdout)),
+        _ => Screen::Unknown,
+    }
 }
 
 #[cfg(not(target_os = "macos"))]
-fn screen() -> bool {
-    any_screen(&[])
+fn hardware() -> Screen {
+    Screen::Without
 }
 
-/// Whether a window would be seen: `can_ask`, and a screen to show it on. A debug build's
-/// stand-in window has a screen unless `BRAIN_TEST_NO_SCREEN` is set.
+/// What there is to show a window on. A debug build's stand-in window has a screen, unless
+/// `BRAIN_TEST_SCREEN` says `without` or `unknown`.
+pub fn screen() -> Screen {
+    match cfg!(debug_assertions)
+        .then(|| std::env::var("BRAIN_TEST_SCREEN").ok())
+        .flatten()
+        .as_deref()
+    {
+        Some("without") => Screen::Without,
+        Some("unknown") => Screen::Unknown,
+        _ if test_dialog().is_some() => Screen::Has,
+        _ => hardware(),
+    }
+}
+
+/// Whether a window may be seen: `can_ask`, and no sure word that there is no screen. Where this
+/// holds, a typed yes does not count.
 pub fn can_show() -> bool {
-    let without = cfg!(debug_assertions) && std::env::var_os("BRAIN_TEST_NO_SCREEN").is_some();
-    can_ask() && !without && (stand_in().is_some() || screen())
+    can_ask() && screen() != Screen::Without
 }
 
 /// A window of words is not the file builder's: the recovery kit and a code are in no file and no
@@ -288,17 +335,50 @@ pub fn zenity_window(ask: &Ask<'_>) -> Window {
 mod tests {
     use super::*;
 
-    /// A window left unanswered gives up after 300 seconds; osascript then says -128, as for a
-    /// close, and that is a no, never a yes or an error.
-    #[test]
-    fn the_display_made_up_for_a_mac_with_none_is_no_screen() {
-        let real = (1552, 41057);
-        assert!(!any_screen(&[]));
-        assert!(!any_screen(&[MADE_UP]));
-        assert!(any_screen(&[real]));
-        assert!(any_screen(&[MADE_UP, real]));
+    /// A framebuffer as `ioreg` lists one.
+    fn port(properties: &[&str]) -> String {
+        let lines: String = properties.iter().map(|p| format!("      {p}\n")).collect();
+        format!(
+            "+-o IOMobileFramebufferShim  <class IOMobileFramebufferShim>\n    {{\n{lines}    }}\n\n"
+        )
     }
 
+    #[test]
+    fn only_a_list_of_empty_ports_says_there_is_no_screen() {
+        let empty = port(&["\"external\" = Yes", "\"NormalModeEnable\" = No"]);
+        let panel = port(&["\"NormalModeEnable\" = Yes", "\"DisplayWidth\" = 3024"]);
+        let dozing = port(&["\"NormalModeEnable\" = No"]);
+        let monitor = port(&["\"external\" = Yes", "\"NormalModeEnable\" = Yes"]);
+        assert_eq!(read_screens(&empty.repeat(2)), Screen::Without);
+        for there in [&panel, &dozing, &monitor] {
+            assert_eq!(
+                read_screens(&format!("{empty}{there}")),
+                Screen::Has,
+                "{there}"
+            );
+        }
+        // A monitor that is off or asleep still tells of itself.
+        for key in OF_A_PANEL {
+            let asleep = port(&[
+                "\"external\" = Yes",
+                "\"NormalModeEnable\" = No",
+                &format!("\"{key}\" = 1"),
+            ]);
+            assert_eq!(read_screens(&asleep), Screen::Has, "{key}");
+        }
+    }
+
+    #[test]
+    fn a_registry_that_will_not_say_is_not_no_screen() {
+        let empty = port(&["\"external\" = Yes", "\"NormalModeEnable\" = No"]);
+        let hidden = port(&[]);
+        assert_eq!(read_screens(""), Screen::Unknown);
+        assert_eq!(read_screens(&hidden.repeat(3)), Screen::Unknown);
+        assert_eq!(read_screens(&format!("{empty}{hidden}")), Screen::Unknown);
+    }
+
+    /// A window left unanswered gives up after 300 seconds; osascript then says -128, as for a
+    /// close, and that is a no, never a yes or an error.
     #[test]
     fn a_window_that_gives_up_is_a_no() {
         for ask in [

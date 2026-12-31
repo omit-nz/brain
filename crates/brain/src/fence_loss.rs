@@ -9,8 +9,8 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 use anyhow::{Context, bail, ensure};
 use brain_index::people::{acknowledge_loss_shown, loss_waiting};
-use brain_index::store::Store;
-use brain_platform::dialog::{self, Answer, Ask};
+use brain_index::store::{self, Store};
+use brain_platform::dialog::{self, Answer, Ask, Screen};
 use brain_platform::dirs::Dirs;
 use brain_platform::fs::{Privacy, is_folder, remove_any, write_atomic};
 use jiff::{SignedDuration, Timestamp};
@@ -20,7 +20,7 @@ use crate::import::wait_at_gate;
 use crate::share::REQUESTS;
 
 /// The request the daemon looks for. What it holds is never read.
-pub const REQUEST: &str = "fence_loss";
+pub const REQUEST: &str = store::FENCE_LOSS;
 /// The store's key for what came of the last request that brought no yes: a code, a space and the
 /// loss it was about. In the store and not in the folder anyone may leave a request in.
 const SAID: &str = "fence_loss.said";
@@ -35,6 +35,10 @@ pub const ASKED: &str = "brain has been told to ask the person in a window on th
     nobody is recorded until they say yes in it. If brain asked less than 10 minutes ago and was \
     not told yes, the window is not opened again for now. If the window cannot open, brain says \
     so the next time this is asked. Say so in plain words.";
+/// Said before `ASKED` where brain cannot tell what there is to show a window on.
+const UNSURE: &str = "brain could not tell whether this computer has a screen, so a yes typed \
+    here does not count. If no window appears, they type `brain confirm fence_loss` in a Terminal \
+    window they opened themselves, outside any sandbox.";
 /// No notice waits.
 pub const NONE_WAITING: &str = "no fence_loss notice is waiting for a yes";
 /// This computer cannot open brain's window: the terminal is the one way left.
@@ -125,9 +129,13 @@ pub fn ask(
     let rel = Path::new(REQUESTS).join(REQUEST);
     write_atomic(&dirs.data, &rel, b"", Privacy::Private)?;
     wait_at_gate("BRAIN_TEST_FENCE_ASKED_GATE");
+    let asked = match dialog::screen() {
+        Screen::Unknown => format!("{UNSURE} {ASKED}"),
+        _ => ASKED.to_string(),
+    };
     Ok(match last {
-        Some(last) => format!("Last time: {}.\n{ASKED}", last.text),
-        None => ASKED.to_string(),
+        Some(last) => format!("Last time: {}.\n{asked}", last.text),
+        None => asked,
     })
 }
 
@@ -267,10 +275,12 @@ impl Turn {
             let got = match answer.try_recv() {
                 Err(TryRecvError::Empty) => {
                     // A request about a loss that came since waits for this window to close.
+                    let shown = about.clone();
+                    // Back before anything that can fail: the window is still open.
+                    self.asking = Some((about, answer));
                     let other = waiting(dirs)
                         && loss_waiting(&Store::open(&dirs.data)?)?
-                            .is_some_and(|loss| loss != about);
-                    self.asking = Some((about, answer));
+                            .is_some_and(|loss| loss != shown);
                     if !other && waiting(dirs) {
                         drop_request(dirs)?;
                     }
@@ -315,6 +325,11 @@ impl Turn {
             return Ok(None);
         }
         if !dialog::can_show() {
+            // Whoever asked was told brain says so if no window opens.
+            let store = Store::open(&dirs.data)?;
+            if let Some(about) = loss_waiting(&store)? {
+                keep(&store, &about, Said::NotOpened)?;
+            }
             drop_request(dirs)?;
             return Ok(None);
         }
