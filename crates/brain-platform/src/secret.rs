@@ -226,7 +226,7 @@ mod tests {
         assert_eq!(read(&["uninitialized", bare]), hash(bare));
         assert_eq!(hash_of_id([missing(), Ok(bare.into())]), hash(bare));
         assert_eq!(read(&[guid, bare]), hash(guid), "the first id is the one");
-        // The registry counts the nuls a string was written with, however many.
+        // An id is read without its nuls.
         for nuls in ["\0", "\0\0"] {
             assert_eq!(read(&[&format!("{guid}{nuls}")]), hash(guid), "{nuls:?}");
         }

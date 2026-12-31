@@ -18,6 +18,7 @@ pub(super) fn refused(e: Error) -> io::Error {
     let kind = match e {
         Error::NoStorageAccess(_) => io::ErrorKind::PermissionDenied,
         Error::NotSupportedByStore(_) => io::ErrorKind::Unsupported,
+        Error::BadEncoding(_) | Error::BadDataFormat(..) => io::ErrorKind::InvalidData,
         _ => io::ErrorKind::Other,
     };
     // A secret's bytes are never in an error.
@@ -54,8 +55,8 @@ pub(super) fn forget(entry: &Entry, may_look: impl FnOnce() -> io::Result<()>) -
 }
 
 /// `load` on the store whose entries `item` makes, where only a write shows that the store may be
-/// looked in: the Keychain and the Credential Manager. `may_write` is asked before that write, and
-/// refuses where making it would raise a window.
+/// looked in: the Keychain and the Credential Manager. `may_write` is asked before that write and can
+/// refuse it.
 #[cfg(any(windows, target_os = "macos", test))]
 pub(super) fn load_probed(
     account: &str,
@@ -170,6 +171,7 @@ mod tests {
                 io::ErrorKind::Unsupported,
             ),
             (Error::PlatformFailure(why()), io::ErrorKind::Other),
+            (Error::BadEncoding(Vec::new()), io::ErrorKind::InvalidData),
         ] {
             assert_eq!(refused(error).kind(), kind);
         }

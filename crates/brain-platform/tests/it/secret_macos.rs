@@ -27,8 +27,7 @@ fn security(home: &Path, args: &[&str]) -> String {
     String::from_utf8(out.stdout).unwrap()
 }
 
-/// The write that shows nothing found can be believed raises the unlock window of a locked login
-/// keychain, which the person did not ask for.
+/// A locked login keychain is refused and nothing is written.
 #[test]
 fn a_locked_login_keychain_is_refused_before_anything_is_written() {
     let home = tempfile::tempdir().unwrap();
@@ -74,7 +73,7 @@ fn asks_a_throwaway_login_keychain() {
         home.starts_with(std::env::temp_dir()) && default.contains(own),
         "not a throwaway keychain: {default}"
     );
-    // A write to a locked keychain then fails where it would have raised the window.
+    // No window is raised while the test runs.
     let _quiet = SecKeychain::disable_user_interaction().unwrap();
     let dirs = Dirs::from_home(&home.join("brain"));
     let asks = |service| {

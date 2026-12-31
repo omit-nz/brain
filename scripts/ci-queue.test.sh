@@ -448,15 +448,19 @@ STEP
 )
 [[ "$test_job" == *"$builds"$'\n      - '* ]] || { echo "a reused run does not build what the lint entry's cache lacks" >&2; exit 1; }
 # The Secret Service tests are ignored ones, so only the names handed to nextest run them, each in a
-# keyring of its own, and the release build's test is named by the -E line under its command.
-# shellcheck disable=SC2016
-for line in '          run="cargo nextest run -p brain-platform --locked --run-ignored only --no-tests fail -E"' \
-  '          throwaway "printf scratch | gnome-keyring-daemon --unlock --components=secrets >/dev/null' \
-  "            \$run 'test(a_secret_service_keeps_secrets_and_a_locked_one_is_refused)'\"" \
-  "          throwaway \"\$run 'test(a_secret_service_with_no_default_keyring_is_refused)'\"" \
-  '          -E "test(a_release_build_with_no_secret_store_refuses)"'; do
-  grep -qxF -- "$line" <<<"$test_job" || { echo "the test job does not run the secret store's tests: $line" >&2; exit 1; }
-done
+# keyring of its own. The whole step is held, so no run can go and each name keeps its keyring.
+keyring=$(cat <<'STEP'
+          run="cargo nextest run -p brain-platform --locked --run-ignored only --no-tests fail -E"
+          throwaway "printf scratch | gnome-keyring-daemon --unlock --components=secrets >/dev/null
+            $run 'test(a_secret_service_keeps_secrets_and_a_locked_one_is_refused)'"
+          throwaway "printf scratch | gnome-keyring-daemon --unlock --components=secrets >/dev/null
+            $run 'test(a_same_user_program_reads_the_key_on_windows_and_linux)'"
+          throwaway "$run 'test(a_secret_service_with_no_default_keyring_is_refused)'"
+STEP
+)
+[[ "$test_job" == *$'\n'"$keyring"$'\n'* ]] || { echo "the test job does not run the secret store's tests" >&2; exit 1; }
+grep -qxF -- '          -E "test(a_release_build_with_no_secret_store_refuses)"' <<<"$test_job" ||
+  { echo "the test job does not run the release build's secret store test" >&2; exit 1; }
 for job in test linux-build linux-shard linux mac-first mac-missed mac-second mac pkg wasm semver scripts repo gitleaks; do
   [ -n "$(section jobs "$job")" ] || { echo "ci.yml has no job $job" >&2; exit 1; }
 done
@@ -617,7 +621,8 @@ if [ -z "${CI_YML:-}${HISTORY_YML:-}" ]; then
       - run: echo "proved=true" >>"$GITHUB_OUTPUT"/' \
     '/^          cargo nextest run -p brain-platform --locked --no-run$/d' \
     '/^          cargo nextest run -p brain-platform --locked --release --no-run$/d' \
-    '/^          throwaway "printf scratch /,/a_locked_one_is_refused)/d' \
+    '/a_locked_one_is_refused)/d' \
+    '/a_same_user_program_reads_the_key_on_windows_and_linux)/d' \
     '/^          throwaway "$run /d' \
     '/^          -E "test(a_release_build_with_no_secret_store_refuses)"$/d' \
     's/a_secret_service_with_no_default_keyring_is_refused)/no_such_test)/' \

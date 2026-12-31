@@ -100,7 +100,8 @@ impl Secrets for Unreadable {
     }
 
     fn load(&self) -> io::Result<Option<Key>> {
-        Err(io::Error::other(
+        Err(io::Error::new(
+            io::ErrorKind::InvalidData,
             "the system's secret store: an item it could not read",
         ))
     }
@@ -173,7 +174,7 @@ fn a_failed_save_after_an_unreadable_key_forgets_nothing() {
     assert!(e.contains("connect again"), "{e}");
 }
 
-/// A store given up on: it refuses what follows too, while its window is open.
+/// A store that does not answer.
 struct Unanswered;
 
 impl Secrets for Unanswered {
@@ -442,6 +443,7 @@ fn a_store_brain_cannot_use_is_said_before_the_key_is_asked_for() {
             io::ErrorKind::PermissionDenied,
             "Unlock your keychain or keyring, let brain use it, and connect again",
         ),
+        (io::ErrorKind::Other, "it may not keep one. Try again"),
     ] {
         let (_dir, dirs) = home();
         let t = fake();
@@ -455,5 +457,14 @@ fn a_store_brain_cannot_use_is_said_before_the_key_is_asked_for() {
         assert_eq!(typed.position(), 0, "the key was read");
         assert_eq!(String::from_utf8(out).unwrap(), "");
         assert!(t.calls.borrow().is_empty(), "Zernio was asked");
+    }
+}
+
+/// Connecting replaces an item only where it is there and is no key.
+#[test]
+fn a_kept_item_that_is_no_key_reads_as_bad_data() {
+    for bytes in [&[0xff, 0xfe][..], b"two words"] {
+        let kind = super::kept_key(bytes).map(drop).map_err(|e| e.kind());
+        assert_eq!(kind, Err(io::ErrorKind::InvalidData), "{bytes:?}");
     }
 }

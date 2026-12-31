@@ -65,9 +65,8 @@ fn login_keychain() -> Result<SecKeychain, Error> {
     SecKeychain::default_for_domain(SecPreferencesDomain::User)
 }
 
-/// Asked where nothing is found, before the write that shows whether that can be believed. A write
-/// to a locked keychain raises its unlock window, so there it is refused instead. Team sync's items
-/// are in another keychain, which this says nothing about.
+/// Asked where nothing is found. A locked login keychain is refused there, and nothing is written.
+/// Team sync's items are in another keychain, which this says nothing about.
 fn may_write(
     service: Service,
     login: impl FnOnce() -> Result<SecKeychain, Error>,

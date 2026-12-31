@@ -26,8 +26,8 @@ test(=daemon::a_delete_under_way_is_not_given_the_mark_back)
 '''
 threads-required = "num-test-threads"
 
-# The tests of the Windows secret store run one at a time: they share the user's one store, and some
-# reach it other than through brain's calls. A new test that does so belongs in this group.
+# The tests of the Windows secret store run one at a time, on the user's one store. A new test that
+# uses it belongs in this group.
 [test-groups]
 windows-secret-store = { max-threads = 1 }
 

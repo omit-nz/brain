@@ -103,6 +103,13 @@ pub(crate) trait Secrets {
     fn forget(&self) -> io::Result<()>;
 }
 
+/// The key in a kept item's bytes. `InvalidData` says the item is there and is no key.
+fn kept_key(bytes: &[u8]) -> io::Result<Key> {
+    let no = |why: &str| io::Error::new(io::ErrorKind::InvalidData, why);
+    let text = std::str::from_utf8(bytes).map_err(|_| no("the kept Zernio key is not text"))?;
+    Key::parse(text).map_err(|_| no("the kept Zernio key is not one brain can use"))
+}
+
 /// The system's own store, through `brain_platform::secret`. With none, both refuse.
 pub(crate) struct SystemSecrets<'a>(pub &'a Dirs);
 
@@ -115,11 +122,7 @@ impl Secrets for SystemSecrets<'_> {
         let Some(bytes) = secret::load_in(STORED_UNDER, self.0, SECRET)? else {
             return Ok(None);
         };
-        let text = std::str::from_utf8(&bytes)
-            .map_err(|_| io::Error::other("the kept Zernio key is not text"))?;
-        Key::parse(text)
-            .map(Some)
-            .map_err(|_| io::Error::other("the kept Zernio key is not one brain can use"))
+        kept_key(&bytes).map(Some)
     }
 
     fn forget(&self) -> io::Result<()> {

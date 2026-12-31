@@ -151,7 +151,7 @@ fn an_item_whose_last_read_is_refused_is_still_forgotten() {
     assert!(forgotten);
 }
 
-/// Store, load, forget and load again, over and over in processes side by side, on the real store.
+/// Store, load and forget, checked end to end on the real store.
 #[test]
 fn a_short_store_loop_checks_out() {
     const PROCESSES: usize = 4;

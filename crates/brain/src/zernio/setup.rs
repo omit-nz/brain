@@ -137,12 +137,17 @@ pub(crate) fn connect(
              may not use it now. Unlock your keychain or keyring, let brain use it, and connect \
              again"
         ),
-        // Given up on, the store refuses what follows too: a key typed now would be lost.
+        // No key is asked for while the store does not answer.
         Err(e) if e.kind() == io::ErrorKind::TimedOut => anyhow::bail!(
             "{e}. No key was asked for: it could not be kept. Answer the window if one is open, \
              and connect again"
         ),
-        Err(e) => Before::Unreadable(e.to_string()),
+        // An item is there and cannot be read: connecting replaces it.
+        Err(e) if e.kind() == io::ErrorKind::InvalidData => Before::Unreadable(e.to_string()),
+        Err(e) => anyhow::bail!(
+            "{e}. No key was asked for: brain could not read this computer's secret store, so it \
+             may not keep one. Try again"
+        ),
     };
     writeln!(
         out,
