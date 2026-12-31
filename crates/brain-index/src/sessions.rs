@@ -267,7 +267,19 @@ macro_rules! no_talk_since {
 /// Records that chat words are about to be given to an AI; the earliest time stands, over a
 /// clock that once ran ahead.
 pub fn chats_given(data: &Path, now: Timestamp) -> anyhow::Result<()> {
-    fenced(data, &truth(data)?, |tx| {
+    let truth = truth(data)?;
+    let given: Option<i64> = truth
+        .query_row(
+            "SELECT CAST(value AS INTEGER) FROM session_meta WHERE key = ?1",
+            [CHATS_GIVEN],
+            |r| r.get(0),
+        )
+        .optional()?;
+    // Nearly every search: a change to a fence rewrites the copy beside the words.
+    if given.is_some_and(|given| given <= now.as_millisecond()) {
+        return Ok(());
+    }
+    fenced(data, &truth, |tx| {
         tx.execute(
             "INSERT INTO session_meta(key, value) VALUES (?1, ?2)
              ON CONFLICT(key) DO UPDATE SET value = excluded.value
@@ -944,7 +956,6 @@ impl Sessions {
     pub fn prune(&mut self, now: Timestamp) -> anyhow::Result<usize> {
         let oldest = oldest(now, self.settings()?.days)?.as_millisecond();
         let removed = self.removal(|tx| {
-            tx.execute("DELETE FROM session_heard WHERE until < ?1", [oldest])?;
             ids(
                 tx,
                 "SELECT id FROM session_exchanges WHERE at < ?1",

@@ -3346,16 +3346,31 @@ fn a_brain_db_back_from_an_older_copy_keeps_when_chats_were_first_given() {
 }
 
 #[test]
-fn when_a_session_last_spoke_ages_out_with_its_words() {
+fn when_a_session_last_spoke_goes_with_its_words() {
     let mut t = Store::new();
     let data = t.path();
     let read = Parsed {
-        heard: BTreeMap::from([("old".into(), at(1)), ("new".into(), at(28))]),
+        exchanges: vec![ex("u1", "gone", 20, "glaze"), ex("u2", "kept", 20, "shelf")],
+        heard: BTreeMap::from([("gone".into(), at(20)), ("kept".into(), at(20))]),
         ..Parsed::default()
     };
     t.s.take_file(Path::new("a.jsonl"), (1, 1), &read).unwrap();
-    t.s.prune(at(28) + jiff::SignedDuration::from_hours(24 * 80))
-        .unwrap();
-    let left = "SELECT count(*) FROM session_heard";
+    let gone = Which::Session("gone".into());
+    t.s.delete(&gone, &BTreeSet::new(), at(28)).unwrap();
+    let left = "SELECT group_concat(session) = 'kept' FROM session_heard";
     assert_eq!(count(&data, files::CACHE, left), 1);
+}
+
+#[test]
+fn a_later_chat_search_writes_nothing() {
+    let t = Store::new();
+    let data = t.path();
+    chats_given(&data, at(27)).unwrap();
+    let copy = "SELECT count(*) FROM fence_meta WHERE key = 'chats_given'";
+    assert_eq!(count(&data, files::CACHE, copy), 1);
+    sql(&data, files::CACHE)
+        .execute("DELETE FROM fence_meta WHERE key = 'chats_given'", [])
+        .unwrap();
+    chats_given(&data, at(28)).unwrap();
+    assert_eq!(count(&data, files::CACHE, copy), 0);
 }

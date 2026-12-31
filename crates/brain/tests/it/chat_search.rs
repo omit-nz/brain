@@ -257,7 +257,13 @@ fn a_turn_left_out_as_a_key_still_holds_its_session() {
     };
     let answer = "The celadon glaze is on the top shelf.";
     // The reply after the chat search is left out; in the second, the whole later turn is.
-    let replied = asked("replied", "u5", -3600, ASKED, secret);
+    let (early, late) = (ago(3600), ago(-3600));
+    // The question was asked before the chat search, so only the reply's time holds it.
+    let replied = turn("replied", "u5", "/work/kiln", late, ASKED, secret).replacen(
+        &late.to_string(),
+        &early.to_string(),
+        1,
+    );
     let later =
         asked("later", "u6", 3600, ASKED, answer) + &asked("later", "u7", -3600, secret, secret);
     session(&h, "-work", "replied", &replied);

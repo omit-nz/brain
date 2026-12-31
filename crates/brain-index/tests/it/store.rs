@@ -531,6 +531,7 @@ fn fresh_brain_db_and_cache_db_apply_all_namespaces_without_meta_collision() {
             "session_exchanges_added",
             "session_exchanges_removed",
             "session_exchanges_rewritten",
+            "session_heard_forgotten",
         ]
     );
 
