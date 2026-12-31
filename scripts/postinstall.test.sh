@@ -37,12 +37,19 @@ install_brain() {
 
 count() { grep -c -F "$marker" "$1" || true; }
 
+# How many times the person's own folder is on the PATH once a shell has read the profile.
+on_path() {
+  # shellcheck disable=SC2016
+  env -i HOME="$home" PATH=/usr/bin:/bin sh -c '. "$HOME/.zprofile"; printf "%s\n" "$PATH"' |
+    tr ':' '\n' | grep -c -F -x "$home/.local/bin" || true
+}
+
 home=$(mktemp -d)
 run
 check "fresh home: exits 0" "$code" 0
 check "fresh home: one PATH line" "$(count "$home/.zprofile")" 1
 # shellcheck disable=SC2016
-check "fresh home: the line written" "$(cat "$home/.zprofile")" 'export PATH="$HOME/.local/bin:$PATH" # added by brain.pkg'
+check "fresh home: the line written" "$(cat "$home/.zprofile")" 'case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) export PATH="$HOME/.local/bin:$PATH" ;; esac # added by brain.pkg'
 check "fresh home: brain is linked" "$(test -L "$home/.local/bin/brain" && echo yes)" yes
 rm -rf "$home"
 
@@ -86,11 +93,30 @@ run
 check "an alias that mentions .local/bin: the PATH line is added" "$(count "$home/.zprofile")" 1
 rm -rf "$home"
 
+# What the shell makes of the profile, whatever the person's own lines do.
+# shellcheck disable=SC2016
+for own in '' 'export PATH="$HOME/.local/bin:$PATH"' 'PATH=~/.local/bin:$PATH' \
+  'if false; then\n  export PATH="$HOME/.local/bin:$PATH"\nfi' 'PATH="$HOME/.local/bin:$PATH" true' \
+  'export PATH="$PATH:/Users/other/.local/bin"'; do
+  for name in plain 'a b'; do
+    top=$(mktemp -d)
+    home="$top/$name"
+    mkdir -p "$home"
+    printf '%b\n' "$own" >"$home/.zprofile"
+    run
+    check "$name home, $own: the folder is on the PATH once" "$(on_path)" 1
+    run
+    check "$name home, $own: a second install adds nothing" "$(count "$home/.zprofile")" 1
+    rm -rf "$top"
+  done
+done
+
 home=$(mktemp -d)
 # shellcheck disable=SC2016
-printf 'export PATH="$HOME/.local/bin:$PATH"\n' >"$home/.zprofile"
+printf 'export PATH="$HOME/.local/bin:$PATH" # added by brain.pkg\n' >"$home/.zprofile"
+cp "$home/.zprofile" "$home/before"
 run
-check "a PATH line the person wrote: nothing is added" "$(count "$home/.zprofile")" 0
+check "the line an earlier install added: left as it is" "$(cmp -s "$home/before" "$home/.zprofile" && echo same)" same
 rm -rf "$home"
 
 home=$(mktemp -d)
