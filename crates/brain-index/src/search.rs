@@ -187,7 +187,7 @@ pub fn answers(
 }
 
 /// The index's tokenizer, as `migrations/index2` made its table.
-const TOKENIZE: &str = "porter unicode61 remove_diacritics 1";
+pub const TOKENIZE: &str = "porter unicode61 remove_diacritics 1";
 
 /// Whether the FTS expression `every` matches this note, as the index would match it.
 fn holds_alone(every: &str, title: &str, body: &str) -> anyhow::Result<bool> {

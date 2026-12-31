@@ -514,6 +514,7 @@ dependencies = [
  "brain-platform",
  "brain-whatsapp-wire",
  "jiff 0.2.46",
+ "ll-core",
  "rusqlite",
  "tempfile",
  "uuid",

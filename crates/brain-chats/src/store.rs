@@ -15,7 +15,7 @@ pub(crate) const MIGRATIONS: &Migrations = &Migrations {
 };
 
 pub struct Store {
-    conn: Connection,
+    pub(crate) conn: Connection,
     clock: Arc<dyn Clock>,
 }
 

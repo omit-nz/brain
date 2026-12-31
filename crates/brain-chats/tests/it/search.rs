@@ -1,0 +1,109 @@
+use brain_chats::Store;
+use brain_whatsapp_wire::proto::{Body, Event, MediaKind};
+
+use crate::{PHONE, at, edit, numbered, revoke, said};
+
+const OTHER: &str = "64215550199@s.whatsapp.net";
+
+fn store(events: Vec<Event>) -> (tempfile::TempDir, Store) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(dir.path()).unwrap();
+    store.apply(&numbered(1, events)).unwrap();
+    (dir, store)
+}
+
+fn pick_all(store: &mut Store) {
+    for chat in store.chats().unwrap() {
+        store.pick(&chat.id, true).unwrap();
+    }
+}
+
+fn found(store: &Store, query: &str) -> Vec<String> {
+    let hits = store.search(query, 10).unwrap();
+    hits.into_iter().map(|h| h.snippet).collect()
+}
+
+#[test]
+fn only_picked_chats_are_searched() {
+    let (_dir, mut store) = store(vec![
+        said(PHONE, "a", "the quote is ready"),
+        said(OTHER, "b", "another quote"),
+    ]);
+    assert_eq!(found(&store, "quote"), [""; 0]);
+    let first = store.chats().unwrap().remove(0).id;
+    store.pick(&first, true).unwrap();
+    assert_eq!(found(&store, "quote"), ["the quote is ready"]);
+    let hit = store.search("quote", 10).unwrap().remove(0);
+    assert_eq!(hit.chat, first);
+    assert_eq!(hit.chat_name.as_deref(), Some("Sam Example"));
+    assert_eq!(hit.at_ms, 1_700_000_000_000);
+    assert!(!hit.from_me);
+    store.pick(&first, false).unwrap();
+    assert_eq!(found(&store, "quote"), [""; 0]);
+}
+
+#[test]
+fn edited_and_deleted_words_are_not_found() {
+    let (_dir, mut store) = store(vec![
+        said(PHONE, "a", "meet on monday"),
+        said(PHONE, "b", "secret plan"),
+    ]);
+    pick_all(&mut store);
+    store
+        .apply(&numbered(
+            3,
+            vec![
+                edit(PHONE, "a", PHONE, "meet on friday", 1_700_000_000_500),
+                revoke(PHONE, "b", PHONE),
+            ],
+        ))
+        .unwrap();
+    assert_eq!(found(&store, "monday secret"), [""; 0]);
+    assert_eq!(found(&store, "friday"), ["meet on friday"]);
+}
+
+#[test]
+fn a_reply_is_small_however_much_was_said() {
+    let long = format!("{}heron {}", "padding ".repeat(500), "padding ".repeat(500));
+    let wide = format!("egret {}", "x".repeat(5000));
+    let mut events = vec![said(PHONE, "long", &long), said(PHONE, "one", &wide)];
+    events.extend((0..30).map(|n| said(PHONE, &n.to_string(), "kiwi")));
+    let (_dir, mut store) = store(events);
+    pick_all(&mut store);
+    for word in ["heron", "egret"] {
+        let snippet = found(&store, word).remove(0);
+        assert!(snippet.contains(word), "{snippet}");
+        assert!(snippet.chars().count() <= 210, "{snippet}");
+    }
+    assert_eq!(store.search("kiwi", 1000).unwrap().len(), 10);
+    assert_eq!(store.search("kiwi", 2).unwrap().len(), 2);
+}
+
+#[test]
+fn words_are_matched_as_notes_match_them() {
+    let (_dir, mut store) = store(vec![
+        said(PHONE, "a", "painting the café"),
+        Event::Message {
+            chat: at(PHONE),
+            id: "d".into(),
+            sender: at(PHONE),
+            from_me: true,
+            at_ms: 1_700_000_000_001,
+            push_name: None,
+            body: Body::Media {
+                kind: MediaKind::Document,
+                caption: None,
+                name: Some("invoice.pdf".into()),
+                media: None,
+            },
+            history: false,
+        },
+    ]);
+    pick_all(&mut store);
+    assert_eq!(found(&store, "paint"), ["painting the café"]);
+    assert_eq!(found(&store, "cafe"), ["painting the café"]);
+    assert_eq!(found(&store, "where is the invoice?"), ["invoice.pdf"]);
+    for nothing in ["", "what is the", "\"", "NEAR(", "a\0b"] {
+        assert_eq!(found(&store, nothing), [""; 0], "{nothing:?}");
+    }
+}
