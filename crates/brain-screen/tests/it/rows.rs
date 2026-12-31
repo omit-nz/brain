@@ -34,16 +34,17 @@ pub fn directory() -> Directory {
             client_id: "tui".into(),
             name: "Refit".into(),
             active: false,
-            signs: vec![
-                Sign {
-                    kind: SignKind::Word,
-                    value: "harbour refit".into(),
-                },
-                Sign {
-                    kind: SignKind::Word,
-                    value: "roofing".into(),
-                },
-            ],
+            signs: [
+                (SignKind::Word, "harbour refit"),
+                (SignKind::Word, "roofing"),
+                (SignKind::Word, "Node.js"),
+                (SignKind::Branch, "north wing"),
+            ]
+            .map(|(kind, value)| Sign {
+                kind,
+                value: value.into(),
+            })
+            .into(),
         }],
     }
 }

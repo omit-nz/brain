@@ -43,6 +43,7 @@ fn a_name_is_found_however_it_is_written() {
         client("nagoya", &["名古屋建設"]),
         client("ko", &["키위건설"]),
         client("marks", &["!!!", "≠≠", "tuiglass.example"]),
+        client("and", &["Ruru & Sons™"]),
     ]);
     for t in [
         "Ka\u{304}inga Glassworks - Editor",
@@ -60,6 +61,7 @@ fn a_name_is_found_however_it_is_written() {
         // A trademark sign is not a letter of the name, on either side.
         "Tui Glassworks™ - Brand guide",
         "Moa Signs - quote.md",
+        "Ruru and Sons - quote.md",
         // Two names in an unspaced script, with a space or without; a Korean particle.
         "大阪建設の見積",
         "名古屋 建設の見積",
@@ -72,8 +74,8 @@ fn a_name_is_found_however_it_is_written() {
     }
 }
 
-/// Every number and every character that decomposes to a letter or digit, and every key cap, but
-/// the plain letters and decimal digits, typed against a name.
+/// Typed against a name: every key cap, every number that is no decimal digit, and every
+/// character of no letter category that decomposes to a number, a letter or a digit.
 #[test]
 fn no_sign_typed_against_a_never_name_lets_it_through() {
     use GeneralCategory::*;
@@ -99,33 +101,6 @@ fn no_sign_typed_against_a_never_name_lets_it_through() {
         .filter(|title| held.title(title) != HELD)
         .collect();
     assert_eq!(through, Vec::<String>::new());
-}
-
-/// Thai am decomposes, and is still a letter of its word: what is left of a name without it is
-/// not the name.
-#[test]
-fn a_letter_that_decomposes_to_an_accent_stays_in_its_word() {
-    let row = [client("th", &["ทองคำ"])];
-    assert_eq!(titled(&row, "ทองคำ - Editor"), HELD);
-    assert_eq!(titled(&row, "ทอง - Editor"), None);
-}
-
-/// A client's domain as it may be typed: an address, a wildcard, a leading dot, under www, or
-/// with a path. Its host is found in a title.
-#[test]
-fn a_domain_is_found_in_a_title_however_it_was_typed() {
-    for form in [
-        "https://tuiglass.example",
-        "*.tuiglass.example",
-        ".tuiglass.example",
-        "www.tuiglass.example",
-        "tuiglass.example/portal",
-        "https://me@tuiglass.example",
-        "@tuiglass.example",
-    ] {
-        let title = "Invoices - tuiglass.example";
-        assert_eq!(titled(&[client("typed", &[form])], title), HELD, "{form}");
-    }
 }
 
 #[test]
@@ -155,7 +130,7 @@ fn a_blank_name_gates_nothing_and_a_row_that_names_nothing_gives_no_rules() {
     let marks = [client("marks", &["🔒", "!!!"])];
     assert_eq!(titled(&marks, "🔒 quote.md"), HELD);
     let gone = load(&[client("gone", &[])], &Ok(directory()));
-    assert_eq!(gone.err(), Some(Unreadable { what: "directory" }));
+    assert_eq!(gone.err(), Some(Unreadable { what: "never" }));
 }
 
 #[test]
@@ -170,6 +145,7 @@ fn a_one_letter_name_with_symbols_is_held_as_written() {
         client("a", &["A+"]),
         client("c", &["C++"]),
         client("q", &["Q"]),
+        client("r", &["Я+"]),
     ]);
     for (title, gated) in [
         ("main.c - Editor", None),
@@ -179,16 +155,12 @@ fn a_one_letter_name_with_symbols_is_held_as_written() {
         ("Q - quote.md", HELD),
         ("quick.md - Editor", None),
         ("i++ - Editor", None),
+        // No word in another alphabet either.
+        ("Я дома", None),
+        ("Я+ - Files", HELD),
     ] {
         assert_eq!(held.title(title), gated, "{title}");
     }
-}
-
-#[test]
-fn one_letter_with_a_symbol_is_no_word_in_another_alphabet() {
-    let row = [client("k", &["Я+"])];
-    assert_eq!(titled(&row, "Я дома"), None);
-    assert_eq!(titled(&row, "Я+ - Files"), HELD);
 }
 
 #[test]
@@ -241,30 +213,10 @@ fn a_korean_name_is_joined_only_between_hangul() {
     }
     let row = [client("k", &["Moa Signs"])];
     assert_eq!(titled(&row, "moasigns - Editor"), None);
-}
-
-#[test]
-fn a_korean_name_is_not_found_inside_another_word() {
-    // 기안서, a draft, begins with the jamo of 기아.
+    // Nor inside another word: 기안서, a draft, begins with the jamo of 기아.
     let row = [client("k", &["기아"])];
     assert_eq!(titled(&row, "기안서 - Editor"), None);
     assert_eq!(titled(&row, "기아 - Editor"), HELD);
-}
-
-/// The title as it is typed gates by itself, and so does the reading with its signs as spaces.
-#[test]
-fn a_name_is_read_as_typed_and_with_its_signs_as_spaces() {
-    let held = rules(&[client("a", &["Acme"])]);
-    for title in [
-        "ＡＣＭＥ",
-        "ＡＣＭＥ™",
-        "Acme\u{1f3fd}",
-        "Acme\u{20e3}",
-        "Ac\u{ad}me",
-        "Ac\u{3164}me",
-    ] {
-        assert_eq!(held.title(title), HELD, "{title}");
-    }
 }
 
 #[test]
@@ -285,69 +237,59 @@ fn a_korean_name_is_found_however_it_is_spaced() {
 }
 
 #[test]
-fn an_ampersand_is_still_the_word_and_beside_a_sign() {
-    for (name, title) in [
-        ("Kea & Moa™", "Kea and Moa - a"),
-        ("Kea and Moa", "Kea & Moa™ - a"),
-        ("Kea and Moa", "Kea \u{ff06} Moa\u{2464} - a"),
-    ] {
-        assert_eq!(
-            titled(&[client("k", &[name])], title),
-            HELD,
-            "{name}: {title}"
-        );
-    }
-}
-
-#[test]
-fn an_address_inside_a_longer_entry_is_held_by_itself() {
-    for (entry, title) in [
-        (
-            "Jo Moa <jo@tuiglass.example>",
-            "Draft - jo@tuiglass.example",
-        ),
-        ("Jo Moa <jo@tuiglass.example>", "Jo Moa - a"),
-        ("mailto:jo@tuiglass.example", "Draft - jo@tuiglass.example"),
-        ("tuiglass.example?x=1", "Invoices - tuiglass.example"),
-        ("ftp://tuiglass.example", "Invoices - tuiglass.example"),
-        (
-            "tuiglass.example, moa.example",
-            "Invoices - tuiglass.example",
-        ),
-    ] {
-        assert_eq!(titled(&[client("k", &[entry])], title), HELD, "{entry}");
-    }
-    // An email's domain may be shared by many, and a name with a dot is no domain.
-    let mail = [client("k", &["jo@tuiglass.example"])];
-    assert_eq!(titled(&mail, "Invoices - tuiglass.example"), None);
-    let dotted = [client("k", &["Dr. Kea/Moa"])];
-    assert_eq!(titled(&dotted, "dr kea notes"), None);
-}
-
-#[test]
 fn a_never_clients_project_word_gates() {
     let held = rules(&[client("tui", &[])]);
     assert_eq!(held.title("Harbour Refit - plan.md"), HELD);
     // Neither word of it alone, and no one word sign, which may be an ordinary word.
-    for title in ["Harbour - plan.md", "Refit - plan.md", "Roofing - plan.md"] {
+    // Nor a sign of another kind.
+    for title in [
+        "Harbour - plan.md",
+        "Refit - plan.md",
+        "Roofing - plan.md",
+        "Node.js - plan.md",
+        "north wing - plan.md",
+    ] {
         assert_eq!(held.title(title), None, "{title}");
     }
 }
 
-/// Each sign might need another reading, so two different ones gate whatever they name.
+/// A sign may need another reading than the one it folds to, so one is enough.
 #[test]
-fn a_title_with_two_different_signs_is_gated_while_a_client_is_listed() {
+fn a_title_with_a_sign_that_folds_to_a_letter_or_digit_is_gated_while_a_client_is_listed() {
     let row = [client("s", &["Studio 5"])];
-    for title in ["Studio \u{2464}\u{2122}", "Plan\u{2122} m\u{b2}"] {
+    for title in [
+        "Moa\u{2122} plan",
+        "\u{2116}5 Cafe - plan",
+        "Studio \u{277a} - plan",
+        "1\u{200b}\u{20e3}Acme",
+    ] {
         assert_eq!(titled(&row, title), HELD, "{title}");
         assert_eq!(titled(&[], title), None, "{title}");
     }
-    // One sign repeated, and signs that stand for no letter or digit, can be read.
+    // Joiners, half and full width letters, a letter that decomposes in its own script, a spacing
+    // mark, an ampersand and signs that fold to nothing can be read.
     for title in [
-        "Moa\u{2122} and Tui\u{2122}",
-        "\u{1f3e0} Plan\u{ae} \u{2122}",
+        "\u{645}\u{6cc}\u{200c}\u{631}\u{648}\u{645}",
+        "\u{ff83}\u{ff9e}\u{ff70}\u{ff80}\u{ff8d}\u{ff9e}\u{ff70}\u{ff7d}",
+        "\u{ff30}\u{ff2c}\u{ff21}\u{ff2e}",
+        "\u{e04}\u{e33}\u{e16}\u{e32}\u{e21}",
+        "\u{915}\u{93e}\u{92e}",
+        "Moa \u{ff06} Tui",
+        "\u{1f3e0} Plan\u{ae}",
     ] {
         assert_eq!(titled(&row, title), None, "{title}");
+    }
+}
+
+#[test]
+fn a_hidden_character_does_not_split_or_join_a_name() {
+    let held = rules(&[client("tui", &[]), client("m", &["!!!"])]);
+    for title in [
+        "Tui\u{200b}Glassworks",
+        "Tui Glass\u{ad}works",
+        "!\u{200b}!! - a",
+    ] {
+        assert_eq!(held.title(title), HELD, "{title}");
     }
 }
 
@@ -357,17 +299,26 @@ fn a_single_letter_or_symbol_name_is_found_as_it_shows() {
         // A letter of a script written without spaces is a word by itself.
         ("王+", "王 - Files"),
         ("\u{260e}\u{fe0f}", "\u{260e} - Files"),
-        ("xn--rr-guab.example", "rūrū.example - Files"),
+        ("\u{ac00}+", "\u{ac00} - Files"),
+        // Old Korean, whose jamo make no syllable, with a particle written against it.
+        (
+            "\u{1112}\u{119e}\u{11ab}",
+            "\u{1112}\u{119e}\u{11ab}의 견적",
+        ),
     ] {
         assert_eq!(titled(&[client("k", &[name])], title), HELD, "{name}");
     }
 }
 
+/// Thai and Lao am decompose, and are still letters of their words: what is left of a name
+/// without one is not the name.
 #[test]
-fn a_lao_letter_that_decomposes_stays_in_its_word() {
-    let row = [client("l", &["ໜອງ"])];
-    assert_eq!(titled(&row, "ໜອງ - Editor"), HELD);
-    assert_eq!(titled(&row, "ຂອງ - Editor"), None);
+fn a_letter_that_decomposes_to_an_accent_stays_in_its_word() {
+    for (name, other) in [("ทองคำ", "ทอง"), ("ໜອງ", "ຂອງ")] {
+        let row = [client("k", &[name])];
+        assert_eq!(titled(&row, &format!("{name} - Editor")), HELD, "{name}");
+        assert_eq!(titled(&row, &format!("{other} - Editor")), None, "{name}");
+    }
 }
 
 #[test]

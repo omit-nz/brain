@@ -25,11 +25,6 @@ pub fn normalise_host(host: &str) -> String {
     host.trim_end_matches('.').to_string()
 }
 
-/// A host as a person writes it: an `xn--` label in the letters it stands for.
-pub fn host_in_letters(host: &str) -> String {
-    idna::domain_to_unicode(host).0
-}
-
 /// Whether `host` is `rule` or a host under it.
 pub fn domain_rule_matches(rule: &str, host: &str) -> bool {
     let rule = normalise_host(rule);

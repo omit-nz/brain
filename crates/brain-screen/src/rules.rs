@@ -2,10 +2,14 @@
 //! list, as a title names them. The private folders, documents, apps and sites follow, and nothing
 //! calls this until they do. If the list or the client directory cannot be read there are no rules.
 //!
-//! In doubt nothing is recorded: a title is read as it is typed, and again with every mark that is
-//! not a plain letter or digit as a space, and either reading gates. A title with two different
-//! such marks that stand for letters or digits cannot be read for sure, since each may need
-//! another reading, so it is gated while a client is on the list.
+//! In doubt nothing is recorded: while a client is listed, a title with one mark that folds to a
+//! letter or digit and is not a plain one (`™`, `①`, a key cap) is gated, since it cannot be read
+//! for sure. A letter in a square folds to nothing and is not seen. A name that holds such a mark
+//! is found with it and without.
+//!
+//! Each entry is held whole, as it is typed. What takes an entry apart (legal endings, hosts in
+//! both forms, addresses, persons) follows, and nothing calls this until it and the private
+//! folders, apps and sites do.
 //!
 //! A never client's project word signs name it too, whole, when they are two words or more. One
 //! word may be an ordinary one, so it is left out.
@@ -16,7 +20,6 @@ use brain_hours::{Directory, SignKind, fold};
 use brain_index::people::is_filler;
 use brain_note::norm;
 use brain_note::script::written_unspaced;
-use brain_platform::screen::{host_in_letters, normalise_host};
 use unicode_general_category::{GeneralCategory, get_general_category};
 use unicode_normalization::UnicodeNormalization;
 use unicode_segmentation::UnicodeSegmentation;
@@ -24,7 +27,8 @@ use unicode_segmentation::UnicodeSegmentation;
 use crate::store::Store;
 use crate::types::Kind;
 
-/// The source that could not be read: `never` or `directory`.
+/// The source that could not be read: `directory`, or `never` for the list or a client on it
+/// that names nothing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Unreadable {
     pub what: &'static str,
@@ -74,29 +78,24 @@ impl Rules {
             let signs = projects
                 .filter(|p| p.client_id == row.key)
                 .flat_map(|p| &p.signs);
-            let words = signs.filter(|s| {
-                s.kind == SignKind::Word && fold(&s.value).split_whitespace().nth(1).is_some()
-            });
+            // Words are those typed apart: `Node.js` is one.
+            let two = |v: &str| {
+                let typed = v.split_whitespace();
+                typed
+                    .filter(|w| !fold(w).trim().is_empty())
+                    .nth(1)
+                    .is_some()
+            };
+            let words = signs.filter(|s| s.kind == SignKind::Word && two(&s.value));
             said.extend(words.map(|s| s.value.clone()));
-            // An address or a person's name inside a longer entry is held by itself too.
-            let inside: Vec<&str> = said.iter().flat_map(|e| addresses(e)).collect();
-            let hosts: Vec<String> = inside.iter().filter_map(|a| host(a)).collect();
-            let people = said.iter().filter_map(|e| Some(e.split_once('<')?.0));
-            let inside: Vec<String> = (inside.into_iter().chain(people))
-                .map(String::from)
-                .collect();
             let count = |r: &Rules| r.clients.len() + r.client_marks.len();
             let before = count(&rules);
-            // A domain typed as an address or under www is found in a title by its host, in
-            // ASCII and in the letters it stands for.
-            let letters: Vec<String> = hosts.iter().map(|h| host_in_letters(h)).collect();
-            let all = said.iter().chain(&inside).chain(&hosts).chain(&letters);
-            for name in all {
+            for name in &said {
                 found_by(name, &mut rules.clients, &mut rules.client_marks);
             }
             // A client row that names nothing would gate nothing, silently.
             if count(&rules) == before {
-                return Err(unreadable);
+                return Err(Unreadable { what: "never" });
             }
         }
         Ok(rules)
@@ -107,10 +106,11 @@ impl Rules {
         if self.clients.is_empty() && self.client_marks.is_empty() {
             return None;
         }
-        if unsure(text) {
+        let shown = text.replace(hidden, "");
+        if unsure(&shown) {
             return Some(Gated::Client);
         }
-        let folded = readings(text);
+        let folded = readings(&[text, &shown]);
         let written = written_ways(text);
         let word = |w: &String| folded.iter().any(|f| f.contains(w.as_str()));
         let mark = |m: &String| written.iter().any(|w| w.contains(m.as_str()));
@@ -126,7 +126,7 @@ fn hidden(c: char) -> bool {
 
 /// Part of the word it is typed in: an accent, or a letter or decimal digit that is not another
 /// one drawn differently. In a script written without spaces, and in the full and half width
-/// forms, such a letter is still the letter of its word.
+/// forms, such a letter is still the letter of its word, and so are the half width voiced marks.
 fn plain(c: char) -> bool {
     use GeneralCategory::*;
     let itself = || {
@@ -135,6 +135,7 @@ fn plain(c: char) -> bool {
     };
     match get_general_category(c) {
         NonspacingMark | SpacingMark => true,
+        _ if matches!(c, '\u{ff9e}' | '\u{ff9f}') => true,
         UppercaseLetter | LowercaseLetter | TitlecaseLetter | OtherLetter | DecimalNumber => {
             itself()
         }
@@ -155,23 +156,17 @@ fn sign(mark: &str) -> bool {
     !(mark.nfkd().eq("&".chars()) || mark.chars().all(plain))
 }
 
-/// Whether `text` holds two different signs that fold to letters or digits.
+/// Whether `text` holds a sign that folds to a letter or digit.
 fn unsure(text: &str) -> bool {
-    let signs: BTreeSet<&str> = (text.graphemes(true))
-        .filter(|mark| sign(mark) && !fold(mark).trim().is_empty())
-        .collect();
-    signs.len() > 1
+    text.graphemes(true)
+        .any(|mark| sign(mark) && !fold(mark).trim().is_empty())
 }
 
-/// Every way `text` folds: as it is typed or with its signs as spaces, and a hidden character as
-/// a space or not there. Hangul is put together again, so a syllable is
-/// compared whole: unfolded to jamo, 기아 begins 기안서.
-fn readings(text: &str) -> BTreeSet<String> {
-    let shown = text.replace(hidden, "");
-    [text, &shown]
-        .iter()
-        .flat_map(|t| [fold(t), fold(&spaced(t))])
-        .map(|f| scripts_apart(&norm::fold(&f)))
+/// Every way these texts fold. Hangul is put together again, so a syllable is compared whole:
+/// unfolded to jamo, 기아 begins 기안서.
+fn readings(texts: &[&str]) -> BTreeSet<String> {
+    (texts.iter())
+        .map(|t| scripts_apart(&norm::fold(&fold(t))))
         .collect()
 }
 
@@ -219,35 +214,6 @@ fn words(folded: &str) -> Option<String> {
     Some(format!("{start}{words}{end}"))
 }
 
-/// The addresses in one entry: each part that is a link or an email, and every part of an entry
-/// that is dotted parts alone, as a domain or a list of them is.
-fn addresses(entry: &str) -> impl Iterator<Item = &str> {
-    let apart = |c: char| c.is_whitespace() || ",;<>()".contains(c);
-    let parts: Vec<&str> = entry.split(apart).filter(|p| !p.is_empty()).collect();
-    let domains = parts.iter().all(|p| p.contains(['.', '@']));
-    (parts.into_iter())
-        .filter(move |p| domains || p.contains('@') || p.contains("://"))
-        .map(|p| p.strip_prefix("mailto:").unwrap_or(p))
-}
-
-/// The host a domain or a link covers, without `*.`, `.` or `www.` before it. `None` for an
-/// email, whose domain may be one many people share, and for what has no dot.
-fn host(address: &str) -> Option<String> {
-    let bare = address.trim_start_matches('@');
-    let (linked, rest) = match bare.split_once("://") {
-        Some((_, rest)) => (true, rest),
-        None => (false, bare),
-    };
-    let authority = rest.split(['/', '\\', '?', '#']).next()?;
-    if !linked && authority.contains('@') {
-        return None;
-    }
-    let host = normalise_host(authority.rsplit('@').next()?);
-    let host = host.trim_start_matches("*.").trim_start_matches('.');
-    let host = host.strip_prefix("www.").unwrap_or(host);
-    host.contains('.').then(|| host.to_string())
-}
-
 /// Folded text with a space wherever scripts written without spaces, Hangul and the rest meet, so
 /// a name written against kana, Han or a Korean particle (`Kea Joineryの見積`) ends at a word as
 /// it would at a space, and none between two letters of a script written without spaces, or two of
@@ -281,17 +247,18 @@ fn scripts_apart(folded: &str) -> String {
 /// Hangul or a script written without spaces, stays one.
 fn found_by(name: &str, words_of: &mut Vec<String>, marks: &mut Vec<String>) {
     let written = as_written(name.trim());
-    // A sign that stands for a letter or digit is no part of the name's symbols. U+20E3 is what
-    // tells a key cap from its digit.
-    let sign = |c: char| !plain(c) && std::iter::once(c).nfkd().any(char::is_alphanumeric);
-    let around = |c| (sign(c) && c != '\u{20e3}') || !(c.is_alphanumeric() || symbol(c));
+    // A character that folds to a letter or digit is no part of the name's symbols.
+    let drawn = |c: char| !plain(c) && std::iter::once(c).nfkd().any(char::is_alphanumeric);
+    let around = |c| drawn(c) || !(c.is_alphanumeric() || symbol(c));
     let bare = written.trim_matches(around);
     let lone = |w: &String| {
         let mut letters = w.trim().chars();
         let one = letters.next().filter(|_| letters.next().is_none());
         bare.contains(symbol) && one.is_some_and(|c| !written_unspaced(c) && !hangul(c))
     };
-    let read = readings(name);
+    // A name with a sign in it is read with the sign and without.
+    let shown = name.replace(hidden, "");
+    let read = readings(&[name, &shown, &spaced(&shown)]);
     let (dropped, found): (BTreeSet<_>, BTreeSet<_>) =
         read.iter().filter_map(|f| words(f)).partition(lone);
     let mark = if dropped.is_empty() { &written } else { bare };
