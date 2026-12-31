@@ -6,15 +6,16 @@ use std::path::Path;
 use brain::fence::{TITLE_CHARS, escape};
 use brain::out::terminal;
 use brain_chats::{Hit, Store};
+use brain_index::sessions::chats_given;
 use brain_note::{Audience, Split, held_from};
 use brain_report::Door;
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 
 /// The doors that may read the chats. Every other one is refused, one brain does not know among
-/// them: `--door other` is how a web app connects. A door added here brings its own cut of past
-/// sessions, so that what it said of a chat is not kept.
-const DOORS: &[Door] = &[Door::ClaudeCode];
+/// them: `--door other` is how a web app connects. A door added here reads the chats and all past
+/// sessions.
+const DOORS: &[Door] = &[Door::ClaudeCode, Door::ClaudeDesktop];
 const NOT_HERE: &str = "Chats can't be searched from this app.";
 
 pub(super) fn may(door: Door) -> bool {
@@ -38,7 +39,7 @@ pub(super) fn any_picked(data: &Path) -> bool {
     picked.unwrap_or(true)
 }
 
-pub(super) fn search(door: Door, data: &Path, query: &str) -> String {
+pub(super) fn search(door: Door, data: &Path, now: Timestamp, query: &str) -> String {
     if !may(door) {
         return NOT_HERE.to_string();
     }
@@ -46,6 +47,13 @@ pub(super) fn search(door: Door, data: &Path, query: &str) -> String {
     let found = Store::open_to_read(data).and_then(|store| match store {
         Some(store) => store.search(query, HITS, &held),
         None => Ok(Vec::new()),
+    });
+    // Recorded before the words leave: no record, no words.
+    let found = found.and_then(|hits| {
+        if !hits.is_empty() {
+            chats_given(data, now)?;
+        }
+        Ok(hits)
     });
     match found {
         Ok(hits) if hits.is_empty() => NONE.to_string(),

@@ -233,15 +233,46 @@ pub struct Sessions {
     conn: Connection,
     data: PathBuf,
     now: Timestamp,
+    /// Whether what may repeat chat words is left out of searches.
+    no_chat_talk: bool,
+}
+
+/// The key of `session_meta` that holds when chat words were first given to an AI.
+const CHATS_GIVEN: &str = "chats_given";
+
+/// Leaves out every session that said anything at or after `$at`, whole, with its forks and
+/// copies; a null `$at` leaves out none.
+macro_rules! no_talk_since {
+    ($at:literal) => {
+        concat!(
+            " AND e.id NOT IN (SELECT s.exchange FROM session_seen s WHERE s.session IN (
+                 SELECT a.session FROM session_seen a JOIN session_exchanges x ON x.id = a.exchange
+                 WHERE x.until >= ",
+            $at,
+            "))"
+        )
+    };
+}
+
+/// Records, the first time only, that chat words are about to be given to an AI.
+pub fn chats_given(data: &Path, now: Timestamp) -> anyhow::Result<()> {
+    truth(data)?.execute(
+        "INSERT OR IGNORE INTO session_meta(key, value) VALUES (?1, ?2)",
+        params![CHATS_GIVEN, now.as_millisecond().to_string()],
+    )?;
+    Ok(())
 }
 
 /// Ranks the top `JUDGED` exchange ids first without carrying full text through the sort, then
 /// joins `session_exchanges` and looks up each session's fallback title only for those cut rows.
-const SEARCH_SQL: &str = "WITH top AS MATERIALIZED (
+const SEARCH_SQL: &str = concat!(
+    "WITH top AS MATERIALIZED (
      SELECT e.id, bm25(session_exchanges_fts) AS r, e.at
      FROM session_exchanges_fts
      JOIN session_exchanges e ON e.id = session_exchanges_fts.rowid
-     WHERE session_exchanges_fts MATCH ?1 AND e.session IS NOT ?3
+     WHERE session_exchanges_fts MATCH ?1 AND e.session IS NOT ?3",
+    no_talk_since!("?4"),
+    "
      ORDER BY r, e.at DESC LIMIT ?2
  )
  SELECT e.session, e.cwd,
@@ -252,20 +283,25 @@ const SEARCH_SQL: &str = "WITH top AS MATERIALIZED (
  FROM top
  JOIN session_exchanges e ON e.id = top.id
  LEFT JOIN session_titles t ON t.session = e.session
- ORDER BY top.r, top.at DESC";
+ ORDER BY top.r, top.at DESC"
+);
 
 /// A folder's sessions, each by its newest exchange, for a question that names the work the folder is named for.
-const FOLDER_SQL: &str = "SELECT e.session, e.cwd,
+const FOLDER_SQL: &str = concat!(
+    "SELECT e.session, e.cwd,
         ifnull(t.title, (SELECT f.title FROM session_exchanges f
                          WHERE f.session = e.session AND f.title IS NOT NULL
                          ORDER BY f.at LIMIT 1)),
         max(e.at), e.agent, e.text, e.id
  FROM session_exchanges e
  LEFT JOIN session_titles t ON t.session = e.session
- WHERE e.cwd = ?1 AND e.session IS NOT ?2
+ WHERE e.cwd = ?1 AND e.session IS NOT ?2",
+    no_talk_since!("?4"),
+    "
  GROUP BY e.session
  ORDER BY max(e.at) DESC
- LIMIT ?3";
+ LIMIT ?3"
+);
 
 /// How many sessions working in a named folder join the judging, newest first.
 const JUDGED_BY_FOLDER: usize = 10;
@@ -303,6 +339,7 @@ impl Sessions {
             conn: cache(data)?,
             data: data.to_path_buf(),
             now,
+            no_chat_talk: false,
         };
         if meta(&sessions.truth, "brain")?.as_deref() != Some(version) {
             sessions.scrub(version)?;
@@ -326,6 +363,11 @@ impl Sessions {
             }) => Sessions::open(data, now, version).map(Some),
             _ => Ok(None),
         }
+    }
+
+    /// For a caller that may not read chats: searches leave out what may repeat them.
+    pub fn without_chat_talk(&mut self) {
+        self.no_chat_talk = true;
     }
 
     /// Where the person last typed in the `within_ms` up to `at_ms`, both ends included.
@@ -603,8 +645,12 @@ impl Sessions {
         if words.is_empty() {
             return Ok(Vec::new());
         }
+        let since = match meta(&self.truth, CHATS_GIVEN)? {
+            Some(at) if self.no_chat_talk => Some(at.parse::<i64>()?),
+            _ => None,
+        };
         let mut st = self.conn.prepare(SEARCH_SQL)?;
-        let rows = st.query_map(params![words, JUDGED as i64, asking], |r| {
+        let rows = st.query_map(params![words, JUDGED as i64, asking, since], |r| {
             Ok((
                 Hit {
                     session: r.get(0)?,
@@ -630,7 +676,7 @@ impl Sessions {
         let judged_by_word = hits.len();
         let mut worked_ids = HashSet::new();
         if reranker.is_some() {
-            for (hit, id) in self.worked_in(query, asking)? {
+            for (hit, id) in self.worked_in(query, asking, since)? {
                 worked_ids.insert(id);
                 if !ids.contains(&id) {
                     ids.push(id);
@@ -695,7 +741,12 @@ impl Sessions {
     /// The newest exchange of up to `JUDGED_BY_FOLDER` sessions, newest first, working in a folder
     /// whose name `query` holds whole: asking who works on something asks about the sessions in
     /// the folder named for it, whatever was said in them.
-    fn worked_in(&self, query: &str, asking: Option<&str>) -> anyhow::Result<Vec<(Hit, i64)>> {
+    fn worked_in(
+        &self,
+        query: &str,
+        asking: Option<&str>,
+        since: Option<i64>,
+    ) -> anyhow::Result<Vec<(Hit, i64)>> {
         let mut st = self.conn.prepare(FOLDER_SQL)?;
         let cwds = self
             .conn
@@ -708,7 +759,7 @@ impl Sessions {
             if !names_folder(&asked, &cwd)? {
                 continue;
             }
-            let rows = st.query_map(params![cwd, asking, JUDGED_BY_FOLDER as i64], |r| {
+            let rows = st.query_map(params![cwd, asking, JUDGED_BY_FOLDER as i64, since], |r| {
                 Ok((
                     Hit {
                         session: r.get(0)?,
@@ -2064,10 +2115,13 @@ mod folder_search_tests {
             truth: crate::db::open_memory().unwrap(),
             conn,
             data: dir.path().to_path_buf(),
+            no_chat_talk: false,
             now: Timestamp::UNIX_EPOCH,
         };
         let before = crate::search::BUILT.with(|n| n.get());
-        sessions.worked_in("who works on folder 7", None).unwrap();
+        sessions
+            .worked_in("who works on folder 7", None, None)
+            .unwrap();
         assert_eq!(crate::search::BUILT.with(|n| n.get()) - before, 1);
     }
 }

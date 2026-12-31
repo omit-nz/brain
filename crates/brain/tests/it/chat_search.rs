@@ -4,6 +4,7 @@ use serde_json::json;
 
 use crate::Home;
 use crate::mcp::Mcp;
+use crate::sessions::{ago, session, turn};
 
 const PHONE: &str = "64215550101@s.whatsapp.net";
 
@@ -118,10 +119,11 @@ fn neither_the_words_nor_the_query_reach_another_file() {
 }
 
 #[test]
-fn only_claude_code_gets_the_tool_and_an_answer() {
+fn only_the_claude_apps_get_the_tool_and_an_answer() {
     let h = home(&["lemur secretword"], true);
     // A web app reaches brain through `--door other`, and may call a tool it was never shown.
-    for door in ["other", "antigravity", "claude-desktop"] {
+    assert!(listed(&mut Mcp::through(&h, "claude-desktop", &[], &[])));
+    for door in ["other", "antigravity"] {
         let mut m = Mcp::through(&h, door, &[], &[]);
         assert!(!listed(&mut m), "{door}");
         let said = ask(&mut m, "lemur");
@@ -142,4 +144,65 @@ fn a_mark_holds_a_message_that_starts_like_front_matter() {
     );
     let said = ask(&mut Mcp::start(&h), "lemur");
     assert!(!said.contains("secret"), "{said}");
+}
+
+const ASKED: &str = "where is the celadon glaze kept";
+
+/// The past sessions a search through `door` answers from.
+fn past(h: &Home, door: &str) -> String {
+    let ort = std::env::var("ORT_DYLIB_PATH")
+        .expect("set ORT_DYLIB_PATH (scripts/fetch-ort.sh); CI does");
+    let mut m = Mcp::through(h, door, &[("ORT_DYLIB_PATH", &ort)], &[]);
+    let (said, failed) = m.text("search_my_brain", json!({ "query": ASKED }));
+    assert!(!failed, "{said}");
+    said
+}
+
+/// A home with a picked chat and sessions: `before` said an hour ago, `after` an hour from now,
+/// and `both` at each.
+fn home_with_sessions() -> Home {
+    let h = home(&["lemur"], true);
+    h.run(&["transcripts", "on"]);
+    let said = |session: &str, uuid: &str, at: i64| {
+        let answer = format!("The celadon glaze is on the top shelf, {uuid}.");
+        turn(session, uuid, "/work/kiln", ago(at), ASKED, &answer)
+    };
+    for (name, text) in [
+        ("before", said("before", "u1", 3600)),
+        ("after", said("after", "u2", -3600)),
+        (
+            "both",
+            said("both", "u3", 3600) + &said("both", "u4", -3600),
+        ),
+    ] {
+        session(&h, "-work", name, &text);
+    }
+    h.run(&["transcripts", "run"]);
+    h
+}
+
+#[test]
+fn another_door_gets_no_past_session_from_the_first_chat_search_on() {
+    let h = home_with_sessions();
+    // A search that finds nothing has given no chat words.
+    ask(&mut Mcp::start(&h), "zorilla");
+    assert!(past(&h, "other").contains("id=\"after\""));
+    assert!(ask(&mut Mcp::start(&h), "lemur").contains("<chat"));
+    let said = past(&h, "other");
+    assert!(said.contains("id=\"before\""), "{said}");
+    assert!(!said.contains("id=\"after\""), "{said}");
+    assert!(!said.contains("id=\"both\""), "{said}");
+    assert!(past(&h, "claude-code").contains("id=\"after\""));
+}
+
+#[test]
+fn chat_words_are_not_given_unless_their_time_is_recorded() {
+    let h = home_with_sessions();
+    let db = rusqlite::Connection::open(h.home.path().join("data/brain.db")).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER shut BEFORE INSERT ON session_meta BEGIN SELECT RAISE(ABORT, 'shut'); END",
+    )
+    .unwrap();
+    let said = ask(&mut Mcp::start(&h), "lemur");
+    assert!(!said.contains("<chat"), "{said}");
 }

@@ -754,7 +754,10 @@ impl State {
     /// cross-encoder judged, and none unless reading was switched on. A store that cannot be
     /// read is said, and takes nothing from the notes.
     fn past(&self, query: &str) -> Vec<String> {
-        let found = crate::sessions::open(&self.dirs, self.clock.now()).and_then(|store| {
+        let found = crate::sessions::open(&self.dirs, self.clock.now()).and_then(|mut store| {
+            if !chats::may(self.door) {
+                store.without_chat_talk();
+            }
             if store.settings()?.switch != Some(sessions::Switch::On) {
                 return Ok(Vec::new());
             }
@@ -1525,7 +1528,7 @@ impl Server {
     )]
     async fn search_chats(&self, Parameters(a): Parameters<ChatArgs>) -> Result<String, String> {
         self.blocking("search_chats", a, |s, a| {
-            Ok(chats::search(s.door, &s.dirs.data, &a.query))
+            Ok(chats::search(s.door, &s.dirs.data, s.clock.now(), &a.query))
         })
         .await
     }
