@@ -132,6 +132,11 @@ fn fold_keeps_word_breaks() {
     assert_eq!(fold("  Müller-Łódź:  notes_v2 "), " muller lodz notes v2 ");
     assert_eq!(fold("ACME"), " acme ");
     assert_eq!(fold("..."), " ");
+    // A sign that decomposes to letters is no letter of the word before it: a trade mark, a
+    // service mark, a square Co.
+    assert_eq!(fold("Bolt™ x"), " bolt x ");
+    assert_eq!(fold("Bolt℠ x"), " bolt x ");
+    assert_eq!(fold("Bolt\u{33C7} x"), " bolt x ");
 }
 
 #[test]
@@ -160,6 +165,35 @@ fn title_word_needs_exactly_one() {
     assert_eq!(
         classify(&window, &dots, &Signals::default()),
         Decision::default()
+    );
+}
+
+#[test]
+fn a_sign_in_a_name_is_found_in_a_title_that_types_it() {
+    let dir = Directory {
+        clients: vec![client("y", "(株)山田商事")],
+        projects: Vec::new(),
+    };
+    let window = seg(AppType::Other, "㈱山田商事 - plan", "", 0, 1);
+    assert_eq!(
+        classify(&window, &dir, &Signals::default()),
+        placed("y", None, Rule::Title)
+    );
+    // And a sign typed against a name is no part of it.
+    let window = seg(AppType::Other, "Acme™ - plan", "", 0, 1);
+    assert_eq!(
+        classify(&window, &two(), &Signals::default()),
+        placed("a", None, Rule::Title)
+    );
+    // A name kept with the sign is found where a title types its letters.
+    let marked = Directory {
+        clients: vec![client("k", "Kiwi™")],
+        projects: Vec::new(),
+    };
+    let window = seg(AppType::Other, "KiwiTM - plan", "", 0, 1);
+    assert_eq!(
+        classify(&window, &marked, &Signals::default()),
+        placed("k", None, Rule::Title)
     );
 }
 

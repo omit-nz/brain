@@ -223,3 +223,16 @@ fn the_catalogue_turns_every_sensitive_kind_off() {
         assert!(kind.on_by_default());
     }
 }
+
+#[test]
+fn a_label_with_no_ascii_form_leaves_its_parent_domain_to_match() {
+    use brain_platform::screen::{domain_rule_matches, normalise_host};
+    assert_eq!(
+        normalise_host("Ä\u{fffd}.rūrū.example"),
+        "ä\u{fffd}.xn--rr-guab.example"
+    );
+    assert!(domain_rule_matches(
+        "rūrū.example",
+        "Ä\u{fffd}.rūrū.example"
+    ));
+}

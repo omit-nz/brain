@@ -1,7 +1,7 @@
 /// A host as it is compared: no port, no closing dot, lowercase, an IPv6 address without its
 /// brackets in one form however it was written, and a name outside ASCII in the `xn--` form a
-/// browser gives it in. A name that has no such form is only lowercased; the never list refuses
-/// it.
+/// browser gives it in. A label that has no such form is only lowercased, so the rest of the host
+/// still matches the rule of its parent domain; the never list refuses such a name.
 pub fn normalise_host(host: &str) -> String {
     let host = match host.rsplit_once(':') {
         Some((h, port))
@@ -19,7 +19,12 @@ pub fn normalise_host(host: &str) -> String {
         .unwrap_or(host);
     let host = match host.parse::<std::net::Ipv6Addr>() {
         Ok(address) => address.to_string(),
-        Err(_) => idna::domain_to_ascii(host).unwrap_or_else(|_| host.to_lowercase()),
+        Err(_) => idna::domain_to_ascii(host).unwrap_or_else(|_| {
+            (host.split('.'))
+                .map(|l| idna::domain_to_ascii(l).unwrap_or_else(|_| l.to_lowercase()))
+                .collect::<Vec<_>>()
+                .join(".")
+        }),
     };
     // The conversion turns an ideographic full stop into a dot, so a closing one goes after it.
     host.trim_end_matches('.').to_string()
