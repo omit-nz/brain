@@ -3,6 +3,7 @@
 mod dates;
 mod disclosure;
 mod escapes;
+mod filter;
 pub mod floor;
 mod frontmatter;
 pub mod gate;
@@ -25,6 +26,7 @@ pub use disclosure::{
     is_withheld,
 };
 pub use escapes::whole_escapes;
+pub use filter::{Audience, FILTERS, Filter, any_held_from, filter_named, held_from, matching};
 pub use frontmatter::{FmError, Frontmatter, Split, Value, text_of};
 pub use links::wikilinks;
 pub use no_ai::kept_from_ai;
@@ -35,5 +37,5 @@ pub use prose::{prose, prose_lines};
 pub use redact::{Redacted, SecretKind, redact};
 pub use vault::{
     COPY_OF, Entry, INBOX, Layout, MAX_NOTE_BYTES, POSTED, SLIP_OF, Skip, Vault, Walk, is_post,
-    is_room_copy, under, under_with,
+    is_room_copy, look_under, read_file, under, under_with,
 };

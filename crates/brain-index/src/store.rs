@@ -19,6 +19,7 @@ use crate::db::{self, Durability};
 use crate::files;
 use crate::identity::hashed_path;
 use crate::reindex::new_vault;
+use crate::scrub;
 use crate::vaults::{self, Recognised};
 
 /// How often sharing has been turned off.
@@ -35,6 +36,8 @@ pub const MOVED: &str = "moved";
 pub const DOUBT: &str = "doubt";
 /// The notice that brain lost its record of hours and brought it back from a copy or anew.
 pub const HOURS_RESTORED: &str = "hours_restored";
+/// The notice that money is off in a record brought back, and asks for its yes again.
+pub const MONEY_RESTORED: &str = "money_restored";
 /// The notice that the upgrade could not read a file of an earlier release and set it aside.
 pub const LEGACY_UNREADABLE: &str = "legacy_unreadable";
 /// The notice that an earlier release ran again after the upgrade, and what it wrote was kept
@@ -45,11 +48,12 @@ pub const LEGACY_WRITTEN: &str = "legacy_written";
 /// answers it.
 pub const FENCE_LOSS: &str = "fence_loss";
 /// Every notice there is, in the order a door says them.
-pub const NOTICES: [&str; 7] = [
+pub const NOTICES: [&str; 8] = [
     SILENT_SHARED,
     MOVED,
     DOUBT,
     HOURS_RESTORED,
+    MONEY_RESTORED,
     LEGACY_UNREADABLE,
     LEGACY_WRITTEN,
     FENCE_LOSS,
@@ -126,6 +130,10 @@ pub const MIGRATIONS: &db::Migrations = &db::Migrations {
             "0007_batches",
             include_str!("../migrations/store/0007_batches.sql"),
         ),
+        (
+            "0008_filters",
+            include_str!("../migrations/store/0008_filters.sql"),
+        ),
     ],
 };
 
@@ -201,6 +209,8 @@ pub struct Lost {
 /// A gone record whose path is still kept.
 pub(crate) struct Gone {
     pub lost: Lost,
+    /// What the filters matched in it, as the record keeps them.
+    pub filters: Option<String>,
     /// Whether the traces of it were purged.
     pub purged: bool,
 }
@@ -218,7 +228,8 @@ pub(crate) fn gone_sql(notes: &str) -> String {
                 n.review IS NOT NULL, n.owner IS NOT NULL,
                 EXISTS (SELECT 1 FROM supersessions s
                         WHERE s.from_note = n.id AND s.state = 'accepted'
-                          AND s.kind IN ('corrects', 'supersedes'))
+                          AND s.kind IN ('corrects', 'supersedes')),
+                n.filters
          FROM {notes} n NOT INDEXED
          WHERE n.here = 0 AND n.path_hashed = 0 AND n.gone_at IS NOT NULL
          ORDER BY n.path"
@@ -246,11 +257,13 @@ pub(crate) fn gone(conn: &Connection, notes: &str) -> anyhow::Result<Vec<Gone>> 
                 .filter(|(t, _)| **t)
                 .map(|(_, w)| w)
                 .collect(),
+            r.get(8)?,
         ))
     })?;
     rows.map(|row| {
-        let (id, path, gone_at, purged, what) = row?;
+        let (id, path, gone_at, purged, what, filters) = row?;
         Ok(Gone {
+            filters,
             lost: Lost {
                 id,
                 path,
@@ -603,20 +616,32 @@ pub fn copy_today(data: &Path, today: Date) -> anyhow::Result<bool> {
     Ok(made)
 }
 
-/// Removes the daily copies a cut run left half made. They are looked for again and removed under
-/// the write lock `copy_today` holds from before it writes one until it is in place, so a
-/// running copy's is never taken.
-pub(crate) fn clear_half_made(data: &Path) -> anyhow::Result<()> {
+/// Removes the daily copies a cut run left half made: each is tried, and the error names every one
+/// that stays. They are looked for again and removed under the write lock `copy_today` holds from
+/// before it writes one until it is in place, so a running copy's is never taken; without
+/// the lock none is tried, and the error is the lock's. A folder that cannot be listed is an error,
+/// unless it is `named` by the scrub's own walk already.
+pub(crate) fn clear_half_made(data: &Path, named: bool) -> anyhow::Result<()> {
     let dir = data.join(files::BRAIN_COPIES);
-    if copies::half_made(&dir)?.is_empty() {
-        return Ok(());
+    let list = || copies::half_made(&dir).map_err(|e| scrub::not_scrubbed(&dir, e.into()));
+    match list() {
+        Err(_) if named => return Ok(()),
+        Ok(found) if found.is_empty() => return Ok(()),
+        found => drop(found?),
     }
     let hold = db::open_copy(&data.join(files::BRAIN))?;
     hold.execute_batch("BEGIN IMMEDIATE")?;
-    for half in copies::half_made(&dir)? {
-        remove(&half).map_err(|e| crate::scrub::not_scrubbed(&half, e.into()))?;
+    let mut failed = Vec::new();
+    for half in list()? {
+        if let Err(e) = remove(&half) {
+            failed.push(scrub::not_scrubbed(&half, e.into()));
+        }
     }
-    Ok(())
+    if failed.is_empty() {
+        Ok(())
+    } else {
+        Err(scrub::all_of(failed.into_iter()))
+    }
 }
 
 /// Renames a store SQLite cannot read whole, with its `-wal` and `-shm`, to a name of its own, so

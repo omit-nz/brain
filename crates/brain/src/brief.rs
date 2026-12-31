@@ -2,11 +2,14 @@
 //! Claude Code is given it by its session start hook; a tool with no such hook, by the first call
 //! it makes of brain's MCP server. It judges nothing, so it is not a reflex and is not shadowed.
 
+use std::cell::OnceCell;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use brain_index::Index;
 use brain_index::sessions::project_name;
 use brain_index::store::{Door, Updating};
+use brain_note::{Audience, FILTERS, Split, held_from};
 use brain_platform::fs::is_link;
 use brain_reflex::{Cx, Point, Standing};
 use jiff::civil::Date;
@@ -48,9 +51,11 @@ enum Opened {
 }
 
 impl Opened {
+    /// The index, answering as to a model from the moment it is open: a brief is for one.
     fn get(&mut self, data: &Path) -> anyhow::Result<Option<&Index>> {
         if matches!(self, Opened::No) {
-            *self = match open_index(data) {
+            let as_model = |index: Index| index.as_model().map(|()| index);
+            *self = match open_index(data).and_then(as_model) {
                 Ok(index) => Opened::Ready(index),
                 Err(e) if e.is::<Updating>() => Opened::Updating,
                 Err(e) => return Err(e),
@@ -96,6 +101,7 @@ fn say(cx: &mut Cx<'_>) -> anyhow::Result<Option<String>> {
         Ok((folders, Vec::new()))
     })?;
     let hook = cx.hook();
+    let refused = Refused::new();
     let mut indexes = Vec::new();
     for folder in folders {
         let request = json!({
@@ -104,8 +110,8 @@ fn say(cx: &mut Cx<'_>) -> anyhow::Result<Option<String>> {
             "transcript": hook["transcript_path"],
         });
         let file = Path::new(&folder).join("MEMORY.md");
-        let text: Option<String> = cx.read("index", &request, |_| {
-            let text = index_of(Path::new(&folder), hook);
+        let text: Option<String> = cx.read("index", &request, |env| {
+            let text = index_of(Path::new(&folder), hook, &env.data, &refused);
             let sources = text
                 .iter()
                 .map(|_| format!("file:{}", file.display()))
@@ -116,7 +122,8 @@ fn say(cx: &mut Cx<'_>) -> anyhow::Result<Option<String>> {
     }
     // Read last, so nothing after it can fail the brief once it is marked as said.
     let notice: Option<String> = cx.read("notice", &Value::Null, |env| {
-        Ok((unsaid_notice(&mut opened, &env.data)?, Vec::new()))
+        let why = refused.get().copied().flatten();
+        Ok((unsaid_notice(&mut opened, &env.data, why)?, Vec::new()))
     })?;
     Ok(compose(notice, &due, &indexes))
 }
@@ -132,14 +139,20 @@ pub fn first_call(
 ) -> anyhow::Result<Option<String>> {
     let mut opened = Opened::No;
     let due = due_notes(&mut opened, data, vault, me, today)?;
+    let refused = Refused::new();
     let indexes: Vec<(String, String)> = indexes
         .iter()
         .filter_map(|folder| {
-            let text = index_of(folder, &Value::Null)?;
+            let text = index_of(folder, &Value::Null, data, &refused)?;
             Some((folder.join("MEMORY.md").display().to_string(), text))
         })
         .collect();
-    Ok(compose(unsaid_notice(&mut opened, data)?, &due, &indexes))
+    let why = refused.get().copied().flatten();
+    Ok(compose(
+        unsaid_notice(&mut opened, data, why)?,
+        &due,
+        &indexes,
+    ))
 }
 
 fn due_notes(
@@ -173,18 +186,23 @@ fn due_notes(
     Ok(Due { shown, all })
 }
 
-/// What brain has to tell a session that it has not told one, marked as told.
-fn unsaid_notice(opened: &mut Opened, data: &Path) -> anyhow::Result<Option<String>> {
-    let Some(index) = opened.get(data)? else {
-        return Ok(None);
-    };
-    let unsaid = index.notices(Door::Session)?;
-    for (kind, text) in &unsaid {
-        if let Err(e) = index.said(kind, Door::Session, text) {
-            eprintln!("{}", crate::out::terminal(&format!("brain: {e:#}")));
+/// What brain has to tell a session: why it is given no memory index, then what it has not told
+/// one, marked as told.
+fn unsaid_notice(
+    opened: &mut Opened,
+    data: &Path,
+    refused: Option<&str>,
+) -> anyhow::Result<Option<String>> {
+    let mut texts: Vec<String> = refused.map(String::from).into_iter().collect();
+    if let Some(index) = opened.get(data)? {
+        let unsaid = index.notices(Door::Session)?;
+        for (kind, text) in &unsaid {
+            if let Err(e) = index.said(kind, Door::Session, text) {
+                eprintln!("{}", crate::out::terminal(&format!("brain: {e:#}")));
+            }
         }
+        texts.extend(unsaid.into_iter().map(|(_, text)| text));
     }
-    let texts: Vec<String> = unsaid.into_iter().map(|(_, text)| text).collect();
     Ok((!texts.is_empty()).then(|| texts.join("\n\n")))
 }
 
@@ -196,10 +214,27 @@ fn compose(notice: Option<String>, due: &Due, indexes: &[(String, String)]) -> O
     Some(assemble(notice.as_deref(), due, indexes))
 }
 
-/// The `MEMORY.md` of `folder`, unless Claude Code loads it itself for this session or it cannot
-/// be read, which is said on stderr.
-fn index_of(folder: &Path, hook: &Value) -> Option<String> {
+/// Why the record lets no memory index be read, asked of it once a brief, and only where there is
+/// an index to read.
+type Refused = OnceCell<Option<&'static str>>;
+
+/// The `MEMORY.md` of `folder`, unless Claude Code loads it itself for this session, or it cannot
+/// be read or a filter holds it from a model, each said on stderr. An index speaks of the memories
+/// beside it, in words brain cannot tell apart, so where a filter holds one of them, or may, none of
+/// it is given, and the brief says that alone.
+fn index_of(folder: &Path, hook: &Value, data: &Path, refused: &Refused) -> Option<String> {
     if loaded_already(folder, hook) {
+        return None;
+    }
+    let file = folder.join("MEMORY.md");
+    let absent = matches!(file.symlink_metadata(), Err(e)
+        if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory));
+    // The brief says why, in a line of its own, where there is an index to hold back.
+    if !absent
+        && refused
+            .get_or_init(|| brain_index::record_refusal(data))
+            .is_some()
+    {
         return None;
     }
     let skipped = |why: &str| {
@@ -209,19 +244,83 @@ fn index_of(folder: &Path, hook: &Value) -> Option<String> {
         );
         None
     };
-    if is_link(folder) || is_link(&folder.join("MEMORY.md")) {
+    if is_link(folder) || is_link(&file) {
         return skipped("a link, which brain does not follow");
     }
-    match std::fs::read_to_string(folder.join("MEMORY.md")) {
+    match brain_note::read_file(&file) {
         // The whole file is tested, so a key past what would be shown still leaves it out.
+        Ok(text) if held_from(&Split::parse(&text), Audience::Model) => skipped(&format!(
+            "its MEMORY.md says {}, or may, so it is left out",
+            filter_names()
+        )),
         Ok(text) if brain_note::holds_secret(&text) => Some(format!(
             "{} is left out: it looks like it holds a key or password. Take it out of the file \
              to see the index again.",
-            folder.join("MEMORY.md").display()
+            file.display()
+        )),
+        // One line for them all, which says nothing of which memory it is.
+        Ok(_) if may_hold_one(folder).unwrap_or(true) => Some(format!(
+            "{} is left out: a memory under its folder says {}, or may.",
+            file.display(),
+            filter_names()
         )),
         Ok(text) => Some(text),
-        Err(e) => skipped(&format!("its MEMORY.md cannot be read: {e}")),
+        Err(why) => skipped(&format!("its MEMORY.md cannot be read: {}", why.describe())),
     }
+}
+
+/// The filters, as a brief names them.
+fn filter_names() -> String {
+    FILTERS
+        .iter()
+        .map(|f| f.name)
+        .collect::<Vec<_>>()
+        .join(" or ")
+}
+
+/// The most files and folders looked at under one index's folder, since a session waits for them.
+const LOOKED_AT: usize = 20_000;
+
+/// Whether a filter holds a memory under `folder` from a model, or may, those in hidden folders
+/// included, or a link there leads out of it. An error is a folder that could not be looked at to
+/// its end.
+fn may_hold_one(folder: &Path) -> anyhow::Result<bool> {
+    let root = folder.canonicalize()?;
+    // The index, which the caller has judged.
+    let index = root.join("MEMORY.md");
+    let mut folders = vec![root.clone()];
+    let mut looked = 0;
+    while let Some(at) = folders.pop() {
+        for entry in std::fs::read_dir(at)? {
+            looked += 1;
+            anyhow::ensure!(looked <= LOOKED_AT, "too many files to look at");
+            let path = entry?.path();
+            match std::fs::symlink_metadata(&path) {
+                Ok(meta) if meta.is_dir() => {
+                    folders.push(path);
+                    continue;
+                }
+                // Where it leads is walked as itself when it is under the folder.
+                Ok(meta) if meta.is_symlink() && !path.canonicalize()?.starts_with(&root) => {
+                    return Ok(true);
+                }
+                Ok(meta) if meta.is_symlink() && path.is_dir() => continue,
+                Ok(_) => {}
+                // Gone since it was listed.
+                Err(e) if e.kind() == ErrorKind::NotFound => continue,
+                Err(e) => return Err(e.into()),
+            }
+            if path
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("md"))
+                && path != index
+                && brain_index::file_held(&path)
+            {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }
 
 /// Whether `folder` is the memory Claude Code keeps for this session's project, which sits beside

@@ -207,7 +207,7 @@ fn the_hook_command_runs_from_a_path_with_a_space() {
     let stub = stub("claude");
     let home = tempfile::tempdir().unwrap();
     assert!(connect(&h, stub.path(), home.path()).status.success());
-    let ran = std::process::Command::new("/bin/sh")
+    let ran = super::confined(Path::new("/bin/sh"), h.user.path())
         .args(["-c", &command(&h, "UserPromptSubmit")])
         .status()
         .unwrap();
@@ -572,7 +572,7 @@ fn the_hook_command_exits_0_with_a_binary_that_knows_no_hook() {
     let home = tempfile::tempdir().unwrap();
     assert!(connect(&h, stub.path(), home.path()).status.success());
     script(&exe, "exit 2");
-    let ran = std::process::Command::new("/bin/sh")
+    let ran = super::confined(Path::new("/bin/sh"), h.user.path())
         .args(["-c", &command(&h, "UserPromptSubmit")])
         .status()
         .unwrap();
@@ -708,15 +708,62 @@ fn connect_codex(h: &Home, path: &Path, more: &[&str]) -> std::process::Output {
     connect_to(h, path, home.path(), "codex", more)
 }
 
+/// The ChatGPT desktop app's own `codex` under `home`, as a stub that records each call.
+fn app_codex(home: &Path) -> PathBuf {
+    let bin = home.join("Applications/ChatGPT.app/Contents/Resources/codex-cli/bin");
+    let calls = home.join("app-calls");
+    script(
+        &bin.join("codex"),
+        &format!("echo \"$@\" >> '{}'", calls.display()),
+    );
+    calls
+}
+
+#[test]
+fn connect_codex_uses_the_chatgpt_apps_codex_when_none_is_on_path() {
+    let h = Home::new();
+    install(&h);
+    let home = tempfile::tempdir().unwrap();
+    let calls = app_codex(home.path());
+    let empty = tempfile::tempdir().unwrap();
+
+    let out = connect_to(&h, empty.path(), home.path(), "codex", &[]);
+
+    assert!(out.status.success(), "{}", stderr(&out));
+    let added = fs::read_to_string(&calls).unwrap();
+    assert!(added.contains("mcp add brain"), "{added}");
+    let out = connect_to(&h, empty.path(), home.path(), "codex", &["--remove"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let removed = fs::read_to_string(&calls).unwrap();
+    assert!(removed.ends_with("mcp remove brain\n"), "{removed}");
+}
+
+#[test]
+fn connect_codex_prefers_the_codex_on_path_to_the_apps() {
+    let h = Home::new();
+    install(&h);
+    let home = tempfile::tempdir().unwrap();
+    let app = app_codex(home.path());
+    let stub = stub("codex");
+
+    let out = connect_to(&h, stub.path(), home.path(), "codex", &[]);
+
+    assert!(out.status.success(), "{}", stderr(&out));
+    let calls = fs::read_to_string(stub.path().join("calls")).unwrap();
+    assert!(calls.contains("mcp add brain"), "{calls}");
+    assert!(!app.exists());
+}
+
 fn stderr(out: &std::process::Output) -> String {
     String::from_utf8_lossy(&out.stderr).into_owned()
 }
 
-fn hook_command(exe: &Path, point: &str) -> String {
+fn hook_command(h: &Home, exe: &Path, point: &str) -> String {
+    let (exe, home) = (exe.display(), h.home.path().display());
     if std::env::consts::FAMILY == "windows" {
-        format!("& '{}' hook --door codex {point}", exe.display())
+        format!("& '{exe}' hook --door codex {point} --home '{home}'")
     } else {
-        format!("'{}' hook --door codex {point} || true", exe.display())
+        format!("'{exe}' hook --door codex {point} --home '{home}' || true")
     }
 }
 
@@ -755,13 +802,13 @@ fn connect_codex_writes_both_hooks_once_however_often_it_runs() {
         assert_eq!(start[0]["matcher"], "startup|resume");
         assert_eq!(
             start[0]["hooks"][0],
-            json!({"type": "command", "command": hook_command(&exe, "session-start"), "timeout": 5})
+            json!({"type": "command", "command": hook_command(&h, &exe, "session-start"), "timeout": 5})
         );
         let prompt = entries(&file, "UserPromptSubmit");
         assert_eq!(prompt.len(), 1, "{file}");
         assert_eq!(
             prompt[0]["hooks"][0]["command"],
-            hook_command(&exe, "prompt")
+            hook_command(&h, &exe, "prompt")
         );
         assert!(String::from_utf8_lossy(&out.stdout).contains("Open /hooks in Codex once"));
     }
@@ -791,14 +838,14 @@ fn connect_codex_keeps_the_persons_hooks_and_replaces_an_older_brain() {
     assert_eq!(start[0]["hooks"], json!([theirs]));
     assert_eq!(
         start[1]["hooks"][0]["command"],
-        hook_command(&exe, "session-start")
+        hook_command(&h, &exe, "session-start")
     );
     assert_eq!(entries(&file, "Stop"), vec![json!({"hooks": [theirs]})]);
     let prompt = entries(&file, "UserPromptSubmit");
     assert_eq!(prompt.len(), 1, "{file}");
     assert_eq!(
         prompt[0]["hooks"][0]["command"],
-        hook_command(&exe, "prompt")
+        hook_command(&h, &exe, "prompt")
     );
     let root: Value = serde_json::from_str(&file).unwrap();
     assert_eq!(root["other"], json!([1, 2]));
@@ -899,7 +946,7 @@ fn connect_codex_keeps_a_command_that_is_not_brains_and_replaces_one_that_is() {
         .map(|e| e["hooks"][0]["command"].as_str().unwrap())
         .collect();
     let mut want: Vec<String> = mine.iter().map(|c| c.to_string()).collect();
-    want.push(hook_command(&exe, "prompt"));
+    want.push(hook_command(&h, &exe, "prompt"));
     assert_eq!(commands, want, "{file}");
     assert_eq!(
         entries(&file, "SessionStart")[0],
@@ -923,7 +970,7 @@ fn connect_codex_reads_a_hooks_file_that_opens_with_a_byte_order_mark() {
     let file = file.unwrap();
     assert_eq!(
         entries(&file, "UserPromptSubmit")[0]["hooks"][0]["command"],
-        hook_command(&exe, "prompt")
+        hook_command(&h, &exe, "prompt")
     );
 }
 
@@ -981,7 +1028,7 @@ fn connect_codex_uses_dot_codex_in_the_home_when_codex_home_is_unset() {
     let file = fs::read_to_string(home.path().join(".codex/hooks.json")).unwrap();
     assert_eq!(
         entries(&file, "UserPromptSubmit")[0]["hooks"][0]["command"],
-        hook_command(&exe, "prompt")
+        hook_command(&h, &exe, "prompt")
     );
 }
 
@@ -1004,7 +1051,7 @@ fn connect_codex_takes_an_empty_codex_home_as_unset() {
     let file = fs::read_to_string(home.path().join(".codex/hooks.json")).unwrap();
     assert_eq!(
         entries(&file, "SessionStart")[0]["hooks"][0]["command"],
-        hook_command(&exe, "session-start")
+        hook_command(&h, &exe, "session-start")
     );
 }
 
@@ -1020,7 +1067,7 @@ fn connect_codex_fills_a_blank_hooks_file_and_adds_hooks_beside_a_key_of_the_per
     assert_eq!(entries(&file, "SessionStart").len(), 1, "{file}");
     assert_eq!(
         entries(&file, "UserPromptSubmit")[0]["hooks"][0]["command"],
-        hook_command(&exe, "prompt")
+        hook_command(&h, &exe, "prompt")
     );
 
     let other = tempfile::tempdir().unwrap();
@@ -1081,9 +1128,10 @@ fn connect_registers_the_installed_brain_for_codex() {
         [
             "mcp remove brain".to_string(),
             format!(
-                "mcp add brain --env BRAIN_HOME={} -- {} mcp --door other",
+                "mcp add brain --env BRAIN_HOME={} -- {} mcp --door other --home {}",
                 h.home.path().display(),
-                exe.display()
+                exe.display(),
+                h.home.path().display()
             ),
         ]
     );
@@ -1112,11 +1160,83 @@ fn connect_codex_writes_every_folder_variable_codex_would_drop() {
     assert_eq!(
         calls.lines().last().unwrap(),
         format!(
-            "mcp add brain --env BRAIN_HOME={} --env XDG_DATA_HOME=/data home --env XDG_CONFIG_HOME=/config -- {} mcp --door other",
+            "mcp add brain --env BRAIN_HOME={} --env XDG_DATA_HOME=/data home --env XDG_CONFIG_HOME=/config -- {} mcp --door other --home {}",
             h.home.path().display(),
-            exe.display()
+            exe.display(),
+            h.home.path().display()
         )
     );
+}
+
+/// The ChatGPT side of OpenAI's desktop app starts a server without its entry's variables, so the
+/// command has to say where the brain is by itself. A path that is not absolute shows it is read.
+#[test]
+fn mcp_takes_the_brain_folder_from_its_command() {
+    let h = Home::new();
+    for words in [
+        &["mcp", "--home", "not/absolute"][..],
+        &["mcp", "--home=not/absolute"],
+    ] {
+        let out = h
+            .brain()
+            .env_remove("BRAIN_HOME")
+            .args(words)
+            .output()
+            .unwrap();
+        assert!(!out.status.success(), "{words:?}");
+        let said = stderr(&out);
+        assert!(
+            said.contains("BRAIN_HOME must be an absolute path"),
+            "{said}"
+        );
+    }
+}
+
+/// The command `connect codex` writes serves the folder it names, and a `--home` that `main` did
+/// not apply is refused rather than dropped.
+#[test]
+fn mcp_takes_an_absolute_brain_folder_and_never_drops_one() {
+    let h = Home::new();
+    let run = |first: &[&str]| {
+        h.brain()
+            .env_remove("BRAIN_HOME")
+            .args(first)
+            .args(["mcp", "--door", "other", "--home"])
+            .arg(h.home.path())
+            .write_stdin("")
+            .output()
+            .unwrap()
+    };
+    // With no client to talk to, a server that got as far as serving says the connection closed.
+    let out = run(&[]);
+    let said = stderr(&out);
+    assert!(said.contains("connection closed"), "{said}");
+    let out = run(&["--caller", "nobody"]);
+    assert!(!out.status.success());
+    let said = stderr(&out);
+    assert!(said.contains("--home goes after"), "{said}");
+}
+
+/// A folder that cannot be resolved has no callers to check, so a hook that reads the folder from
+/// its command says nothing about an unknown one.
+#[test]
+fn a_hook_takes_the_brain_folder_from_its_command() {
+    let h = Home::new();
+    let said = |more: &[&str]| {
+        let out = h
+            .brain()
+            .env("BRAIN_FLOORS_ON", "1")
+            .args(["hook", "--door", "codex", "--caller", "nobody", "prompt"])
+            .args(more)
+            .write_stdin("")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", stderr(&out));
+        stderr(&out)
+    };
+    assert!(said(&[]).contains("not a caller brain knows"));
+    let elsewhere = said(&["--home", "not/absolute"]);
+    assert!(!elsewhere.contains("not a caller"), "{elsewhere}");
 }
 
 #[test]
@@ -1161,7 +1281,11 @@ fn connect_codex_as_registers_the_name() {
         let out = connect_codex(&h, stub.path(), more);
         assert!(out.status.success(), "{}", stderr(&out));
         let calls = fs::read_to_string(stub.path().join("calls")).unwrap();
-        assert_eq!(calls.lines().last(), Some(word));
+        let home = h.home.path().display().to_string();
+        assert!(
+            calls.ends_with(&format!("{word}\n--home\n{home}\n")),
+            "{calls}"
+        );
     }
 }
 
@@ -1194,7 +1318,10 @@ fn connect_names_codex_when_it_is_missing() {
     let out = connect_codex(&h, empty.path(), &[]);
     assert!(!out.status.success());
     let err = stderr(&out);
-    assert!(err.contains("is Codex installed"), "{err}");
+    assert!(
+        err.contains("is Codex or the ChatGPT app installed"),
+        "{err}"
+    );
 }
 
 #[test]

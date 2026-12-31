@@ -75,6 +75,14 @@ fn parse(args: Vec<OsString>) -> Parsed {
     let mut args = args.into_iter().filter_map(|a| a.into_string().ok());
     let (mut format, mut point, mut known, mut caller) = (Format::ClaudeCode, None, true, None);
     while let Some(arg) = args.next() {
+        // `main` has applied the folder already.
+        if arg == "--home" {
+            args.next();
+            continue;
+        }
+        if arg.starts_with("--home=") {
+            continue;
+        }
         let door = match arg.strip_prefix("--door=") {
             Some(door) => Some(door.to_string()),
             None if arg == "--door" => args.next(),
@@ -225,13 +233,14 @@ fn run(
 ) -> anyhow::Result<Option<String>> {
     // Read first: `brain connect` probes with no payload, and that must write nothing.
     let raw = payload()?;
-    let payload: Value = serde_json::from_str(&raw)
+    let payload = serde_json::from_str::<Value>(&raw)
         .or_else(|_| serde_json::from_str(&whole_escapes(&raw)))
-        .context("the payload is not JSON")?;
+        .context("the payload is not JSON");
     // Before anything that reads or records, so that nothing keeps a stopped prompt and nothing
     // else that is wrong lets it through.
     if point == Point::Prompt
         && format == Format::ClaudeCode
+        && let Ok(payload) = &payload
         && let Some(prompt) = payload["prompt"].as_str()
         && let Some(block) =
             prompt_guard::say(prompt, end.saturating_duration_since(Instant::now()))
@@ -239,6 +248,7 @@ fn run(
         return Ok(Some(block));
     }
     say_caller(caller);
+    let payload = payload?;
     let dirs = Dirs::resolve()?;
     let Some(config) = Config::find(&dirs)? else {
         return offer::before_setup(&dirs.data, &SystemClock, point);
@@ -401,6 +411,16 @@ mod tests {
             let parsed = parse(args(words));
             assert_eq!(parsed.caller.as_deref(), Some("abc"), "{words:?}");
             assert_eq!(parsed.point.as_deref(), Some("session-start"), "{words:?}");
+        }
+        for words in [
+            &["--door", "codex", "prompt", "--home", "/a brain"][..],
+            &["--door", "codex", "--home=/a brain", "prompt"],
+        ] {
+            assert_eq!(
+                parse(args(words)).point.as_deref(),
+                Some("prompt"),
+                "{words:?}"
+            );
         }
         let none = parse(args(&["session-start"]));
         assert_eq!(none.caller, None);

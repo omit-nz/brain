@@ -8,6 +8,10 @@ here=$(cd "$(dirname "$0")" && pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 failed=0
+# shellcheck source=scripts/ci-names.sh
+. "$here/ci-names.sh"
+first=$(ci_name mac-first) second=$(ci_name mac-second)
+second_skipped=$(ci_name mac-second skipped)
 
 cat >"$work/gh" <<'STUB'
 #!/bin/sh
@@ -40,15 +44,19 @@ run() {
     head_repository: {full_name: "o/r"}} | '"$2"
 }
 runs() { printf '%s\n' "$@" | jq -s '{total_count: length, workflow_runs: .}' >"$work/runs.json"; }
+# jobs <macOS conclusion> <Linux conclusion>: one attempt, with every Linux job ending alike.
 jobs() {
-  jq -n --arg mac "$1" --arg linux "$2" '{jobs: [{name: "test (macos-15)", conclusion: $mac},
-    {name: "test (ubuntu-24.04)", conclusion: $linux}, {name: "meet", conclusion: "failure"}]}
-    | .jobs[].runner_name = "r" | .total_count = 3'
+  jq -n --arg first "$first" --arg mac "$1" --arg linux "$2" '{jobs: [{name: $first, conclusion: $mac},
+    ({name: ("lint (ubuntu-24.04)", "linux-build", "linux-shard (\(1, 2, 3))", "test (ubuntu-24.04)"),
+      conclusion: $linux}), {name: "meet", conclusion: "failure"}]}
+    | .jobs[] |= (.runner_name = "r" | .steps = [{name: "Set up job"}]) | .total_count = (.jobs | length)'
 }
-# attempts <conclusion:runner[:steps]>...: every attempt at the macOS job, a runner left empty if it never got
+# linux <jq edit>: a queue run whose Linux jobs all passed, its list of jobs changed by the edit.
+linux() { jobs failure success | jq ".jobs |= ($1) | .total_count = (.jobs | length)" >"$work/jobs.json"; }
+# attempts <conclusion:runner[:steps]>...: every attempt at the first macOS job, a runner left empty if it never got
 # one, and null with no colon either. An attempt ran a step if it had a runner or its steps are named.
 attempts() {
-  printf '%s\n' "$@" | jq -R 'split(":") | {name: "test (macos-15)", conclusion: .[0], runner_name: .[1],
+  printf '%s\n' "$@" | jq -R --arg first "$first" 'split(":") | {name: $first, conclusion: .[0], runner_name: .[1],
     steps: [if (.[1] // "") + (.[2] // "") == "" then empty else {name: "Set up job", conclusion: .[0]} end]}' |
     jq -s '{total_count: length, jobs: .}' >"$work/jobs.json"
 }
@@ -66,7 +74,7 @@ check "the queue passed this job on this commit" true
 check "the queue failed this job" false "test (ubuntu-24.04)"
 check "a job the queue never ran" false "test (windows-2025)"
 check "a part of a job's name" false test
-check "a job's name read as a filter" false 'x" or .name == "test (macos-15)'
+check "a job's name read as a filter" false "x\" or .name == \"$first"
 runs "$(run 7 .)" "$(run 8 .)"
 check "one of two queue runs failed it" false "test (ubuntu-24.04)"
 check "both queue runs passed it" true
@@ -127,6 +135,59 @@ attempts success:r
 jq '.jobs += [.jobs[0] | .conclusion = null | .runner_name = ""] | .total_count = 2' "$work/jobs.json" >"$work/more"
 mv "$work/more" "$work/jobs.json"
 check "a pass beside an attempt still waiting" false
+# tries <jq edit>: one attempt whose first macOS job got no runner and whose second passed, changed by the edit.
+tries() {
+  jq -n --arg first "$first" --arg second "$second" --arg skipped "$second_skipped" '[{name: $first, conclusion: "cancelled", runner_name: "", steps: []},
+    {name: $second, conclusion: "success", runner_name: "r", steps: [{name: "Set up job"}]},
+    {name: "test (macos-15)", conclusion: "success", runner_name: "r", steps: [{name: "The macOS test passed"}]}]
+    | '"$1"' | map(if .name == $second and .conclusion == "skipped" then .name = $skipped else . end)
+    | {total_count: length, jobs: .}' >"$work/jobs.json"
+}
+tries .
+check "the first macOS test never got a runner and the second passed" true
+tries '.[0].runner_name = "r" | .[0].conclusion = "success" | .[1].conclusion = "skipped" | .[1].runner_name = "" | .[1].steps = []'
+check "the first macOS test passed and the second was skipped" true
+jq --arg second "$second" '.jobs[1].name = $second' "$work/jobs.json" >"$work/more" && mv "$work/more" "$work/jobs.json"
+check "the first macOS test passed and the second was skipped under the name of one that started" true
+tries '.[0].runner_name = "r" | .[0].conclusion = "failure" | .[1].conclusion = "skipped"'
+check "the first macOS test failed, beside a check that passed" false
+tries '.[0].runner_name = "r"'
+check "the first macOS test was cancelled as it ran" false
+tries '.[1].conclusion = "failure"'
+check "the second macOS test failed, beside a check that passed" false
+tries '.[1].conclusion = "cancelled" | .[1].runner_name = "" | .[1].steps = []'
+check "neither macOS test got a runner" false
+tries '.[1].conclusion = "skipped"'
+check "the first macOS test never got a runner and the second was skipped" false
+tries '.[1].conclusion = null'
+check "the second macOS test has not finished" false
+tries '[.[2]]'
+check "the check over the two macOS tests alone" false
+# test (ubuntu-24.04) only waits: the jobs behind it say whether Linux passed.
+linux .
+check "every Linux job passed" true "test (ubuntu-24.04)"
+for job in "lint (ubuntu-24.04)" linux-build "linux-shard (1)" "linux-shard (2)" "linux-shard (3)"; do
+  for conclusion in failure cancelled skipped neutral; do
+    linux "map(if .name == \"$job\" then .conclusion = \"$conclusion\" else . end)"
+    check "$job was $conclusion, beside a check that passed" false "test (ubuntu-24.04)"
+  done
+  linux "map(select(.name != \"$job\"))"
+  check "$job is not in the run" false "test (ubuntu-24.04)"
+  linux "map(if .name == \"$job\" then .conclusion = null else . end)"
+  check "$job has not finished" false "test (ubuntu-24.04)"
+  linux "map(if .name == \"$job\" then ., .conclusion = \"failure\" else . end)"
+  check "$job failed once and passed on a rerun" false "test (ubuntu-24.04)"
+  linux "map(if .name == \"$job\" then .conclusion = \"cancelled\" | .runner_name = \"\" | .steps = [] else . end)"
+  check "$job never got a runner" false "test (ubuntu-24.04)"
+  linux "map(if .name == \"$job\" then ., (.conclusion = \"cancelled\" | .runner_name = \"\" | .steps = []) else . end)"
+  check "$job lost its runner and passed on a rerun" true "test (ubuntu-24.04)"
+done
+linux 'map(select(.name | startswith("linux-shard") | not)) + [{name: "linux-shard", conclusion: "skipped", steps: []}]'
+check "the shards were skipped before there were three" false "test (ubuntu-24.04)"
+linux '. + [{name: "test (ubuntu-24.04)", conclusion: "failure", runner_name: "r", steps: [{name: "Every Linux shard passed"}]}]'
+check "the waiting check failed with a shard that lost its runner, and all passed on a rerun" true "test (ubuntu-24.04)"
+linux 'map(select(.name == "test (ubuntu-24.04)"))'
+check "the waiting check alone" false "test (ubuntu-24.04)"
 jobs success success | jq '.total_count = 101' >"$work/jobs.json"
 check "more jobs than one page holds" false
 jobs success success >"$work/jobs.json"

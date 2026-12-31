@@ -10,6 +10,7 @@ repository.workspace = true
 [dependencies]
 anyhow.workspace = true
 brain-index = { path = "../brain-index" }
+brain-platform = { path = "../brain-platform" }
 csv.workspace = true
 jiff.workspace = true
 rusqlite.workspace = true

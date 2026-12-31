@@ -1,13 +1,16 @@
 //! A vault: the folder of notes and the walk over it. The walk never follows a link and says why
 //! it skipped what it skipped, so a note that is not indexed is never a silent mystery.
 
+use std::ffi::OsStr;
 use std::fs;
+use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, bail};
 use brain_platform::fs::is_link;
+use unicode_normalization::UnicodeNormalization;
 
-use crate::disclosure::Place;
+use crate::disclosure::{Place, holds_secret, is_withheld};
 
 /// A note larger than this is skipped: it is almost certainly not a note someone wrote.
 pub const MAX_NOTE_BYTES: u64 = 2 * 1024 * 1024;
@@ -205,33 +208,102 @@ impl Vault {
         rel.extension().is_some_and(|e| e == "md")
     }
 
-    /// The note's text, refusing a path that leaves the vault or passes through a link, a file
-    /// over `MAX_NOTE_BYTES`, and bytes that are not UTF-8.
-    pub fn read(&self, rel: &Path) -> Result<String, Skip> {
-        let mut at = self.root.clone();
-        for c in rel.components() {
-            let Component::Normal(part) = c else {
-                return Err(Skip::Unreadable(format!(
-                    "{} leaves the vault",
-                    rel.display()
-                )));
-            };
-            at.push(part);
-            if is_link(&at) {
-                return Err(Skip::Link);
-            }
-        }
-        let unreadable = |e: std::io::Error| Skip::Unreadable(e.to_string());
-        let len = fs::metadata(&at).map_err(unreadable)?.len();
-        if len > MAX_NOTE_BYTES {
-            return Err(Skip::TooLarge(len));
-        }
-        let bytes = fs::read(&at).map_err(unreadable)?;
-        if bytes.len() as u64 > MAX_NOTE_BYTES {
-            return Err(Skip::TooLarge(bytes.len() as u64));
-        }
-        String::from_utf8(bytes).map_err(|_| Skip::NotUtf8)
+    /// Whether the walk gives a file at `rel` under this very name, each part spelled as its
+    /// folder lists it.
+    pub fn gives(&self, rel: &Path) -> bool {
+        self.gives_by(rel, |listed, part| listed == part)
     }
+
+    /// `gives` for a name as someone typed it: a composed name also finds the file its folder
+    /// lists decomposed, which a Mac opens by either.
+    // One way only: composing the asked name too would make a Kelvin sign a plain K.
+    pub fn gives_asked(&self, rel: &Path) -> bool {
+        self.gives_by(rel, |listed, part| {
+            listed == part
+                || (listed.to_str().zip(part.to_str()))
+                    .is_some_and(|(listed, part)| listed.nfc().eq(part.chars()))
+        })
+    }
+
+    fn gives_by(&self, rel: &Path, same: impl Fn(&OsStr, &OsStr) -> bool) -> bool {
+        let mut at = self.root.clone();
+        self.walks(rel)
+            && look_under(&self.root, rel).is_ok_and(|(_, at)| at.is_file())
+            && rel.components().all(|part| {
+                let listed = fs::read_dir(&at).is_ok_and(|mut found| {
+                    found.any(|e| e.is_ok_and(|e| same(&e.file_name(), part.as_os_str())))
+                });
+                at.push(part);
+                listed
+            })
+    }
+
+    /// Why a pass leaves `raw`, the words read at `rel`, out of search: a memory that holds a key
+    /// or stands in for one, or a room copy.
+    pub fn left_out(&self, rel: &Path, raw: &str) -> Option<Skip> {
+        if self.layout.is_memory(rel) && (holds_secret(raw) || is_withheld(raw)) {
+            Some(Skip::Credential)
+        } else {
+            is_room_copy(rel, raw).then_some(Skip::RoomCopy)
+        }
+    }
+
+    /// Why the file at `rel` is there and cannot be read as a note; none where it can, or where
+    /// nothing is there. A link is there whatever it leads to, the file's own or a folder's on
+    /// the way to it.
+    pub fn unreadable(&self, rel: &Path) -> Option<Skip> {
+        let why = self.read(rel).err()?;
+        let gone = why != Skip::Link && matches!(self.root.join(rel).try_exists(), Ok(false));
+        (!gone).then_some(why)
+    }
+
+    /// The note's text, as `look_under` finds it and `read_file` reads it.
+    pub fn read(&self, rel: &Path) -> Result<String, Skip> {
+        read_file(&look_under(&self.root, rel)?.0)
+    }
+}
+
+/// What is at `rel` under `root`, looked at through no link: a path that leaves `root`, passes
+/// through a link or names nothing is refused.
+pub fn look_under(root: &Path, rel: &Path) -> Result<(PathBuf, fs::Metadata), Skip> {
+    let leaves = || Skip::Unreadable(format!("{} leaves the vault", rel.display()));
+    let mut at = root.to_path_buf();
+    let mut found = None;
+    for c in rel.components() {
+        let Component::Normal(part) = c else {
+            return Err(leaves());
+        };
+        at.push(part);
+        let meta = fs::symlink_metadata(&at).map_err(|e| Skip::Unreadable(e.to_string()))?;
+        if meta.is_symlink() {
+            return Err(Skip::Link);
+        }
+        found = Some(meta);
+    }
+    found.map(|meta| (at, meta)).ok_or_else(leaves)
+}
+
+/// The text of the file at `at`, refusing what is not a file, unread, since a pipe would be waited
+/// on; a file over `MAX_NOTE_BYTES`, of which no more than that is read; and bytes that are not
+/// UTF-8.
+pub fn read_file(at: &Path) -> Result<String, Skip> {
+    let unreadable = |e: std::io::Error| Skip::Unreadable(e.to_string());
+    let meta = fs::metadata(at).map_err(unreadable)?;
+    if !meta.is_file() {
+        return Err(Skip::Unreadable("not a file".into()));
+    }
+    if meta.len() > MAX_NOTE_BYTES {
+        return Err(Skip::TooLarge(meta.len()));
+    }
+    let mut bytes = Vec::with_capacity(meta.len() as usize);
+    // One byte past the most, which tells a file that grew since it was looked at.
+    fs::File::open(at)
+        .and_then(|file| file.take(MAX_NOTE_BYTES + 1).read_to_end(&mut bytes))
+        .map_err(unreadable)?;
+    if bytes.len() as u64 > MAX_NOTE_BYTES {
+        return Err(Skip::TooLarge(bytes.len() as u64));
+    }
+    String::from_utf8(bytes).map_err(|_| Skip::NotUtf8)
 }
 
 pub struct Walk<'v> {

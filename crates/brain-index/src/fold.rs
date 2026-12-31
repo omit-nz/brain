@@ -14,7 +14,8 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, bail, ensure};
 use brain_note::Vault;
 use brain_platform::fs::{
-    Privacy, create_dir_private, create_new, is_folder, remove, rename_within, wait_at_gate,
+    Privacy, create_dir_private, create_new, is_folder, remove, rename_within,
+    tighten_private_file, wait_at_gate,
 };
 use jiff::Timestamp;
 use jiff::civil::Date;
@@ -25,7 +26,7 @@ use sha2::{Digest, Sha256};
 
 use crate::db::{self, Durability};
 use crate::reindex::abort_at;
-use crate::sessions::{FACTS, FENCES, Fence};
+use crate::sessions::{FACTS, FENCES, Fence, MONEY};
 use crate::store;
 use crate::upgrade::{self, ExtraFold};
 use crate::{Index, activity, copies, files, sessions};
@@ -160,6 +161,10 @@ fn fold(
     let brain_db = data.join(files::BRAIN);
     let archive = data.join(files::LEGACY_ARCHIVE);
     let upgraded = data.join(files::BRAIN_MADE).exists();
+    // Owner-only before anything reads it, as `db::open` makes it: one made read only since
+    // would refuse the fold.
+    tighten_private_file(&brain_db)
+        .with_context(|| format!("making {} owner-only", brain_db.display()))?;
     let folded = folded(&brain_db)?;
     let new = folded.is_none();
     let folded = folded.unwrap_or_default();
@@ -221,7 +226,8 @@ fn fold(
         written.push(building.clone());
         building
     } else {
-        let as_is = db::open_copy(&brain_db)?;
+        let as_is =
+            db::open_copy(&brain_db).with_context(|| format!("opening {}", brain_db.display()))?;
         let steps: i64 =
             as_is.query_row("SELECT count(*) FROM schema_migrations", [], |r| r.get(0))?;
         written.push(db::keep_copy(&as_is, &brain_db, steps as usize)?);
@@ -314,7 +320,7 @@ fn fold(
     if cache.exists() {
         sessions::owe_mirror(data);
     }
-    if let Ok(cache) = db::open_copy(&cache) {
+    if let Ok(cache) = open_to_unmark(&cache) {
         let _ = sessions::unmark(&cache);
     }
     abort_at("fold-before-commit");
@@ -337,6 +343,16 @@ fn fold(
             })
             .collect(),
     })
+}
+
+/// `cache.db` opened, with full sync, for the fold to take the mirror's mark from. Waited on
+/// briefly, since `brain.db` is held: one skipped is covered by the note that a copy is owed.
+fn open_to_unmark(cache: &Path) -> anyhow::Result<Connection> {
+    db::open_there(
+        cache,
+        Durability::Full,
+        std::time::Duration::from_millis(100),
+    )
 }
 
 /// Every name a release before `brain.db` kept a database under.
@@ -531,10 +547,20 @@ fn set_aside(data: &Path, file: &str, now: Timestamp) -> anyhow::Result<()> {
     }
     // Said before it is moved: a cut between the two finds the file again, and says it once.
     // Without a `brain.db` there is nowhere a door would read it.
-    if let Ok(brain) = db::open_copy(&data.join(files::BRAIN))
-        && db::has_table(&brain, "meta")?
-    {
-        say_unreadable(&brain, file)?;
+    let brain_db = data.join(files::BRAIN);
+    match fs::symlink_metadata(&brain_db) {
+        Err(e) if e.kind() == ErrorKind::NotFound => {}
+        looked => {
+            let found = looked.with_context(|| format!("reading {}", brain_db.display()))?;
+            ensure!(!found.is_symlink(), "{} is a link", brain_db.display());
+            let brain = db::open_copy(&brain_db).with_context(|| {
+                let brain_db = brain_db.display();
+                format!("opening {brain_db} to say that {file} cannot be read")
+            })?;
+            if db::has_table(&brain, "meta")? {
+                say_unreadable(&brain, file)?;
+            }
+        }
     }
     copies::move_aside_existing(data, file, now)?;
     eprintln!("brain: {file} cannot be read; it is kept beside the other files");
@@ -1191,7 +1217,11 @@ fn salvage(path: &Path, name: impl Fn(&Fence) -> Option<String>) -> anyhow::Resu
         Ok(Some(conn)) => conn,
         _ => db::open_memory()?,
     };
-    let (read, all) = fences(&from, |fence| Ok(name(fence)));
+    // A record from before money had none of it to give, so it is whole without that table.
+    let money = db::has_table(&from, MONEY);
+    let (read, all) = fences(&from, |fence| {
+        Ok(name(fence).filter(|table| table != MONEY || !matches!(money, Ok(false))))
+    });
     Ok((read, all.is_ok()))
 }
 
@@ -1255,7 +1285,8 @@ fn not_taken(data: &Path, brain: &Connection) -> rusqlite::Result<Vec<(String, b
 
 /// What a `brain.db` brought back from `copy_day` does before anything reads it: nothing is
 /// shared, the days it never saw are written down, and the fences a set aside `brain.db` and the
-/// copy beside the words still hold go back in. With neither of them whole, it is `shut`.
+/// copy beside the words still hold go back in. With no lost record that reads whole, money is
+/// off; with that copy not whole either, it is `shut`.
 pub(crate) fn fail_closed(
     data: &Path,
     conn: &Connection,
@@ -1306,6 +1337,25 @@ fn union_lost(data: &Path, into: &Connection) -> anyhow::Result<bool> {
         }
     }
     let mut whole = !lost.is_empty() && !lost.contains(&false);
+    // Money has no copy beside the words: with no lost record read whole, it waits for its yes.
+    if !whole && db::has_table(into, MONEY)? {
+        let ended: Vec<String> = into
+            .prepare(&format!(
+                "UPDATE {MONEY} SET value = 'off' WHERE value = 'on' RETURNING key"
+            ))?
+            .query_map([], |r| r.get(0))?
+            .collect::<Result<_, _>>()?;
+        if ended.iter().any(|key| key == "money") {
+            store::raise_anew(
+                into,
+                store::MONEY_RESTORED,
+                "Money is off: brain lost its record and brought back an older copy, so it asks \
+                 you again. What you had imported is kept as that copy has it; import later files \
+                 again. To turn money on, ask your AI to run `brain money on`; a window on your \
+                 screen asks you to say yes.",
+            )?;
+        }
+    }
     let cache = data.join(files::CACHE);
     let (read, all) = salvage(&cache, |f| f.mirror.map(str::to_string))?;
     put(into, read)?;
@@ -1377,5 +1427,31 @@ mod tests {
         drop_copy(data, files::STORE).unwrap();
 
         assert!(copy.exists());
+    }
+
+    /// No system can look at a path that holds a NUL, so what is there is neither seen nor absent.
+    #[test]
+    fn a_brain_db_that_cannot_be_looked_at_is_not_taken_for_absent() {
+        let data = Path::new("zorblat\0");
+        let set = set_aside(data, files::VERDICTS, Timestamp::UNIX_EPOCH);
+        let error = format!("{:#}", set.unwrap_err());
+        let brain_db = data.join(files::BRAIN);
+        let said = format!("reading {}", brain_db.display());
+        assert!(error.starts_with(&said), "{error}");
+    }
+
+    /// The fold writes the cache with full sync, as it did when it opened it as a copy.
+    #[test]
+    fn the_mark_is_taken_with_full_sync() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = dir.path().join(files::CACHE);
+        drop(db::open(&cache, db::INDEX_MIGRATIONS, Durability::Normal).unwrap());
+        let sync = |conn: &Connection| -> i64 {
+            conn.query_row("PRAGMA synchronous", [], |r| r.get(0))
+                .unwrap()
+        };
+        // 2 is FULL.
+        assert_eq!(sync(&db::open_copy(&cache).unwrap()), 2, "as it was");
+        assert_eq!(sync(&open_to_unmark(&cache).unwrap()), 2);
     }
 }

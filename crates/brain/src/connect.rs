@@ -274,6 +274,23 @@ pub fn claude_code(
     Ok(())
 }
 
+/// The `codex` on `PATH`, else the one the ChatGPT desktop app carries, so the app alone is
+/// enough to connect it.
+fn codex_program() -> PathBuf {
+    // `BRAIN_APPLICATIONS` stands in for the system's folder, so no test finds an installed app.
+    let system = std::env::var_os("BRAIN_APPLICATIONS")
+        .map_or_else(|| PathBuf::from("/Applications"), PathBuf::from);
+    let on_path = std::env::var_os("PATH")
+        .is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join("codex").is_file()));
+    std::env::home_dir()
+        .map(|home| home.join("Applications"))
+        .into_iter()
+        .chain([system])
+        .map(|apps| apps.join("ChatGPT.app/Contents/Resources/codex-cli/bin/codex"))
+        .find(|codex| !on_path && codex.is_file())
+        .unwrap_or_else(|| "codex".into())
+}
+
 /// `brain connect codex`: the MCP server, brain's block in Codex's AGENTS.md and brain's two hooks
 /// in its `hooks.json`. Until the person trusts the hooks in `/hooks`, Codex skips them, so the
 /// first call of the server is still given what a session starts with.
@@ -294,7 +311,7 @@ pub fn codex(
         })
     };
     let caller = pin(dirs, tool, seat, "brain connect codex")?;
-    let registered = register("codex", &[], caller.id(), |add| {
+    let registered = register(codex_program(), &[], caller.id(), |add| {
         add.arg("brain");
         for place in places() {
             add.args(["--env", &place]);
@@ -308,8 +325,12 @@ pub fn codex(
         }
         add.arg("--").arg(&exe);
         serve(add, "other", name, caller.id());
+        // The ChatGPT side of OpenAI's desktop app shares this entry and drops its variables.
+        if let Ok(home) = std::env::var("BRAIN_HOME") {
+            add.args(["--home", &home]);
+        }
     })
-    .context("running codex; is Codex installed and on your PATH?")
+    .context("running codex; is Codex or the ChatGPT app installed?")
     .and_then(|status| {
         anyhow::ensure!(
             status.success(),
@@ -335,11 +356,20 @@ pub fn codex(
 /// to add one, and skips a hook until the person trusts it in `/hooks`. A file brain cannot read
 /// as Codex's hooks is left alone, and said.
 fn codex_hooks(exe: &Path, caller: Option<&str>) -> anyhow::Result<()> {
+    // A hook an app starts has none of the shell's variables, so it names the folder too. Last, so
+    // that `is_brains` can set it aside.
+    let home = std::env::var("BRAIN_HOME")
+        .ok()
+        .filter(|home| !home.is_empty());
+    let home = match &home {
+        Some(home) => format!(" --home '{}'", plugin::quotable(Path::new(home))?),
+        None => String::new(),
+    };
     let command = |point: &str| -> anyhow::Result<String> {
         let path = plugin::quotable(exe)?;
         Ok(hook_command(
             path,
-            point,
+            &format!("{point}{home}"),
             std::env::consts::FAMILY == "windows",
             caller,
         ))
@@ -507,7 +537,7 @@ pub fn disconnect_codex(dirs: &Dirs) -> anyhow::Result<()> {
 }
 
 fn remove_codex_server() -> anyhow::Result<()> {
-    let why = match process::tool("codex")
+    let why = match process::tool(codex_program())
         .args(["mcp", "remove", "brain"])
         .stdout(Stdio::null())
         .output()
@@ -583,6 +613,7 @@ fn is_brains(found: &str, ours: &str, callers: bool) -> bool {
             .trim_end()
             .rsplit_once(" hook ")
             .map(|(program, point)| {
+                let point = point.split(" --home ").next().unwrap_or(point);
                 let program = program.trim_end_matches(['\'', '"']).to_string();
                 let point = if callers {
                     uncalled(point)

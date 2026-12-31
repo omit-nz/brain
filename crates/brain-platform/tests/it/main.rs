@@ -1,3 +1,4 @@
+mod browser;
 mod fs_frozen;
 mod ipc;
 #[cfg(target_os = "linux")]
@@ -7,7 +8,17 @@ mod screen_mac;
 mod screen_probe;
 #[cfg(target_os = "linux")]
 mod screen_wayland;
+#[cfg(target_os = "linux")]
+mod screen_x11;
 mod secret;
+#[cfg(target_os = "linux")]
+mod secret_linux;
+#[cfg(target_os = "macos")]
+mod secret_macos;
+#[cfg(windows)]
+mod secret_windows;
+mod user_only;
+mod web;
 
 use std::cell::RefCell;
 use std::fs;
@@ -606,6 +617,57 @@ fn plist_value<'a>(plist: &'a str, key: &str) -> &'a str {
         .min()
         .unwrap_or(rest.len());
     rest[..end].trim()
+}
+
+/// `id -P` prints the account's line of the user database, its home folder ninth.
+#[cfg(target_os = "macos")]
+#[test]
+fn the_accounts_home_is_the_user_databases() {
+    let out = std::process::Command::new("id").arg("-P").output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let line = String::from_utf8(out.stdout).unwrap();
+    assert_eq!(
+        brain_platform::service::account_home().as_deref(),
+        line.split(':').nth(8).map(Path::new)
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_home_that_is_not_the_accounts_boots_nothing_out() {
+    let home = tempfile::tempdir().unwrap();
+    let account = tempfile::tempdir().unwrap();
+    let agent = brain_platform::service::Launchctl {
+        program: home.path().join("no-launchctl"),
+        home: home.path().into(),
+        account_home: Some(account.path().into()),
+        brain_home: None,
+    };
+    let e = agent.boot_out().unwrap_err().to_string();
+    assert!(e.contains("this account's home folder is"), "{e}");
+}
+
+/// The account's own home folder and no login item, which macOS would let change the daemon.
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn whose_the_daemon_is_cannot_be_asked_outside_macos() {
+    let home = tempfile::tempdir().unwrap();
+    let agent = brain_platform::service::Launchctl {
+        program: home.path().join("no-launchctl"),
+        home: home.path().into(),
+        account_home: Some(home.path().into()),
+        brain_home: None,
+    };
+    let refused = [
+        agent.check_owner(),
+        agent.start(""),
+        agent.stop(),
+        agent.boot_out(),
+    ];
+    for refused in refused {
+        let e = refused.unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::Unsupported, "{e}");
+    }
 }
 
 #[test]
@@ -1234,4 +1296,71 @@ fn a_mapped_shared_memory_file_cut_past_its_start_is_refused() {
     let (answer, error, left) = cut_while_mapped("brain.db-shm", 8);
     assert_eq!((answer, error), (0, Some(ERROR_USER_MAPPED_FILE as i32)));
     assert_eq!(left, [7u8; 16]);
+}
+
+#[test]
+fn a_pipe_and_a_link_are_refused_at_once() {
+    use brain_platform::input::read_regular;
+
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("file");
+    fs::write(&file, "zorblat").unwrap();
+    assert_eq!(read_regular(&file).unwrap(), b"zorblat");
+    assert!(read_regular(dir.path()).is_err());
+    #[cfg(unix)]
+    {
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        let pipe = dir.path().join("pipe");
+        let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+        assert!(made.unwrap().success());
+        for refused in [&link, &pipe] {
+            assert!(read_regular(refused).is_err(), "{refused:?}");
+        }
+    }
+    // A link takes a right the runner may not hold, and Windows has no pipe among its files.
+    #[cfg(windows)]
+    assert!(read_regular(Path::new("NUL")).is_err());
+}
+
+/// `take-over` reads a finished thread as the daemon having ended.
+#[cfg(unix)]
+#[test]
+fn a_detached_programs_thread_finishes_only_once_it_has_ended() {
+    let dir = tempfile::tempdir().unwrap();
+    let pipe = dir.path().join("pid");
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(&pipe)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let go = dir.path().join("go");
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(&go)
+            .status()
+            .unwrap()
+            .success()
+    );
+    // Stays, once it has named itself, until this test writes to `go`.
+    let script = format!("echo $$ >'{}'; read x <'{}'", pipe.display(), go.display());
+    let program = brain_platform::process::detach(
+        Path::new("/bin/sh"),
+        &["-c".as_ref(), script.as_ref()],
+        &[],
+    )
+    .unwrap();
+    let pid = std::fs::read_to_string(&pipe).unwrap();
+    assert!(!program.is_finished());
+    std::fs::write(&go, "\n").unwrap();
+    program.join().unwrap();
+    // Waited for, so no process of that id is left, not even one that has exited.
+    let left = std::process::Command::new("/bin/kill")
+        .args(["-0", pid.trim()])
+        .stderr(std::process::Stdio::null())
+        .status()
+        .unwrap();
+    assert!(!left.success(), "process {pid} was not waited for");
 }

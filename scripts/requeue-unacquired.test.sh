@@ -1,6 +1,6 @@
 #!/bin/sh
 # Drives requeue-unacquired.sh against a stand-in gh that answers from JSON through the script's own -q
-# filters: a pull request goes back in the merge queue only when a lost macOS runner is all that threw
+# filters: a pull request goes back in the merge queue only when a lost runner is all that threw
 # it out, the head is the one queued, and only once. Runs of groups the queue no longer holds are
 # cancelled.
 set -eu
@@ -9,6 +9,9 @@ here=$(cd "$(dirname "$0")" && pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 failed=0
+# shellcheck source=scripts/ci-names.sh
+. "$here/ci-names.sh"
+first=$(ci_name mac-first) second=$(ci_name mac-second)
 
 cat >"$work/gh" <<'STUB'
 #!/bin/sh
@@ -59,12 +62,21 @@ printf '[{"message":"%s"}]' "$lost" >"$work/said.1"
 printf '[{"message":"%s"}]' "$lost" >"$work/said.2"
 echo '[{"message":"Process completed with exit code 101."}]' >"$work/said.3"
 echo '[]' >"$work/said.4"
+echo '[]' >"$work/said.15"
 printf '[{"message":"%s"}]' "$lost" >"$work/said.5"
+printf '[{"message":"%s"}]' "$lost" >"$work/said.14"
+printf '[{"message":"%s"}]' "$lost" >"$work/said.17"
+for id in 30 32 36; do printf '[{"message":"%s"}]' "$lost" >"$work/said.$id"; done
 
 # job <id>: 1 and 2 lost their runner, 3 failed, 4 was cancelled unexplained, 5 ran and quotes the lost
 # words, 6 is the Linux job reporting the tests, 7 is a macOS pkg that failed, 8 still waits for a
 # runner, 9 is still running, 10 is running with no runner named yet, 11 has its runner and
-# is not yet marked as running.
+# is not yet marked as running. 12 is the check that waits for the Linux shards, 13 an older branch's Linux
+# tests, which failed, 14 the waiting check when it lost its runner itself, 15 that check cancelled
+# unexplained with no runner, 16 another job with its step, 17 a Linux shard that lost its runner.
+# macOS: 30 is a first test that lost its runner and 37 one that failed, 31 is a second that passed, 32 one that lost
+# its runner and 33 one that failed, 34 is the check over them, 36 that check when it lost its runner itself, 35
+# an older branch's macOS tests, which failed.
 job() {
   case $1 in
     1 | 2) echo "{\"id\":$1,\"name\":\"test\",\"status\":\"completed\",\"conclusion\":\"cancelled\",\"runner_name\":\"\",\"labels\":[\"macos-15\"]}" ;;
@@ -76,12 +88,30 @@ job() {
     8) echo '{"id":8,"name":"test","status":"queued","conclusion":null,"runner_name":null,"labels":["macos-15"]}' ;;
     9) echo '{"id":9,"name":"test","status":"in_progress","conclusion":null,"runner_name":"r","labels":["ubuntu-24.04"]}' ;;
     11) echo '{"id":11,"name":"test","status":"queued","conclusion":null,"runner_name":"r","labels":["macos-15"]}' ;;
+    12) echo '{"id":12,"name":"test (ubuntu-24.04)","status":"completed","conclusion":"failure","runner_name":"r","labels":["ubuntu-24.04"],"steps":[{"name":"Set up job"},{"name":"Every Linux shard passed"}]}' ;;
+    13) echo '{"id":13,"name":"test (ubuntu-24.04)","status":"completed","conclusion":"failure","runner_name":"r","labels":["ubuntu-24.04"],"steps":[{"name":"Set up job"},{"name":"Toolchain"}]}' ;;
+    14) echo '{"id":14,"name":"test (ubuntu-24.04)","status":"completed","conclusion":"cancelled","runner_name":"","labels":["ubuntu-24.04"],"steps":[]}' ;;
+    15) echo '{"id":15,"name":"test (ubuntu-24.04)","status":"completed","conclusion":"cancelled","runner_name":"","labels":["ubuntu-24.04"],"steps":[{"name":"Every Linux shard passed"}]}' ;;
+    16) echo '{"id":16,"name":"another","status":"completed","conclusion":"failure","runner_name":"r","labels":["ubuntu-24.04"],"steps":[{"name":"Every Linux shard passed"}]}' ;;
+    17) echo '{"id":17,"name":"linux-shard (1)","status":"completed","conclusion":"cancelled","runner_name":"","labels":["ubuntu-24.04"],"steps":[]}' ;;
+    30) echo "{\"id\":30,\"name\":\"$first\",\"status\":\"completed\",\"conclusion\":\"cancelled\",\"runner_name\":\"\",\"labels\":[\"macos-15\"],\"steps\":[]}" ;;
+    31) echo "{\"id\":31,\"name\":\"$second\",\"status\":\"completed\",\"conclusion\":\"success\",\"runner_name\":\"r\",\"labels\":[\"macos-15\"]}" ;;
+    32) echo "{\"id\":32,\"name\":\"$second\",\"status\":\"completed\",\"conclusion\":\"cancelled\",\"runner_name\":\"\",\"labels\":[\"macos-15\"],\"steps\":[]}" ;;
+    33) echo "{\"id\":33,\"name\":\"$second\",\"status\":\"completed\",\"conclusion\":\"failure\",\"runner_name\":\"r\",\"labels\":[\"macos-15\"]}" ;;
+    34) echo '{"id":34,"name":"test (macos-15)","status":"completed","conclusion":"failure","runner_name":"r","labels":["ubuntu-24.04"],"steps":[{"name":"Set up job"},{"name":"The macOS test passed"}]}' ;;
+    35) echo '{"id":35,"name":"test (macos-15)","status":"completed","conclusion":"failure","runner_name":"r","labels":["macos-15"],"steps":[{"name":"Set up job"},{"name":"Toolchain"}]}' ;;
+    36) echo '{"id":36,"name":"test (macos-15)","status":"completed","conclusion":"cancelled","runner_name":"","labels":["ubuntu-24.04"],"steps":[]}' ;;
+    37) echo "{\"id\":37,\"name\":\"$first\",\"status\":\"completed\",\"conclusion\":\"failure\",\"runner_name\":\"r\",\"labels\":[\"macos-15\"]}" ;;
     10) echo '{"id":10,"name":"test","status":"in_progress","conclusion":null,"runner_name":null,"labels":["macos-15"]}' ;;
   esac
 }
+# jobs <[attempt:]job id>...: those beside one green and one skipped. The attempt is 1 where none is named.
 jobs() {
   list='{"id":20,"name":"repo","status":"completed","conclusion":"success","runner_name":"r","labels":[]},{"id":21,"name":"meet","status":"completed","conclusion":"skipped","runner_name":null,"labels":[]}'
-  for id in "$@"; do list="$list,$(job "$id")"; done
+  for j in "$@"; do
+    case $j in *:*) of=${j%:*} ;; *) of=1 ;; esac
+    list="$list,$(job "${j#*:}" | jq -c --argjson a "$of" '. + {run_attempt: $a}')"
+  done
   echo "{\"jobs\":[$list]}" >"$work/jobs.json"
 }
 
@@ -140,6 +170,38 @@ jobs 6
 check "the pkg report alone" leave
 jobs 1 7
 check "a red macOS pkg is a real failure" leave
+jobs 17 12
+check "a lost shard and the check that waits for it" back
+jobs 12
+check "the waiting check alone" leave "no job lost a runner"
+jobs 3 12
+check "a failed shard and the check that waits for it" leave "ran and did not pass"
+jobs 1 13
+check "an older branch's Linux tests that failed beside a lost job" leave "ran and did not pass"
+jobs 14
+check "a waiting check that never got a runner itself" back
+jobs 1 15
+check "a waiting check with no runner is asked why, whatever steps it lists" leave "did not merely miss"
+jobs 1 16
+check "another job with a step of that name" leave "ran and did not pass"
+jobs 30 32 34 6
+check "both macOS tests lost their runners" back
+jobs 30 31
+check "a first macOS test that lost its runner, made good by the second" leave "no job lost a runner"
+jobs 1:30 2:31
+check "a first macOS test lost in one attempt is not made good by a second that passed in the next" back
+jobs 30 31 17 12
+check "a macOS loss made good beside a lost shard" back
+jobs 30 33 34
+check "a second macOS test that failed" leave "ran and did not pass"
+jobs 37 34
+check "a first macOS test that failed" leave "ran and did not pass"
+jobs 34
+check "the check over the macOS tests alone" leave "no job lost a runner"
+jobs 31 36
+check "a check over the macOS tests that never got a runner itself" back
+jobs 1 35
+check "an older branch's macOS tests that failed beside a lost job" leave "ran and did not pass"
 jobs 1 8
 check "a job still waiting for a runner has not failed" back
 jobs 1 9

@@ -29,7 +29,7 @@ pub enum Act {
         base: u64,
     },
     /// Sealed and synced by `brain sync verify`, written to no disk.
-    Canary {
+    Probe {
         file: Id,
         blob: [u8; 32],
     },
@@ -107,7 +107,7 @@ impl Canonical for Act {
             Act::Delete { file, base } => {
                 w.u8(2).raw(file).u64(*base);
             }
-            Act::Canary { file, blob } => {
+            Act::Probe { file, blob } => {
                 w.u8(3).raw(file).raw(blob);
             }
         }
@@ -130,7 +130,7 @@ impl Canonical for Act {
                 file: r.array()?,
                 base: r.u64()?,
             },
-            3 => Act::Canary {
+            3 => Act::Probe {
                 file: r.array()?,
                 blob: r.array()?,
             },

@@ -215,11 +215,17 @@ fn a_post_read_from_stdin_is_held_with_its_text() {
     assert!(listed.contains("For ana: pelicans at nine"), "{listed}");
 }
 
+/// What gets a mark written again: only a brain that starts writes one it has seen.
+const RESTART: &str = "restart brain (`brain stop` then `brain start` on macOS; elsewhere end \
+     `brain daemon` and run it again)";
+
 #[test]
 fn a_vault_with_no_mark_refuses() {
     let h = home();
     fs::remove_file(vault(&h).join(".brain")).unwrap();
-    refused_with(&h, UTC, &["room", "post", "pelicans", "--at", T1], &[]);
+    let said = refused_with(&h, UTC, &["room", "post", "pelicans", "--at", T1], &[]);
+    assert!(said.contains("has no .brain"), "{said}");
+    assert!(said.contains(RESTART), "{said}");
     assert_eq!(held(&h), Vec::<String>::new());
 }
 
@@ -413,6 +419,58 @@ fn watch_once(h: &Home, args: &[&str]) -> String {
     String::from_utf8(out.stdout).unwrap()
 }
 
+/// Posting to a guarded room reads the client records, which may wait on a locked database. No
+/// save waits on it.
+#[test]
+fn a_save_is_indexed_while_a_look_for_due_posts_is_held_up() {
+    let h = home();
+    hold(&h, "the pelicans are fed", T1, &[]);
+    let gate = h.user.path().join("posting-gate");
+    fs::write(&gate, "").unwrap();
+    let gated = [("BRAIN_TEST_POSTING_GATE", gate.to_str().unwrap())];
+    let d = daemon_at(&h, DUE, &gated);
+    let waiting = gate.with_extension("waiting");
+    until("the held look", || waiting.exists(), || d.stderr());
+    fs::write(vault(&h).join("herons.md"), "a note about herons\n").unwrap();
+    until(
+        "the save indexed",
+        || d.stderr().contains("1 added"),
+        || d.stderr(),
+    );
+    assert!(posts(&h, "squads").is_empty(), "{}", d.stderr());
+    fs::remove_file(&waiting).unwrap();
+    wait_for_post(&h, &d, "squads", "pelicans");
+}
+
+/// Each look runs on its own thread and is handed what the last one said.
+#[test]
+fn a_look_that_fails_as_a_whole_is_said_once() {
+    let h = home();
+    hold(&h, "the pelicans are fed", T1, &[]);
+    let lock = data(&h).join("room-scheduled.lock");
+    let _ = fs::remove_file(&lock);
+    fs::create_dir_all(&lock).unwrap();
+    let gate = h.user.path().join("posting-gate");
+    fs::write(&gate, "").unwrap();
+    let gated = [("BRAIN_TEST_POSTING_GATE", gate.to_str().unwrap())];
+    let d = daemon_at(&h, DUE, &gated);
+    let waiting = gate.with_extension("waiting");
+    // Three looks, each held until the gate is back for the next one.
+    for _ in 0..3 {
+        until("a held look", || waiting.exists(), || d.stderr());
+        fs::write(&gate, "").unwrap();
+        fs::remove_file(&waiting).unwrap();
+    }
+    until("a fourth look", || waiting.exists(), || d.stderr());
+    assert_eq!(
+        d.stderr().matches("scheduled posts:").count(),
+        1,
+        "{}",
+        d.stderr()
+    );
+    fs::remove_file(&waiting).unwrap();
+}
+
 #[test]
 fn a_due_post_is_written_once_and_the_held_file_goes() {
     let h = home();
@@ -583,6 +641,29 @@ fn a_missing_vault_holds_the_post_and_says_why() {
     until("the held file to go", || held(&h).is_empty(), || d.stderr());
     witness(&h, &d, "a later look");
     assert_eq!(posts_with(&h, "squads", "pelicans").len(), 1);
+}
+
+#[test]
+fn a_post_due_with_no_mark_says_to_restart() {
+    let h = home();
+    let id = hold(&h, "the pelicans are fed", T1, &[]);
+    let lock = brain_platform::fs::Lock::acquire(&data(&h).join("room-scheduled.lock")).unwrap();
+    let d = daemon_at(&h, DUE, &[]);
+    d.wait_for_passes(1);
+    // Taken from a daemon that has seen it, which does not write it again.
+    fs::remove_file(vault(&h).join(".brain")).unwrap();
+    drop(lock);
+    let file = format!("{id}.json");
+    let said = format!("the vault has no .brain; {RESTART}");
+    until(
+        "the error to be stored",
+        || held_json(&h, &file)["error"] == said.as_str(),
+        || format!("{}\n{}", held_json(&h, &file), d.stderr()),
+    );
+    // And a restart does help.
+    drop(d);
+    let d = daemon_at(&h, DUE, &[]);
+    wait_for_post(&h, &d, "squads", "pelicans");
 }
 
 #[test]

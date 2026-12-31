@@ -1,11 +1,13 @@
-//! `brain daemon`: the index's one writer. It holds the writer lock for as long as it runs,
-//! watches the vault and brings the index up to date after any change that can matter, so a
-//! saved note is searchable seconds later. `brain index` and `brain import` defer to it.
+//! `brain daemon`: the index's one writer. Once there is a config it holds the writer lock, also
+//! while it waits for a notes folder that is away; before setup it holds only its own. It watches
+//! the vault and brings the index up to date after any change that can matter, so a saved note is
+//! searchable seconds later. `brain index` and `brain import` defer to it.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
-use std::io;
+use std::fmt::Display;
+use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, TryRecvError};
@@ -15,6 +17,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, ensure};
 use brain::update;
+use brain::web::{self, Views};
 use brain_index::activity::Activity;
 use brain_index::coreml;
 use brain_index::infer::{InferHost, Limits};
@@ -27,7 +30,7 @@ use brain_note::{Vault, mark, posted_at};
 use brain_platform::clock::Clock;
 use brain_platform::dialog::{self, Answer, Ask};
 use brain_platform::dirs::Dirs;
-use brain_platform::fs::{DirId, Lock, is_folder};
+use brain_platform::fs::{DirId, Lock, Privacy, is_folder, write_atomic_unsynced};
 use brain_platform::ipc;
 use brain_platform::process;
 use brain_report::Event;
@@ -40,10 +43,11 @@ use notify::{EventKind, EventKindMask, RecursiveMode};
 use notify_debouncer_full::{DebounceEventResult, Debouncer, NoCache};
 
 use crate::config::Config;
-use crate::held_watch::Held;
+use crate::held_watch::FedWatch;
 use crate::import::wait_at_gate;
 use crate::import::{self, Archive, Followed, Written};
 use crate::memory_trim::Trimmer;
+use crate::names_seen;
 use crate::out::terminal;
 use crate::sessions;
 use crate::setup::resolved;
@@ -52,12 +56,13 @@ use crate::{gaps, hours_bridge, hours_cmd, plugin, room, scheduled, slips, usage
 
 /// A routine full pass comes this long after the last at the latest, for whatever the watcher
 /// missed. A watch can be dead from the moment it starts, so it comes sooner where a pass is
-/// cheap (`backstop`), and no sooner than `BACKSTOP_FLOOR`.
+/// cheap (`backstop`), and no sooner than `BACKSTOP_FLOOR`, or than `RETRY` for a `BACKSTOP` after
+/// a watch was found deaf (`Ear`).
 const BACKSTOP: Duration = Duration::from_secs(600);
 const BACKSTOP_FLOOR: Duration = Duration::from_secs(60);
 const IDLE_PER_PASS: u32 = 50;
 /// When a pass failed, or missed a note it will call gone on the next, the next pass comes this
-/// soon.
+/// soon. While a watch was lately deaf, no routine pass comes sooner.
 const RETRY: Duration = Duration::from_secs(6);
 /// How long the watcher holds an event, so what one save does in a burst (a temporary file, a
 /// rename) is one pass. It counts from the first event and never waits for quiet: a longer one
@@ -92,6 +97,18 @@ pub fn running(dirs: &Dirs) -> bool {
     Lock::is_held(&dirs.data.join(brain_index::files::DAEMON_LOCK))
 }
 
+/// What an import or a pull says of its new notes when another process holds the writer lock. A
+/// daemon takes its own lock before it waits for the writer's, so one still starting counts as
+/// running. So does one that waits for setup: every caller has read a config, which that daemon
+/// finds at its next look, and its first pass takes in all that is there.
+pub fn who_indexes(dirs: &Dirs) -> &'static str {
+    if running(dirs) {
+        "brain's daemon will index what was written"
+    } else {
+        "with no daemon running, run `brain index` once the other brain command finishes"
+    }
+}
+
 /// The line a pass prints, and `brain index` too.
 pub fn summary(r: &Reindexed) -> String {
     format!(
@@ -102,6 +119,23 @@ pub fn summary(r: &Reindexed) -> String {
         r.removed,
         r.skipped.len()
     )
+}
+
+/// How often a daemon waiting for setup looks for a config.
+const CONFIG_EVERY: Duration = Duration::from_secs(2);
+/// Every read and write on the control endpoint, the client's and the daemon's; for the daemon,
+/// one client's whole message and answer.
+pub(crate) const CONTROL_TIMEOUT: Duration = Duration::from_secs(5);
+/// The largest control message the daemon reads. A longer one is refused from its length.
+const CONTROL_MAX: usize = 4 * 1024;
+
+/// What the daemon says of its views over the control endpoint: `None` with no daemon, or one
+/// older than the endpoint.
+pub fn views(dirs: &Dirs) -> Option<Views> {
+    let mut stream =
+        ipc::connect(&dirs.data, ipc::CONTROL, CONTROL_TIMEOUT, CONTROL_TIMEOUT).ok()?;
+    ipc::write_frame(&mut stream, br#"{"views":null}"#).ok()?;
+    web::read_answer(&ipc::read_frame(&mut stream).ok()?)
 }
 
 /// The milliseconds a test set `var` to, in a debug build only; release builds never read it.
@@ -136,6 +170,13 @@ struct Asking {
     /// How often sharing had been turned off when it was asked for.
     offs: u64,
     answer: Receiver<io::Result<Answer>>,
+}
+
+/// Tells a test what the daemon has just done, so that it waits for that and not for a time.
+pub(crate) fn told(what: &str) {
+    if cfg!(debug_assertions) && std::env::var_os("BRAIN_TEST_LOOKS").is_some() {
+        eprintln!("looked: {what}");
+    }
 }
 
 /// One look at the share requests, which never waits: the open window's answer, or else the next
@@ -336,11 +377,143 @@ fn read_sessions(dirs: &Dirs, clock: &dyn Clock, said: &mut HashSet<String>) -> 
 }
 
 /// How long after a pass the routine one comes: `IDLE_PER_PASS` times what a pass costs, taken as
-/// the cheaper of the last two, so one slow reread of many notes does not stretch the wait.
-fn backstop(took: Duration, before: Duration) -> Duration {
+/// the cheaper of the last two, so one slow reread of many notes does not stretch the wait, and
+/// no sooner than `floor`.
+fn backstop(took: Duration, before: Duration, floor: Duration) -> Duration {
     took.min(before)
         .saturating_mul(IDLE_PER_PASS)
-        .clamp(BACKSTOP_FLOOR, BACKSTOP)
+        .clamp(floor, BACKSTOP)
+}
+
+/// What the open watch has reported, and when one was last found deaf. The watch opened after a
+/// deaf one may be as deaf, so until one hears, or a `BACKSTOP` has gone by, passes come sooner.
+struct Ear {
+    opened: Instant,
+    last: Option<LastReport>,
+    deaf: Option<Instant>,
+}
+
+struct LastReport {
+    at: Instant,
+    events: usize,
+    /// Each kind once. Empty when what came was an error of the watcher's own.
+    kinds: Vec<EventKind>,
+}
+
+impl Ear {
+    fn new(now: Instant) -> Ear {
+        Ear {
+            opened: now,
+            last: None,
+            deaf: None,
+        }
+    }
+
+    /// Whether `watch` was open already. If not it is opened, and has reported nothing yet.
+    fn ensure<W, T, E: Display>(
+        &mut self,
+        watch: &mut FedWatch<W, T>,
+        open: impl FnOnce(mpsc::Sender<T>) -> Result<W, E>,
+        now: Instant,
+    ) -> bool {
+        let mut tried = false;
+        let up = watch
+            .ensure(|tx| {
+                tried = true;
+                open(tx)
+            })
+            .is_some();
+        if up && tried {
+            self.opened = now;
+            self.last = None;
+        }
+        up && !tried
+    }
+
+    /// Whether `result` asks for a pass. An error asks for one, and so does a notice to look again
+    /// (`need_rescan`), but neither is word that the watch hears: the notice says reports were lost.
+    fn take_in(&mut self, root: &Path, result: &DebounceEventResult, now: Instant) -> bool {
+        let mut kinds = Vec::new();
+        for event in result.iter().flatten() {
+            if !kinds.contains(&event.kind) {
+                kinds.push(event.kind);
+            }
+        }
+        // When the last of them came, not when the loop got to it. An error says no time.
+        let came = result.iter().flatten().map(|event| event.time).max();
+        self.last = Some(LastReport {
+            at: came.unwrap_or(now),
+            events: result.as_ref().map_or_else(Vec::len, Vec::len),
+            kinds,
+        });
+        let floors = brain_note::floor::floors_enabled();
+        let mut reports = result.iter().flatten().filter(|event| !event.need_rescan());
+        if reports.any(|event| event_matters(floors, root, event)) {
+            self.deaf = None;
+        }
+        matters_with(floors, root, result)
+    }
+
+    fn was_deaf_lately(&self, now: Instant) -> bool {
+        self.deaf
+            .is_some_and(|at| now.saturating_duration_since(at) < BACKSTOP)
+    }
+
+    /// How long the routine pass waits: `usual` if a test set it, or by what a pass costs, and
+    /// sooner than that while a watch was lately deaf.
+    fn wait(
+        &self,
+        usual: Option<Duration>,
+        took: Duration,
+        before: Duration,
+        now: Instant,
+    ) -> Duration {
+        let usual = usual.unwrap_or_else(|| backstop(took, before, BACKSTOP_FLOOR));
+        if self.was_deaf_lately(now) {
+            usual.min(backstop(took, before, RETRY))
+        } else {
+            usual
+        }
+    }
+
+    /// The watch is deaf: it reported nothing of what `r` found, only `events`. Gives what to say
+    /// of it, with no name, path or word of a note, for a log a person may pass on.
+    fn miss(
+        &mut self,
+        root: &Path,
+        events: &[DebounceEventResult],
+        r: &Reindexed,
+        now: Instant,
+    ) -> String {
+        for event in events {
+            self.take_in(root, event, now);
+        }
+        self.deaf = Some(now);
+        let since = |at| now.saturating_duration_since(at).as_secs();
+        let last = match &self.last {
+            None => format!(
+                "had received nothing in the {} s since it was opened",
+                since(self.opened)
+            ),
+            Some(last) => {
+                let kinds: Vec<_> = last.kinds.iter().map(|k| format!("{k:?}")).collect();
+                let kinds = if kinds.is_empty() {
+                    "an error".to_owned()
+                } else {
+                    kinds.join(", ")
+                };
+                format!(
+                    "last received a report {} s before (events: {}, kinds: {kinds})",
+                    since(last.at),
+                    last.events
+                )
+            }
+        };
+        format!(
+            "the watcher reported nothing of the changes just found (notes added, changed, moved or removed: {} in the root, {} in a subfolder) and {last}; watching the notes folder again",
+            r.in_root, r.in_folders
+        )
+    }
 }
 
 /// Whether a debug build is to hear nothing from its watcher, as a dead one does.
@@ -515,15 +688,29 @@ fn update_self(dirs: &Dirs, clock: &dyn Clock, from_dir: Option<&Path>) -> Optio
 /// Runs the daemon until it installs a newer release, then runs that release in its place with
 /// the same arguments: the same process under launchd, and the same terminal elsewhere.
 pub fn run(dirs: &Dirs, clock: Arc<dyn Clock>, from_dir: Option<&Path>) -> anyhow::Result<()> {
+    // Private before anything is written in it: the lock, the endpoint, the store.
+    brain_platform::fs::create_dir_private(&dirs.data)?;
+    // The daemon's own lock next, for as long as it serves: it is held while the daemon waits for
+    // setup, and for the writer's.
+    let daemon = wait_for(&dirs.data.join(brain_index::files::DAEMON_LOCK))?;
     // An update restarts the daemon, which is when an installed plugin learns the new release.
+    // An editor can take seconds to answer, so this comes after the lock a daemon is known by.
     if let Err(e) = plugin::refresh(dirs) {
         eprintln!(
             "{}",
             terminal(&format!("an editor plugin was not updated: {e:#}"))
         );
     }
+    // Started once, so they outlive a change of notes folder and a missing drive.
+    // Only now: a launch file of a daemon still running is that daemon's.
+    web::clear_launch_files(&dirs.data);
+    let (host, control) = start_views(dirs, &clock, CONTROL_TIMEOUT);
     // A `brain init` over another folder ends one service and starts the next on that vault.
     let v = loop {
+        let update = || update_self(dirs, &*clock, from_dir);
+        if let Some(v) = wait_for_config(dirs, update, || std::thread::sleep(CONFIG_EVERY)) {
+            break v;
+        }
         if let Some(v) = serve(dirs, &clock, from_dir)? {
             break v;
         }
@@ -531,8 +718,248 @@ pub fn run(dirs: &Dirs, clock: Arc<dyn Clock>, from_dir: Option<&Path>) -> anyho
     eprintln!("installed brain {v}; starting it");
     let exe = update::install_dir(&dirs.bin).join(update::exe_name());
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
-    Err(anyhow::Error::new(process::replace(&exe, &args))
-        .context(format!("starting {}", exe.display())))
+    let started = hand_over(host, control, daemon, || process::replace(&exe, &args));
+    Err(anyhow::Error::new(started).context(format!("starting {}", exe.display())))
+}
+
+/// Lets go of the control endpoint, the host and `daemon.lock`, in that order, then calls
+/// `start`: on Windows the next release runs as a child of this process, and anything still held
+/// would block it.
+fn hand_over<T>(
+    host: Option<web::Host>,
+    control: Option<Control>,
+    daemon: Lock,
+    start: impl FnOnce() -> T,
+) -> T {
+    // First, so nobody is given the port of a host that has closed.
+    drop(control);
+    drop(host);
+    // Last: a daemon waiting for it binds the endpoint next, which must find this one's gone.
+    drop(daemon);
+    start()
+}
+
+/// The lock at `path`, said to be waited for when another process holds it.
+fn wait_for(path: &Path) -> anyhow::Result<Lock> {
+    if let Some(lock) = Lock::try_acquire(path)? {
+        return Ok(lock);
+    }
+    eprintln!("waiting for another brain writer to finish");
+    Ok(Lock::acquire(path)?)
+}
+
+/// Writes this process's id to `daemon.up`: what `brain take-over` takes to say the daemon has
+/// started.
+fn say_up(dirs: &Dirs) {
+    report(
+        write_atomic_unsynced(
+            &dirs.data,
+            Path::new(brain_index::files::DAEMON_UP),
+            std::process::id().to_string().as_bytes(),
+            Privacy::Private,
+        )
+        .map_err(Into::into),
+    );
+}
+
+/// Returns once there is a config, or one that cannot be read, which `serve` says; or with the
+/// version of an update it installed meanwhile, looked for once a day as `serve` does. No
+/// `writer.lock` is held meanwhile, so a `brain setup` in a terminal builds the index itself, and a
+/// config it writes during an update is found by the release that update starts. `update` installs
+/// one, and `pause` is what goes by between two looks for a config.
+fn wait_for_config(
+    dirs: &Dirs,
+    mut update: impl FnMut() -> Option<String>,
+    mut pause: impl FnMut(),
+) -> Option<String> {
+    let mut said = false;
+    let mut last_update: Option<Instant> = None;
+    while matches!(Config::find(dirs), Ok(None)) {
+        if !said {
+            eprintln!("waiting for setup: `brain setup` chooses your notes folder");
+            // There is no store to open yet.
+            say_up(dirs);
+            said = true;
+        }
+        if last_update.is_none_or(|t| t.elapsed() >= UPDATE_EVERY) {
+            last_update = Some(Instant::now());
+            if let Some(v) = update() {
+                return Some(v);
+            }
+        }
+        pause();
+    }
+    None
+}
+
+/// The web host and the control endpoint. Neither stops the daemon: views are off, and why is
+/// logged and answered over the endpoint, or the endpoint is missing and that is logged. Each
+/// client of the endpoint has `each` for its message and answer.
+fn start_views(
+    dirs: &Dirs,
+    clock: &Arc<dyn Clock>,
+    each: Duration,
+) -> (Option<web::Host>, Option<Control>) {
+    // In this process alone, so every session ends with it.
+    let store = Arc::new(web::Store::new(Arc::clone(clock)));
+    let host = listen().and_then(|listener| {
+        web::serve(
+            listener,
+            web::table(&store),
+            web::sessions(&store),
+            web::Limits::default(),
+        )
+    });
+    let views = match &host {
+        Ok(host) => Views::On(host.port()),
+        Err(e) => {
+            let why = format!("the web host could not listen: {e}");
+            eprintln!("{}", terminal(&format!("views are off: {why}")));
+            Views::Off(why)
+        }
+    };
+    let launcher = web::Launcher {
+        views,
+        store,
+        data: dirs.data.clone(),
+    };
+    match Control::start(&dirs.data, launcher, each) {
+        Ok(control) => (host.ok(), Some(control)),
+        Err(e) => {
+            // Nobody could learn the web host's port, so it is stopped too: before that is said.
+            let stopped = if host.is_ok() {
+                "; the web host is stopped too"
+            } else {
+                ""
+            };
+            drop(host);
+            eprintln!(
+                "{}",
+                terminal(&format!("the control endpoint did not start: {e}{stopped}"))
+            );
+            (None, None)
+        }
+    }
+}
+
+fn listen() -> io::Result<std::net::TcpListener> {
+    if brain_platform::debug::var("BRAIN_TEST_NO_LISTEN").is_some() {
+        return Err(io::Error::other("a test asked for no listener"));
+    }
+    brain_platform::web::listen()
+}
+
+/// The control endpoint: the daemon binds it, and `brain::web` answers each message.
+struct Control {
+    data: PathBuf,
+    stop: Arc<AtomicBool>,
+    accepting: Option<JoinHandle<()>>,
+    /// How long its thread has to end when this is dropped.
+    ends_within: Duration,
+}
+
+impl Control {
+    fn start(data: &Path, launcher: web::Launcher, each: Duration) -> io::Result<Control> {
+        let server = ipc::Server::bind(data, ipc::CONTROL)?;
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopping = Arc::clone(&stop);
+        let accepting = std::thread::Builder::new()
+            .name("control".into())
+            .spawn(move || {
+                while !stopping.load(Ordering::SeqCst) {
+                    let Ok(mut stream) = server.accept() else {
+                        std::thread::sleep(Duration::from_millis(10));
+                        continue;
+                    };
+                    if stopping.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    // One client at a time.
+                    let limit = ipc::Stream::set_io_timeout;
+                    let _ = one_client(&mut stream, &launcher, each, |_| Instant::now(), limit);
+                }
+                // The server is dropped here, which takes its socket away.
+            })?;
+        Ok(Control {
+            data: data.to_path_buf(),
+            stop,
+            accepting: Some(accepting),
+            ends_within: web::THREAD_END,
+        })
+    }
+}
+
+/// Reads a client's message and answers it. The two have one deadline, `each` from now, so no
+/// client keeps the endpoint: before every read and the answer, `limit` holds the stream to what is
+/// left of it, and once none is the client is let go. `now` is the time on the client's clock.
+fn one_client<S: Read + io::Write>(
+    stream: &mut S,
+    launcher: &web::Launcher,
+    each: Duration,
+    now: impl Fn(&S) -> Instant,
+    limit: impl Fn(&S, Duration) -> io::Result<()>,
+) -> io::Result<()> {
+    let deadline = now(stream) + each;
+    let hold = |stream: &S| {
+        let left = deadline.saturating_duration_since(now(stream));
+        if left.is_zero() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        limit(stream, left)
+    };
+    let asked = read_control(stream, hold)?;
+    hold(stream)?;
+    ipc::write_frame(stream, &web::answer_control(&asked, launcher))
+}
+
+/// One control message, refused from its length past `CONTROL_MAX`. `hold` is asked before every
+/// read: it holds the read to what is left of the client's time, or fails once none is.
+fn read_control<S: Read>(
+    stream: &mut S,
+    hold: impl Fn(&S) -> io::Result<()>,
+) -> io::Result<Vec<u8>> {
+    let mut len = [0u8; 4];
+    read_held(stream, &mut len, &hold)?;
+    let len = u32::from_le_bytes(len) as usize;
+    if len > CONTROL_MAX {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let mut message = vec![0u8; len];
+    read_held(stream, &mut message, &hold)?;
+    Ok(message)
+}
+
+fn read_held<S: Read>(
+    stream: &mut S,
+    buf: &mut [u8],
+    hold: impl Fn(&S) -> io::Result<()>,
+) -> io::Result<()> {
+    let mut got = 0;
+    while got < buf.len() {
+        hold(stream)?;
+        match stream.read(&mut buf[got..]) {
+            Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
+            Ok(n) => got += n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
+impl Drop for Control {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(accepting) = self.accepting.take() {
+            // The loop waits for a client: be one until it has seen the stop. One that cannot be
+            // reached, its socket taken away, is let go: it holds nothing the next release needs,
+            // and its server, when it ends, removes only a published name that is still its own.
+            let wait = Duration::from_millis(100);
+            web::end_thread(accepting, "the control endpoint", self.ends_within, || {
+                let _ = ipc::connect(&self.data, ipc::CONTROL, wait, wait);
+            });
+        }
+    }
 }
 
 /// The daemon's work, holding the writer lock and the vault watcher, which it lets go of when it
@@ -542,15 +969,6 @@ fn serve(
     clock: &Arc<dyn Clock>,
     from_dir: Option<&Path>,
 ) -> anyhow::Result<Option<String>> {
-    let wait_for = |path: &Path| -> anyhow::Result<Lock> {
-        if let Some(lock) = Lock::try_acquire(path)? {
-            return Ok(lock);
-        }
-        eprintln!("waiting for another brain writer to finish");
-        Ok(Lock::acquire(path)?)
-    };
-    // The daemon's own first: it runs while it waits for the writer's.
-    let _daemon = wait_for(&dirs.data.join(brain_index::files::DAEMON_LOCK))?;
     let _lock = wait_for(&writer_lock(dirs))?;
     // A vault on a disk not yet mounted at login is waited for, not exited on, so launchd never
     // restarts the daemon into the same failure every few seconds.
@@ -574,15 +992,14 @@ fn serve(
         }
         std::thread::sleep(RETRY);
     }
-    // `tx` stays here, so the channel never closes: a watch that is missing or dead is a loop with
-    // no events, and the passes by the clock carry on.
-    let (tx, rx) = mpsc::channel();
-    let mut watch: Held<Debouncer<notify::RecommendedWatcher, NoCache>> = Held::new();
+    let mut watch = FedWatch::new();
     let (vault, mut idx, provider, reranker) = match start(dirs, &root, &**clock) {
         // Moved while this started: the wait above finds it.
         Err(_) if !root.is_dir() => return Ok(None),
         started => started?,
     };
+    // Not before the store is open.
+    say_up(dirs);
     // Every session on this computer asks these two models, so none loads its own. Served until
     // this returns, which is before the daemon lock is let go.
     // One slot for the host and the rechecks, so both score on whatever scores best now.
@@ -623,7 +1040,7 @@ fn serve(
             )
         }),
         _ => {
-            let _ = ipc::clear(&dirs.data);
+            let _ = ipc::clear(&dirs.data, ipc::INFER);
             None
         }
     };
@@ -660,15 +1077,17 @@ fn serve(
     // late by at most one look once the machine wakes.
     let scheduled_every = test_ms("BRAIN_TEST_SCHEDULED_EVERY_MS").unwrap_or(SCHEDULED_EVERY);
     let mut next_scheduled = Instant::now();
-    let mut scheduled_said = None;
+    let mut posting: Option<JoinHandle<Option<String>>> = None;
     let mut sweeping: Option<JoinHandle<Said>> = None;
     let mut next = Instant::now();
     let mut last_request: Option<Instant> = None;
     let mut asking = None;
     say_unanswered(dirs, clock.now());
+    let mut naming = names_seen::Turn::default();
     // The next pass is the routine one, and nothing has asked for it sooner.
     let mut routine = false;
     let mut took_before = Duration::ZERO;
+    let mut ear = Ear::new(Instant::now());
     // When a pass last did what follows it, and what the last pass found owed a purge.
     let mut tidied = Instant::now();
     let mut owed = Vec::new();
@@ -700,22 +1119,18 @@ fn serve(
         let polled = last_request.is_none_or(|t: Instant| t.elapsed() >= requests_every());
         // A window says how many notes a folder holds, so a waiting request gets a pass of its
         // own first: a note saved a moment ago is counted.
-        let request = polled && asking.is_none() && share::waiting(dirs);
+        let request = polled
+            && asking.is_none()
+            && !(trimmer.is_asking() || hours.is_asking() || naming.is_asking())
+            && share::waiting(dirs);
         due |= request;
         routine &= !request;
         if due {
             // The watch first, then the pass: what was saved before is found by the pass, what
             // comes after is heard by the watch.
             // Not while the folder is away: there is nothing to watch, and nothing to say of it.
-            let mut opened = false;
-            let up = !away
-                && watch
-                    .ensure(|| {
-                        opened = true;
-                        open_watch(&vault.root, tx.clone())
-                    })
-                    .is_some();
-            let was_open = up && !opened;
+            let was_open =
+                !away && ear.ensure(&mut watch, |tx| open_watch(&vault.root, tx), Instant::now());
             let led_by_event = std::mem::take(&mut heard);
             let started = Instant::now();
             if routine {
@@ -729,7 +1144,7 @@ fn serve(
                     if std::mem::take(&mut doubted) {
                         report(Store::open(&dirs.data).and_then(|s| s.withdraw(DOUBT)));
                     }
-                    let found = r.added + r.changed + r.moved + r.removed > 0;
+                    let found = r.found() > 0;
                     // A routine pass with nothing new is a look and no more, so what failed is
                     // tried again no sooner than every `BACKSTOP`.
                     let newly_owed = r.gone.iter().any(|id| !owed.contains(id));
@@ -761,8 +1176,9 @@ fn serve(
                         rekeyed = import::rekey_if_free(dirs, &vault);
                     }
                     routine = r.removed == 0;
-                    let wait = backstop(took, std::mem::replace(&mut took_before, took));
-                    let wait = test_ms("BRAIN_TEST_BACKSTOP_MS").unwrap_or(wait);
+                    let before = std::mem::replace(&mut took_before, took);
+                    let usual = test_ms("BRAIN_TEST_BACKSTOP_MS");
+                    let wait = ear.wait(usual, took, before, Instant::now());
                     // And a pass comes when that falls due, however dear passes are.
                     let wait = wait.min(retries_every.saturating_sub(tidied.elapsed()));
                     next = Instant::now() + if routine { wait } else { RETRY };
@@ -776,16 +1192,16 @@ fn serve(
                             && std::env::var_os("BRAIN_TEST_WATCH_ERROR").is_some()
                         {
                             let error = notify::Error::generic("a watcher error");
-                            let _ = tx.send(Err(vec![error]));
+                            watch.send(Err(vec![error]));
                         }
-                        if !reports_within(JUDGED_AFTER, &vault.root, &rx, &mut events) {
-                            eprintln!(
-                                "{}",
-                                terminal(
-                                    "the watcher reported nothing of the notes just found; watching the notes folder again"
-                                )
-                            );
+                        if !reports_within(JUDGED_AFTER, &vault.root, watch.reports(), &mut events)
+                        {
+                            let said = ear.miss(&vault.root, &events, &r, Instant::now());
+                            eprintln!("{}", terminal(&said));
                             watch.close();
+                            // `miss` took them in, and they are no word of the next watch.
+                            count_watch_errors(dirs, &**clock, &events);
+                            events.clear();
                             routine = false;
                             next = Instant::now();
                         }
@@ -866,8 +1282,9 @@ fn serve(
                 eprintln!("{}", terminal(said.as_deref().unwrap_or_default()));
             }
             follow_said = said;
+            let another = asking.is_some() || hours.is_asking() || naming.is_asking();
             let said = trimmer
-                .turn(dirs, clock.now(), asking.is_some() || hours.is_asking())
+                .turn(dirs, clock.now(), another)
                 .unwrap_or_else(|e| Some(format!("memory trim: {e:#}")));
             if said.is_some() && said != trim_said {
                 eprintln!("{}", terminal(said.as_deref().unwrap_or_default()));
@@ -893,22 +1310,34 @@ fn serve(
             // Not while a pass runs: it holds the store an answer is written to, and an answer
             // taken from its window and not kept would be asked for again.
             if bridging.is_none() {
-                let said = hours
-                    .turn(dirs, asking.is_some() || trimmer.is_asking())
-                    .err()
-                    .map(|e| format!("{e:#}"));
+                let another = asking.is_some() || trimmer.is_asking() || naming.is_asking();
+                let said = hours.turn(dirs, another).err().map(|e| format!("{e:#}"));
                 if said.is_some() && said != hours_said {
                     eprintln!("{}", terminal(said.as_deref().unwrap_or_default()));
                 }
                 hours_said = said;
+                told("follow");
             }
         }
         if polled {
             last_request = Some(Instant::now());
             // A request left since the look above waits for the next poll, and its pass.
-            if request || asking.is_some() {
+            let opened = trimmer.is_asking() || hours.is_asking() || naming.is_asking();
+            if (request && !opened) || asking.is_some() {
                 share_turn(dirs, &vault, &idx, clock.now(), &mut asking);
             }
+            let another = asking.is_some() || trimmer.is_asking() || hours.is_asking();
+            naming.turn(dirs, another);
+            let open = [
+                asking.is_some(),
+                trimmer.is_asking(),
+                hours.is_asking(),
+                naming.is_asking(),
+            ];
+            told(&format!(
+                "poll, {} open",
+                open.iter().filter(|o| **o).count()
+            ));
         }
         if Instant::now() >= next_sessions {
             next_sessions = Instant::now() + read_sessions(dirs, &**clock, &mut sessions_said);
@@ -957,11 +1386,11 @@ fn serve(
         }
         // While the vault is away too: a post due then is held with why.
         if Instant::now() >= next_scheduled {
-            let said = post_scheduled(dirs, &vault.root, &**clock);
-            if said.is_some() && said != scheduled_said {
-                eprintln!("{}", terminal(said.as_deref().unwrap_or_default()));
+            if posting.as_ref().is_none_or(JoinHandle::is_finished) {
+                let said = posting.take().and_then(|p| p.join().ok());
+                let said = said.unwrap_or_default();
+                posting = Some(post_scheduled(dirs, &vault.root, clock.clone(), said));
             }
-            scheduled_said = said;
             next_scheduled = Instant::now() + scheduled_every;
             if !away && sweeping.as_ref().is_none_or(JoinHandle::is_finished) {
                 let said = sweeping.take().and_then(|s| s.join().ok());
@@ -991,23 +1420,28 @@ fn serve(
                 .min(next_scheduled.saturating_duration_since(Instant::now()))
                 .min(slipped.unwrap_or(Duration::MAX))
         };
-        // `tx` is held above, so the channel only ever times out.
-        if let Ok(event) = rx.recv_timeout(wait) {
+        // `watch` holds the sender too, so the channel only ever times out.
+        if let Ok(event) = watch.reports().recv_timeout(wait) {
             events.push(event);
         }
-        take_queued(&rx, &mut events);
+        take_queued(watch.reports(), &mut events);
         due = Instant::now() >= next;
+        count_watch_errors(dirs, &**clock, &events);
         for event in &events {
-            if event.is_err() {
-                usage::count(&dirs.data, clock.today(), Event::ErrorWatch, None);
-            }
-            if matters(&vault.root, event) {
+            if ear.take_in(&vault.root, event, Instant::now()) {
                 say(&woken_lines(event));
                 due = true;
                 heard = true;
                 routine = false;
             }
         }
+    }
+}
+
+/// Counts the watcher's own errors among `events`: once each, as the loop is done with them.
+fn count_watch_errors(dirs: &Dirs, clock: &dyn Clock, events: &[DebounceEventResult]) {
+    for _ in events.iter().filter(|event| event.is_err()) {
+        usage::count(&dirs.data, clock.today(), Event::ErrorWatch, None);
     }
 }
 
@@ -1222,9 +1656,11 @@ fn open_watch(
         );
     let heard = move |result: DebounceEventResult| {
         let lines = heard_lines(&result);
-        // Sent first, so a test that reads the line knows the loop has the report.
-        let _ = tx.send(result);
-        say(&lines);
+        // Said once sent, so a test that reads the line knows the loop has the report. A watch
+        // that was closed has no one to send to.
+        if tx.send(result).is_ok() {
+            say(&lines);
+        }
     };
     let mut watcher = notify_debouncer_full::new_debouncer_opt::<_, notify::RecommendedWatcher, _>(
         config, heard, NoCache,
@@ -1346,26 +1782,42 @@ fn recheck(
     })
 }
 
-/// One look for held room posts that are due. What failed as a whole is returned, to be said
-/// once; a post that fails is said by `scheduled::fire` itself.
-fn post_scheduled(dirs: &Dirs, root: &Path, clock: &dyn Clock) -> Option<String> {
-    let fired = Config::load(dirs).and_then(|config| {
-        scheduled::fire(
-            &dirs.data,
-            root,
-            &config,
-            clock.now(),
-            &jiff::tz::TimeZone::system(),
-        )
-    });
-    match fired {
-        Ok(0) => None,
-        Ok(n) => {
-            eprintln!("scheduled posts: {n} posted");
-            None
+/// One look for held room posts that are due, beside the daemon's loop: under a room guard it
+/// reads the client records, which no save should wait on. What failed as a whole is said once and
+/// returned; a post that fails is said by `scheduled::fire` itself.
+fn post_scheduled(
+    dirs: &Dirs,
+    root: &Path,
+    clock: Arc<dyn Clock>,
+    said: Option<String>,
+) -> JoinHandle<Option<String>> {
+    let (dirs, root) = (dirs.clone(), root.to_path_buf());
+    std::thread::spawn(move || {
+        brain_platform::fs::wait_at_gate("BRAIN_TEST_POSTING_GATE");
+        let fired = Config::load(&dirs).and_then(|config| {
+            scheduled::fire(
+                &dirs.data,
+                &root,
+                &config,
+                clock.now(),
+                &jiff::tz::TimeZone::system(),
+            )
+        });
+        match fired {
+            Ok(0) => None,
+            Ok(n) => {
+                eprintln!("scheduled posts: {n} posted");
+                None
+            }
+            Err(e) => {
+                let why = Some(format!("scheduled posts: {e:#}"));
+                if why != said {
+                    eprintln!("{}", terminal(why.as_deref().unwrap_or_default()));
+                }
+                why
+            }
         }
-        Err(e) => Some(format!("scheduled posts: {e:#}")),
-    }
+    })
 }
 
 /// What the sweeps for answers have said, so what stays wrong is said once.
@@ -1626,33 +2078,35 @@ fn matters_with(floors: bool, root: &Path, result: &DebounceEventResult) -> bool
     let Ok(events) = result else {
         return true;
     };
-    events.iter().any(|e| {
-        e.need_rescan()
-            || e.paths.iter().any(|p| {
-                let Ok(rel) = p.strip_prefix(root) else {
-                    return true;
-                };
-                // A folder's floor file is the one hidden name that counts: it changes who may read.
-                let floor = floors && p.file_name().is_some_and(|n| n == brain_note::floor::FILE);
-                let shown = if floor {
-                    rel.parent().unwrap_or(rel)
-                } else {
-                    rel
-                };
-                let hidden = shown.components().any(
-                    |c| matches!(c, Component::Normal(n) if n.to_string_lossy().starts_with('.')),
-                );
-                !hidden
-                    && (floor
-                        || p.extension().is_some_and(|x| x == "md")
-                        || matches!(
-                            e.kind,
-                            EventKind::Create(_)
-                                | EventKind::Modify(ModifyKind::Name(_))
-                                | EventKind::Remove(_)
-                        ))
-            })
-    })
+    events.iter().any(|e| event_matters(floors, root, e))
+}
+
+fn event_matters(floors: bool, root: &Path, e: &notify::Event) -> bool {
+    e.need_rescan()
+        || e.paths.iter().any(|p| {
+            let Ok(rel) = p.strip_prefix(root) else {
+                return true;
+            };
+            // A folder's floor file is the one hidden name that counts: it changes who may read.
+            let floor = floors && p.file_name().is_some_and(|n| n == brain_note::floor::FILE);
+            let shown = if floor {
+                rel.parent().unwrap_or(rel)
+            } else {
+                rel
+            };
+            let hidden = shown
+                .components()
+                .any(|c| matches!(c, Component::Normal(n) if n.to_string_lossy().starts_with('.')));
+            !hidden
+                && (floor
+                    || p.extension().is_some_and(|x| x == "md")
+                    || matches!(
+                        e.kind,
+                        EventKind::Create(_)
+                            | EventKind::Modify(ModifyKind::Name(_))
+                            | EventKind::Remove(_)
+                    ))
+        })
 }
 
 #[cfg(test)]
@@ -2038,7 +2492,408 @@ mod tests {
             (s(8), s(2), s(100)),
             (s(2), s(8), s(100)),
         ] {
-            assert_eq!(backstop(took, before), wait, "{took:?} after {before:?}");
+            let got = backstop(took, before, BACKSTOP_FLOOR);
+            assert_eq!(got, wait, "{took:?} after {before:?}");
         }
+        for (took, wait) in [(s(0), s(6)), (s(1), s(50)), (s(30), s(600))] {
+            assert_eq!(backstop(took, took, RETRY), wait, "{took:?}, lately deaf");
+        }
+    }
+
+    #[test]
+    fn an_update_lets_go_of_the_lock_and_the_port_before_the_new_release_starts() {
+        let dir = tempfile::tempdir().unwrap();
+        let dirs = Dirs::from_home(dir.path());
+        brain_platform::fs::create_dir_private(&dirs.data).unwrap();
+        let lock_path = dirs.data.join(brain_index::files::DAEMON_LOCK);
+        let lock = Lock::acquire(&lock_path).unwrap();
+        let (host, control) = start_views(
+            &dirs,
+            &(Arc::new(brain_platform::clock::SystemClock) as Arc<dyn Clock>),
+            CONTROL_TIMEOUT,
+        );
+        let port = host.as_ref().unwrap().port();
+        assert_eq!(views(&dirs), Some(Views::On(port)));
+        let free = hand_over(host, control, lock, || {
+            (
+                !Lock::is_held(&lock_path),
+                !brains_page_at(port),
+                matches!(
+                    ipc::connect(&dirs.data, ipc::CONTROL, CONTROL_TIMEOUT, CONTROL_TIMEOUT),
+                    Err(ipc::ConnectError::NotFound)
+                ),
+            )
+        });
+        assert_eq!(
+            free,
+            (true, true, true),
+            "lock free, port refused, endpoint gone"
+        );
+    }
+
+    /// The endpoint goes first, so nobody is given the port of a host that has closed: it is gone
+    /// by the time the host lets go of its routes.
+    #[test]
+    fn an_update_lets_go_of_the_endpoint_before_the_host() {
+        /// Looks for the endpoint as it is dropped, with the route that holds it.
+        struct Looks(Dirs, mpsc::Sender<Option<Views>>);
+        impl Drop for Looks {
+            fn drop(&mut self) {
+                self.1.send(views(&self.0)).unwrap();
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let dirs = Dirs::from_home(dir.path());
+        brain_platform::fs::create_dir_private(&dirs.data).unwrap();
+        let (saw, seen) = mpsc::channel();
+        let looks = Looks(Dirs::from_home(dir.path()), saw);
+        let route = web::Route::launch("/looks", move |_| {
+            let _held = &looks;
+            web::Response::refused(401)
+        });
+        let sessions = Box::new(|_: &str| None);
+        let limits = web::Limits::default();
+        let host = web::serve(listen().unwrap(), vec![route], sessions, limits).unwrap();
+        let on = Views::On(host.port());
+        let launcher = launcher(&dirs, on.clone());
+        let control = Control::start(&dirs.data, launcher, CONTROL_TIMEOUT).unwrap();
+        assert_eq!(views(&dirs), Some(on));
+        let lock = Lock::acquire(&dirs.data.join(brain_index::files::DAEMON_LOCK)).unwrap();
+        hand_over(Some(host), Some(control), lock, || ());
+        let seen = seen.recv().unwrap();
+        assert_eq!(seen, None, "the endpoint answers while the host closes");
+    }
+
+    /// What the endpoint of `dirs` answers with, for a host whose views are `views`.
+    fn launcher(dirs: &Dirs, views: Views) -> web::Launcher {
+        let clock: Arc<dyn Clock> = Arc::new(brain_platform::clock::SystemClock);
+        web::Launcher {
+            views,
+            store: Arc::new(web::Store::new(clock)),
+            data: dirs.data.clone(),
+        }
+    }
+
+    /// Whether brain's page is served at `port`. Another process may be given a port once it is
+    /// let go, so only brain's own page counts. One that takes the connection and says nothing is
+    /// read until it lets go.
+    fn brains_page_at(port: u16) -> bool {
+        use std::io::Write as _;
+        let Ok(mut stream) = std::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port))
+        else {
+            return false;
+        };
+        let asked = format!("GET /status HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
+        let mut page = Vec::new();
+        let _ = stream
+            .write_all(asked.as_bytes())
+            .and_then(|()| stream.read_to_end(&mut page));
+        String::from_utf8_lossy(&page).contains("brain is running on this computer")
+    }
+
+    /// A data folder whose views and control endpoint are started, each client of the endpoint
+    /// with `each` for its message and answer.
+    fn started(each: Duration) -> (tempfile::TempDir, Dirs, Option<web::Host>, Option<Control>) {
+        let dir = tempfile::tempdir().unwrap();
+        let dirs = Dirs::from_home(dir.path());
+        brain_platform::fs::create_dir_private(&dirs.data).unwrap();
+        let (host, control) = start_views(
+            &dirs,
+            &(Arc::new(brain_platform::clock::SystemClock) as Arc<dyn Clock>),
+            each,
+        );
+        assert!(host.is_some() && control.is_some());
+        (dir, dirs, host, control)
+    }
+
+    /// The silent client is cut off at its own limit; the one after it waits for its answer as
+    /// long as that takes.
+    #[test]
+    fn a_silent_control_client_holds_up_neither_the_next_nor_an_update() {
+        let (_dir, dirs, host, control) = started(Duration::from_secs(1));
+        let hour = Duration::from_secs(3600);
+        let client = || ipc::connect(&dirs.data, ipc::CONTROL, hour, hour).unwrap();
+        let _silent = client();
+        let mut next = client();
+        ipc::write_frame(&mut next, br#"{"views":null}"#).unwrap();
+        let said = web::read_answer(&ipc::read_frame(&mut next).unwrap());
+        assert_eq!(said, Some(Views::On(host.as_ref().unwrap().port())));
+        let _another = client();
+        let lock = Lock::acquire(&dirs.data.join(brain_index::files::DAEMON_LOCK)).unwrap();
+        assert!(hand_over(host, control, lock, || true));
+    }
+
+    /// Each byte comes soon and the whole message never does: the one limit is for all of it.
+    #[test]
+    fn a_dripping_control_client_is_cut_off() {
+        /// Gives a byte every two seconds, of a message as long as may be, and keeps its own time.
+        struct Drip {
+            now: std::cell::Cell<Instant>,
+            limit: std::cell::Cell<Duration>,
+            given: usize,
+        }
+        impl io::Read for Drip {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                let takes = Duration::from_secs(2);
+                self.now.set(self.now.get() + takes.min(self.limit.get()));
+                if takes > self.limit.get() {
+                    return Err(io::ErrorKind::WouldBlock.into());
+                }
+                let len = (CONTROL_MAX as u32).to_le_bytes();
+                buf[0] = len.get(self.given).copied().unwrap_or(b' ');
+                self.given += 1;
+                Ok(1)
+            }
+        }
+        impl io::Write for Drip {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let launcher = launcher(&Dirs::from_home(dir.path()), Views::On(1));
+        let began = Instant::now();
+        let mut drip = Drip {
+            now: began.into(),
+            limit: Duration::MAX.into(),
+            given: 0,
+        };
+        let each = CONTROL_TIMEOUT;
+        let limit = |drip: &Drip, left| {
+            drip.limit.set(left);
+            Ok(())
+        };
+        let read = one_client(&mut drip, &launcher, each, |drip| drip.now.get(), limit);
+        assert!(read.is_err(), "answered after {} bytes", drip.given);
+        // To the moment: its last read is held to the second that is left.
+        assert_eq!(drip.now.get() - began, CONTROL_TIMEOUT);
+    }
+
+    #[test]
+    fn a_control_message_past_its_cap_is_refused_from_its_length() {
+        use std::io::Write as _;
+        let (_dir, dirs, _host, _control) = started(CONTROL_TIMEOUT);
+        let wait = Duration::from_secs(2);
+        let mut asker = ipc::connect(&dirs.data, ipc::CONTROL, wait, wait).unwrap();
+        asker
+            .write_all(&(CONTROL_MAX as u32 + 1).to_le_bytes())
+            .unwrap();
+        let mut byte = [0u8; 1];
+        let read = asker.read(&mut byte);
+        assert!(
+            matches!(&read, Ok(0))
+                || read
+                    .as_ref()
+                    .is_err_and(|e| e.kind() == io::ErrorKind::ConnectionReset),
+            "{read:?}"
+        );
+    }
+
+    /// The endpoint's thread is one of the test's own, which waits for a client that cannot come and
+    /// looks at no stop: the endpoint's own may see the stop before it waits, and end.
+    #[test]
+    fn an_update_goes_on_when_the_endpoint_is_gone() {
+        let (_dir, dirs, host, control) = started(CONTROL_TIMEOUT);
+        drop(control);
+        let (client, comes) = mpsc::channel::<()>();
+        let (ends, ended) = mpsc::channel();
+        let waiting = std::thread::spawn(move || {
+            let _ = comes.recv();
+            let _ = ends.send(());
+        });
+        let control = Control {
+            data: dirs.data.clone(),
+            stop: Arc::default(),
+            accepting: Some(waiting),
+            ends_within: Duration::from_millis(200),
+        };
+        let lock = Lock::acquire(&dirs.data.join(brain_index::files::DAEMON_LOCK)).unwrap();
+        assert!(hand_over(host, Some(control), lock, || true));
+        assert_eq!(ended.try_recv(), Err(TryRecvError::Empty), "it had ended");
+        drop(client);
+        ended.recv().unwrap();
+    }
+
+    /// A daemon waiting for setup looks for an update once, not at every look for a config.
+    #[test]
+    fn a_waiting_daemon_looks_for_an_update_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let dirs = Dirs::from_home(dir.path());
+        let (updates, pauses) = (std::cell::Cell::new(0), std::cell::Cell::new(0));
+        let update = || {
+            updates.set(updates.get() + 1);
+            None
+        };
+        // The config is there after the third look for it.
+        let pause = || {
+            pauses.set(pauses.get() + 1);
+            if pauses.get() == 3 {
+                let vault = dir.path().join("notes");
+                Config::update(&dirs, |_| Ok(Config::new(vault, "riley".into()))).unwrap();
+            }
+        };
+        assert_eq!(wait_for_config(&dirs, update, pause), None);
+        assert_eq!((updates.get(), pauses.get()), (1, 3));
+    }
+
+    /// A report of a file made at `path`, which came at `at`.
+    fn made(path: &str, at: Instant) -> DebounceEventResult {
+        let kind = EventKind::Create(notify::event::CreateKind::File);
+        let event = notify::Event::new(kind).add_path(path.into());
+        Ok(vec![notify_debouncer_full::DebouncedEvent::new(event, at)])
+    }
+
+    /// Opens a new watch, as `serve` does: after the one before it, if any, was closed.
+    fn new_watch(ear: &mut Ear, watch: &mut FedWatch<(), ()>, at: Instant) {
+        watch.close();
+        assert!(!ear.ensure(watch, |_| Ok::<_, notify::Error>(()), at));
+    }
+
+    /// The sooner passes last a `BACKSTOP` from the last miss and no longer, and a watch that never
+    /// missed gets none.
+    #[test]
+    fn a_deaf_watch_brings_passes_sooner_for_a_while() {
+        let start = Instant::now();
+        let cheap = Duration::ZERO;
+        let root = Path::new("/v");
+        let mut ear = Ear::new(start);
+        let mut watch = FedWatch::new();
+        new_watch(&mut ear, &mut watch, start);
+        assert_eq!(ear.wait(None, cheap, cheap, start), BACKSTOP_FLOOR);
+        ear.miss(root, &[], &Reindexed::default(), start);
+        // Opened again, and not heard yet.
+        new_watch(&mut ear, &mut watch, start);
+        assert!(!ear.take_in(root, &made("/v/.obsidian/a.md", start), start));
+        assert!(ear.was_deaf_lately(start));
+        let last = start + BACKSTOP - Duration::from_millis(1);
+        assert_eq!(ear.wait(None, cheap, cheap, last), RETRY);
+        assert_eq!(
+            ear.wait(None, cheap, cheap, start + BACKSTOP),
+            BACKSTOP_FLOOR
+        );
+        assert!(ear.take_in(root, &made("/v/a.md", start), start));
+        assert!(!ear.was_deaf_lately(start), "the new watch hears");
+    }
+
+    /// Only a report of what a pass would look at ends them: not an error, a notice to look again,
+    /// nor a hidden folder's.
+    #[test]
+    fn a_watch_that_hears_brings_the_usual_passes_back() {
+        let root = Path::new("/v");
+        let start = Instant::now();
+        let mut ear = Ear::new(start);
+        ear.deaf = Some(start);
+        assert!(ear.take_in(root, &Err(vec![notify::Error::generic("x")]), start));
+        let rescan = || {
+            let event = notify::Event::new(EventKind::Other)
+                .add_path(root.into())
+                .set_flag(notify::event::Flag::Rescan);
+            notify_debouncer_full::DebouncedEvent::new(event, start)
+        };
+        assert!(ear.take_in(root, &Ok(vec![rescan()]), start));
+        assert!(!ear.take_in(root, &made("/v/.obsidian/a.md", start), start));
+        assert!(ear.was_deaf_lately(start));
+        assert!(ear.take_in(root, &made("/v/a.md", start), start));
+        assert!(!ear.was_deaf_lately(start));
+        // A report beside such a notice is a report all the same.
+        ear.deaf = Some(start);
+        let mut both = made("/v/a.md", start).unwrap();
+        both.push(rescan());
+        assert!(ear.take_in(root, &Ok(both), start));
+        assert!(!ear.was_deaf_lately(start));
+    }
+
+    /// What the watch before it reported is not said of a new one, and one still open keeps its own.
+    #[test]
+    fn a_new_watch_has_received_nothing() {
+        let root = Path::new("/v");
+        let start = Instant::now();
+        let after = |s| start + Duration::from_secs(s);
+        let r = Reindexed::default();
+        let mut ear = Ear::new(start);
+        let mut watch = FedWatch::new();
+        new_watch(&mut ear, &mut watch, after(10));
+        let said = ear.miss(root, &[], &r, after(12));
+        assert!(said.contains("nothing in the 2 s since"), "{said}");
+        new_watch(&mut ear, &mut watch, after(20));
+        ear.take_in(root, &made("/v/a.md", after(23)), after(23));
+        assert!(ear.ensure(&mut watch, |_| Err("it is open"), after(30)));
+        let said = ear.miss(root, &[], &r, after(33));
+        assert!(said.contains("received a report 10 s before"), "{said}");
+        new_watch(&mut ear, &mut watch, after(40));
+        let said = ear.miss(root, &[], &r, after(44));
+        assert!(said.contains("nothing in the 4 s since"), "{said}");
+    }
+
+    /// There is no new watch to say anything of.
+    #[test]
+    fn a_watch_that_does_not_open_resets_nothing() {
+        let root = Path::new("/v");
+        let start = Instant::now();
+        let after = |s| start + Duration::from_secs(s);
+        let mut ear = Ear::new(start);
+        let mut watch = FedWatch::new();
+        new_watch(&mut ear, &mut watch, after(1));
+        ear.take_in(root, &made("/v/a.md", after(5)), after(5));
+        ear.miss(root, &[], &Reindexed::default(), after(6));
+        watch.close();
+        let fails = |_| Err(notify::Error::generic("a watcher that cannot be made"));
+        assert!(!ear.ensure(&mut watch, fails, after(10)));
+        assert_eq!(ear.opened, after(1));
+        assert_eq!(ear.last.as_ref().map(|last| last.at), Some(after(5)));
+    }
+
+    #[test]
+    fn a_miss_says_what_the_watch_received_last_and_names_nothing() {
+        let root = Path::new("/v");
+        let start = Instant::now();
+        let after = |s| start + Duration::from_secs(s);
+        let r = Reindexed {
+            added: 1,
+            changed: 2,
+            in_root: 1,
+            in_folders: 2,
+            ..Reindexed::default()
+        };
+        let mut ear = Ear::new(start);
+        let mut watch = FedWatch::new();
+        new_watch(&mut ear, &mut watch, start);
+        let said = ear.miss(root, &[], &r, after(9));
+        assert!(
+            said.contains("removed: 1 in the root, 2 in a subfolder)"),
+            "{said}"
+        );
+        assert!(said.contains("received nothing in the 9 s since"), "{said}");
+        // What came while the watch was judged, and was of no note, is said by when it came.
+        let event = |kind, at| {
+            let event = notify::Event::new(kind).add_path("/v/.secret/plan.md".into());
+            notify_debouncer_full::DebouncedEvent::new(event, at)
+        };
+        let made = EventKind::Create(notify::event::CreateKind::File);
+        let gone = EventKind::Remove(notify::event::RemoveKind::File);
+        let came = Ok(vec![
+            event(made, after(11)),
+            event(gone, after(13)),
+            event(made, after(12)),
+        ]);
+        new_watch(&mut ear, &mut watch, after(10));
+        let said = ear.miss(root, &[came], &r, after(18));
+        let last =
+            "last received a report 5 s before (events: 3, kinds: Create(File), Remove(File));";
+        assert!(said.contains(last), "{said}");
+        assert!(!said.contains("secret") && !said.contains("plan"), "{said}");
+        // An error says no time of its own, and a path it names stays out as well.
+        let error = notify::Error::generic("x").add_path("/v/secret".into());
+        new_watch(&mut ear, &mut watch, after(19));
+        ear.take_in(root, &Err(vec![error]), after(20));
+        let said = ear.miss(root, &[], &r, after(21));
+        assert!(
+            said.contains("a report 1 s before (events: 1, kinds: an error);"),
+            "{said}"
+        );
+        assert!(!said.contains("secret"), "{said}");
     }
 }
