@@ -42,17 +42,18 @@ pub fn first_line(body: &str) -> Option<&str> {
     body.lines().map(str::trim).find(|l| !l.is_empty())
 }
 
-/// The names a post's body is addressed to, normalised, each once, in order: its first
-/// non-empty line opens "For ", and the address runs to the first `:`, `. ` or " from " (the
-/// sender) and is split on `,`, `&` and " and ". What a bracket holds is an aside, and names
-/// nobody. The person's own name, `me`, is never one.
-pub fn addressees(body: &str, me: &str) -> Vec<String> {
-    // The person is not a session that can be gone: asks for them travel through `due`.
+/// The names a post asks something of: the first half of its `address`. The person's own name,
+/// `me`, is never one: they are not a session that can be gone, and asks for them travel through
+/// `due`. Whom a post reaches, the copied too, is `recipients`.
+pub fn asked(body: &str, me: &str) -> Vec<String> {
     let me = name(me);
-    distinct(parts(body).iter().map(|p| named(p)), &me)
+    address(body).0.into_iter().filter(|n| *n != me).collect()
 }
 
-/// The address's parts, lowercased, as written.
+/// The address's parts, lowercased, as written. The address is the first non-empty line's, after
+/// its "For ", up to the first `:` (a clock time's colon not counted), `. ` or " from " (the sender). What
+/// a bracket holds is an aside, and names nobody. A copy list behind the sender ("from bo, cc
+/// ana") or behind a colon of its own ("cc: ana") is still part of it.
 fn parts(body: &str) -> Vec<String> {
     let Some(rest) = first_line(body).and_then(|l| {
         l.get(..4)
@@ -77,16 +78,68 @@ fn parts(body: &str) -> Vec<String> {
             _ => depth == 0,
         })
         .collect();
-    let end = [rest.find(':'), rest.find(". "), rest.find(" from ")]
-        .into_iter()
-        .flatten()
-        .min()
-        .unwrap_or(rest.len());
-    rest[..end]
-        .split([',', '&'])
-        .flat_map(|p| p.split(" and "))
-        .map(str::to_string)
+    items(&addressed(&rest))
+        .map(|(_, item)| item.to_string())
         .collect()
+}
+
+/// The items of an address, split on `,`, `&` and " and ", each with where it starts.
+fn items(list: &str) -> impl Iterator<Item = (usize, &str)> {
+    list.split([',', '&'])
+        .flat_map(|p| p.split(" and "))
+        .map(|item| (item.as_ptr() as usize - list.as_ptr() as usize, item))
+}
+
+/// What an item says after its copy marker, "cc" or "copy to", or nothing when it has none.
+/// The one spelling of the marker.
+fn copied(item: &str) -> Option<&str> {
+    fn word<'a>(p: &'a str, w: &str) -> Option<&'a str> {
+        p.strip_prefix(w)
+            .filter(|rest| {
+                rest.chars()
+                    .next()
+                    .is_none_or(|c| !c.is_alphanumeric() && c != '-')
+            })
+            .map(trimmed)
+    }
+    let p = trimmed(unarticled(item));
+    word(p, "cc").or_else(|| word(p, "copy").and_then(|rest| word(rest, "to")))
+}
+
+/// What of a "For " line is its address.
+fn addressed(rest: &str) -> String {
+    // The colon of a clock time closes nothing.
+    let digit = |at: usize| rest.as_bytes().get(at).is_some_and(u8::is_ascii_digit);
+    let clock = |at: usize| at > 0 && digit(at - 1) && digit(at + 1);
+    let stop = |from: usize| {
+        let colon = rest[from..]
+            .match_indices(':')
+            .map(|(at, _)| from + at)
+            .find(|at| !clock(*at));
+        let full = rest[from..].find(". ").map(|at| from + at);
+        colon.into_iter().chain(full).min()
+    };
+    let mut end = stop(0).unwrap_or(rest.len());
+    // "cc:" opens the copy list rather than closing the address.
+    let opens = items(&rest[..end])
+        .last()
+        .and_then(|(_, item)| copied(item))
+        == Some("");
+    if opens && rest[end..].starts_with(':') {
+        end = stop(end + 1).unwrap_or(rest.len());
+    }
+    let line = &rest[..end];
+    let Some((to, sender)) = line.split_once(" from ") else {
+        return line.to_string();
+    };
+    // The first item behind "from" is the sender, whatever it is called.
+    match items(sender)
+        .skip(1)
+        .find(|(_, item)| copied(item).is_some())
+    {
+        Some((at, _)) => format!("{to},{}", &sender[at..]),
+        None => to.to_string(),
+    }
 }
 
 // An aside before a name leaves its bracket there, with or without a "the" before it, which
@@ -106,33 +159,41 @@ fn named(part: &str) -> String {
     name(unarticled(part))
 }
 
-fn distinct(names: impl Iterator<Item = String>, me: &str) -> Vec<String> {
+fn distinct(names: impl Iterator<Item = String>) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for n in names {
-        if !n.is_empty() && n != me && !out.contains(&n) {
+        // What has no letter, such as 14 or 14:00, is nobody's name.
+        if n.chars().any(char::is_alphabetic) && !out.contains(&n) {
             out.push(n);
         }
     }
     out
 }
 
+/// Whom a post by `me`'s brain is delivered to: every name its address is for, then every one it
+/// copies, each once, with whether it is only copied. The person's own name is never one.
+pub fn recipients(body: &str, me: &str) -> Vec<(String, bool)> {
+    let me = name(me);
+    let (to, cc) = address(body);
+    let copied = cc
+        .into_iter()
+        .filter(|n| !to.contains(n))
+        .map(|n| (n, true));
+    let asked = to.iter().map(|n| (n.clone(), false));
+    asked.chain(copied).filter(|(n, _)| *n != me).collect()
+}
+
+/// Whether an address part is for whoever there is, not one reader.
+pub fn everyone(n: &str) -> bool {
+    matches!(n, "all" | "every" | "everyone" | "everybody")
+        || n.starts_with("all ")
+        || n.starts_with("every ")
+}
+
 /// A body's address split at its first "cc" or "copy to": who it is to, and who is copied.
 pub fn address(body: &str) -> (Vec<String>, Vec<String>) {
-    // What follows a part's copy marker, read before the part is made a name: "lane" after one is
-    // the reader of that name, not a trailing word.
-    fn copied(part: &str) -> Option<&str> {
-        fn word<'a>(p: &'a str, w: &str) -> Option<&'a str> {
-            p.strip_prefix(w)
-                .filter(|rest| {
-                    rest.chars()
-                        .next()
-                        .is_none_or(|c| !c.is_alphanumeric() && c != '-')
-                })
-                .map(trimmed)
-        }
-        let p = trimmed(unarticled(part));
-        word(p, "cc").or_else(|| word(p, "copy").and_then(|rest| word(rest, "to")))
-    }
+    // What follows the marker is read before the part is made a name: "lane" after one is the
+    // reader of that name, not a trailing word.
     let parts = parts(body);
     let at = parts
         .iter()
@@ -140,8 +201,8 @@ pub fn address(body: &str) -> (Vec<String>, Vec<String>) {
         .unwrap_or(parts.len());
     let (to, cc) = parts.split_at(at);
     (
-        distinct(to.iter().map(|p| named(p)), ""),
-        distinct(cc.iter().map(|p| named(copied(p).unwrap_or(p))), ""),
+        distinct(to.iter().map(|p| named(p))),
+        distinct(cc.iter().map(|p| named(copied(p).unwrap_or(p)))),
     )
 }
 
@@ -333,13 +394,13 @@ mod tests {
 
     #[test]
     fn a_time_in_front_of_an_ask_is_no_address() {
-        assert!(addressees("19:21 For bo: x", "riley").is_empty());
+        assert!(asked("19:21 For bo: x", "riley").is_empty());
     }
 
     #[test]
     fn an_ask_names_its_addressee() {
         assert_eq!(
-            addressees(
+            asked(
                 "For ana, from bo: next job, the spring catalogue laid out for print.",
                 ""
             ),
@@ -366,18 +427,15 @@ mod tests {
             ("For the ana (from the review, x): y", "ana"),
             ("For the kiln lane. x", "kiln"),
         ] {
-            assert_eq!(addressees(body, ""), [want], "{body}");
+            assert_eq!(asked(body, ""), [want], "{body}");
         }
     }
 
     #[test]
     fn a_joint_address_names_each() {
-        assert_eq!(addressees("For ana and the bo: x", ""), ["ana", "bo"]);
-        assert_eq!(addressees("For bo and bo: x", ""), ["bo"]);
-        assert_eq!(
-            addressees("For ana and Riley: x", "riley [c4e2a9]"),
-            ["ana"]
-        );
+        assert_eq!(asked("For ana and the bo: x", ""), ["ana", "bo"]);
+        assert_eq!(asked("For bo and bo: x", ""), ["bo"]);
+        assert_eq!(asked("For ana and Riley: x", "riley [c4e2a9]"), ["ana"]);
     }
 
     #[test]
@@ -393,22 +451,19 @@ mod tests {
             "For (urgent) ana, [re the draft] bo and carol: x",
             "For the (new) ana, bo and the [c] (new) carol: x",
         ] {
-            assert_eq!(addressees(body, ""), ["ana", "bo", "carol"], "{body}");
+            assert_eq!(asked(body, ""), ["ana", "bo", "carol"], "{body}");
         }
         // Words after a comma are candidates too: one nobody reads is no address.
-        assert_eq!(
-            addressees("For the kiln lane, ship it", ""),
-            ["kiln", "ship it"]
-        );
+        assert_eq!(asked("For the kiln lane, ship it", ""), ["kiln", "ship it"]);
     }
 
     #[test]
     fn only_the_first_line_opening_for_is_an_address() {
-        assert_eq!(addressees("\n\nfor bo: x", ""), ["bo"]);
-        assert!(addressees("Hello, for bo", "").is_empty());
-        assert!(addressees("Format: x", "").is_empty());
-        assert!(addressees("Fore bo: x", "").is_empty());
-        assert!(addressees("x\nFor bo: y", "").is_empty());
+        assert_eq!(asked("\n\nfor bo: x", ""), ["bo"]);
+        assert!(asked("Hello, for bo", "").is_empty());
+        assert!(asked("Format: x", "").is_empty());
+        assert!(asked("Fore bo: x", "").is_empty());
+        assert!(asked("x\nFor bo: y", "").is_empty());
     }
 
     fn ts(t: &str) -> Timestamp {
@@ -696,20 +751,100 @@ mod tests {
     }
 
     #[test]
+    fn recipients_are_the_asked_then_the_copied_each_once() {
+        let got = |body| recipients(body, "riley [c4e2a9]");
+        let (to, cc) = (
+            |n: &str| (n.to_string(), false),
+            |n: &str| (n.to_string(), true),
+        );
+        assert_eq!(
+            got("For ana, bo, cc ana, cy: x"),
+            [to("ana"), to("bo"), cc("cy")]
+        );
+        assert_eq!(got("For Riley, ana, cc riley: x"), [to("ana")]);
+        assert_eq!(
+            got("For ana, copy to the bo lane: x"),
+            [to("ana"), cc("bo")]
+        );
+        assert_eq!(got("For cc ana, bo: x"), [cc("ana"), cc("bo")]);
+    }
+
+    #[test]
+    fn every_way_a_header_copies_is_read_and_nothing_else_is() {
+        let ana: &[&str] = &["ana"];
+        let both: &[&str] = &["ana", "cy"];
+        for (body, cc) in [
+            ("For bo, cc ana: x", ana),
+            ("For bo, copy to the ana lane: x", ana),
+            ("For bo & cc ana: x", ana),
+            ("For bo and cc ana: x", ana),
+            ("For bo,cc ana", ana),
+            // Its own colon.
+            ("For bo, cc: ana", ana),
+            ("For bo, cc: ana, cy", both),
+            ("For bo, cc: ana.", ana),
+            ("For bo,cc: ana: x", ana),
+            ("For bo, copy to: ana: x", ana),
+            ("For bo, cc: ana, from dan: x", ana),
+            // Behind the sender.
+            ("For bo, from dan, cc ana: x", ana),
+            ("For bo from dan and eve, copy to ana. x", ana),
+            ("For bo, from dan & cc ana: x", ana),
+            ("For bo, from dan and cc ana, cy: x", both),
+            ("For bo, from dan, cc: ana: x", ana),
+            // A clock time closes nothing and names nobody.
+            ("For bo, from dan, 14:00, cc ana: x", ana),
+            ("For bo, from dan 14:00, cc ana: x", ana),
+            ("For bo, from dan 14:00, cc ana, cy: x", both),
+            ("For bo, cc ana, 14:00: x", ana),
+            ("For bo, cc ana, 14: x", ana),
+            // A colon with a digit on one side alone is no clock time.
+            ("For bo, cc ana:2 failing, cy", ana),
+            ("For bo ,  cc :  ana", ana),
+            ("For bo, from dan,  copy  to  ana: x", ana),
+            // No copy.
+            ("For bo: cc ana", &[]),
+            ("For bo. cc ana", &[]),
+            ("For bo, cc", &[]),
+            ("For bo, cc:", &[]),
+            ("For bo and cc:", &[]),
+            ("For bo, cc: from dan: x", &[]),
+            ("For bo from dan, ccing you later: x", &[]),
+            ("For bo from dan, cc-list attached: x", &[]),
+            ("For bo from the cc lane: x", &[]),
+            ("For bo, from dan, cc-desk: x", &[]),
+            ("For bo, from dan, cco: x", &[]),
+            ("For bo, from dan, copy tool: x", &[]),
+            ("For bo, from dan & cco and cc-desk: x", &[]),
+        ] {
+            let (to, got) = address(body);
+            assert_eq!(got, cc, "{body}");
+            assert_eq!(to, ["bo"], "{body}");
+        }
+    }
+
+    #[test]
+    fn a_header_that_only_copies_asks_nobody() {
+        for body in ["For cc: bo:", "For cc: bo", "For cc bo: x"] {
+            assert_eq!(address(body), (vec![], vec!["bo".into()]), "{body}");
+        }
+    }
+
+    #[test]
     fn address_splits_off_cc() {
         let body = "For ana, cc the bo, carol: x";
         assert_eq!(
             address(body),
             (vec!["ana".into()], vec!["bo".into(), "carol".into()])
         );
-        assert_eq!(addressees(body, ""), ["ana", "cc the bo", "carol"]);
+        assert_eq!(asked(body, ""), ["ana"]);
         assert_eq!(address("For ana, copy to bo: x").1, ["bo"]);
         assert_eq!(address("For ana, cc bo, cc carol: x").1, ["bo", "carol"]);
         assert_eq!(
             address("For ana, copy to, bo: x"),
             (vec!["ana".into()], vec!["bo".into()])
         );
-        assert_eq!(address("For ana and cc: x").1, Vec::<String>::new());
+        assert_eq!(address("For ana and cc:").1, Vec::<String>::new());
         assert_eq!(
             address("For ana, cc, bo: x"),
             (vec!["ana".into()], vec!["bo".into()])
@@ -737,6 +872,7 @@ mod tests {
         assert_eq!(address("For copy desk: x").0, ["copy desk"]);
         assert_eq!(address("For cc-desk: x").0, ["cc-desk"]);
         assert_eq!(address("hello"), (Vec::new(), Vec::new()));
+        assert_eq!(address("For : x"), (Vec::new(), Vec::new()));
     }
 
     #[test]

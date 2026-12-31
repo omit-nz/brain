@@ -320,7 +320,7 @@ fn hold(
     let config = Config::load(dirs)?;
     let vault = Vault::open(&config.vault)?;
     let at = Timestamp::from_millisecond(followup.at_ms)?.to_string();
-    let held = scheduled::schedule(
+    let (held, _) = scheduled::schedule(
         &vault,
         &dirs.data,
         &config.guard,
