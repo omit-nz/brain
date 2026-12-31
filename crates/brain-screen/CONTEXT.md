@@ -2,7 +2,7 @@
 
 ## Inputs
 
-`brain-hours` (the client directory, how a name folds), `brain-index` (the keyed open, the store's file name, what a name is made of), `brain-names` (what shows as nothing), `brain-note` (folding, scripts written without spaces) and `brain-platform` (folders, the file lock, the system's secret store, host names).
+`brain-hours` (the client directory, how a name folds), `brain-index` (the keyed open, the store's file name), `brain-names` (what shows as nothing), `brain-note` (folding, scripts written without spaces) and `brain-platform` (folders, the file lock, the system's secret store, host names).
 
 ## Process
 

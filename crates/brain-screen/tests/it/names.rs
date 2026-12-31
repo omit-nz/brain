@@ -253,6 +253,7 @@ fn a_never_clients_project_word_gates() {
         "Refit - plan.md",
         "Roofing - plan.md",
         "Node.js - plan.md",
+        "gutters - plan",
         "north wing - plan.md",
     ] {
         assert_eq!(held.title(title), None, "{title}");
@@ -340,8 +341,31 @@ fn a_single_letter_or_symbol_name_is_found_as_it_shows() {
             "\u{1112}\u{119e}\u{11ab}",
             "\u{1112}\u{119e}\u{11ab}의 견적",
         ),
+        (
+            "\u{1112}\u{119e}\u{11ab}",
+            "\u{1112}\u{119e}\u{11ab}\u{1100}\u{119e} - a",
+        ),
+        (
+            "\u{1112}\u{119e}\u{11ab}",
+            "\u{1100}\u{119e}\u{1112}\u{119e}\u{11ab} - a",
+        ),
     ] {
         assert_eq!(titled(&[client("k", &[name])], title), HELD, "{name}");
+    }
+}
+
+/// "For" and "and" are written against the next word, in its script or before a Latin one.
+#[test]
+fn a_name_is_found_behind_a_word_written_against_it() {
+    for (name, title) in [
+        ("نجمة", "فاتورة لنجمة"),
+        ("כוכב", "חשבונית לכוכב"),
+        ("Acme", "חשבונית לAcme"),
+        ("Acme", "فاتورة لAcme"),
+        // The name's own words keep their space.
+        ("شركة النور", "عقد لشركة النور"),
+    ] {
+        assert_eq!(titled(&[client("k", &[name])], title), HELD, "{title}");
     }
 }
 

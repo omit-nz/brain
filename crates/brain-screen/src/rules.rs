@@ -135,9 +135,7 @@ fn plain(c: char) -> bool {
     use GeneralCategory::*;
     let itself = || {
         let one = || std::iter::once(c);
-        written_unspaced(c)
-            || matches!(c, '\u{ff00}'..='\u{ffa0}' | '\u{ffdd}'..='\u{ffef}')
-            || one().nfkd().eq(one().nfd())
+        written_unspaced(c) || matches!(c, '\u{ff00}'..='\u{ffa0}') || one().nfkd().eq(one().nfd())
     };
     match get_general_category(c) {
         NonspacingMark | SpacingMark => true,
@@ -206,34 +204,40 @@ fn symbol(c: char) -> bool {
 
 /// A name as it is found in folded text: a reading of it, with a space on each side that a word
 /// ends, and none beside Hangul or a script written without spaces, where a particle or a company
-/// form is written against it. `None` for a
-/// reading with no word.
+/// form is written against it, and none before Arabic or Hebrew, where "for" and "and" are.
+/// `None` for a reading with no word.
 fn words(folded: &str) -> Option<String> {
     let words = folded.trim();
     if words.is_empty() {
         return None;
     }
     let unspaced = |c| written_unspaced(c) || hangul(c);
-    let start = if words.starts_with(unspaced) { "" } else { " " };
+    let attached = |c| unspaced(c) || prefixing(c);
+    let start = if words.starts_with(attached) { "" } else { " " };
     let end = if words.ends_with(unspaced) { "" } else { " " };
     Some(format!("{start}{words}{end}"))
 }
 
-/// Folded text with a space wherever scripts written without spaces, Hangul and the rest meet, so
-/// a name written against kana, Han or a Korean particle (`Kea Joineryの見積`) ends at a word as
+/// Arabic or Hebrew, which write a short word such as "for" against the one after it.
+fn prefixing(c: char) -> bool {
+    matches!(c as u32, 0x0590..=0x06FF | 0x0750..=0x077F | 0x0870..=0x08FF)
+}
+
+/// Folded text with a space wherever scripts written without spaces, Hangul, Arabic or Hebrew and
+/// the rest meet, so a name written against kana, Han or a Korean particle (`Kea Joineryの見積`) ends at a word as
 /// it would at a space, and none between two letters of a script written without spaces, or two of
 /// Hangul, which are written with a space or without.
 fn scripts_apart(folded: &str) -> String {
     let mut out = String::with_capacity(folded.len());
-    let mut was: Option<(bool, bool)> = None;
+    let mut was: Option<(bool, bool, bool)> = None;
     let mut gap = false;
     for c in folded.chars() {
         if c == ' ' {
             gap = true;
             continue;
         }
-        let now = (written_unspaced(c), hangul(c));
-        let kept = gap && !(was == Some(now) && now != (false, false));
+        let now = (written_unspaced(c), hangul(c), prefixing(c));
+        let kept = gap && !(was == Some(now) && (now.0 || now.1));
         if kept || (!gap && was.is_some_and(|w| w != now)) {
             out.push(' ');
         }
