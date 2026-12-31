@@ -362,11 +362,16 @@ fn a_name_is_found_behind_a_word_written_against_it() {
         ("כוכב", "חשבונית לכוכב"),
         ("Acme", "חשבונית לAcme"),
         ("Acme", "فاتورة لAcme"),
-        // The name's own words keep their space.
         ("شركة النور", "عقد لشركة النور"),
+        // Behind "for" the article loses its first letter.
+        ("النور", "فاتورة للنور"),
+        ("النور", "عقد والنور"),
     ] {
         assert_eq!(titled(&[client("k", &[name])], title), HELD, "{title}");
     }
+    // The name's own words keep their space.
+    let row = [client("k", &["شركة النور"])];
+    assert_eq!(titled(&row, "شركةالنور"), None);
 }
 
 /// Thai and Lao am decompose, and are still letters of their words: what is left of a name

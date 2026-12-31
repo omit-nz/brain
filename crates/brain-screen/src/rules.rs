@@ -9,6 +9,11 @@
 //! is not found without the mark when the rest is symbols alone (`!!!™`) or one letter beside one
 //! (`Q®`), nor written closed up where the mark stood between letters (`Acme™Labs` as `AcmeLabs`).
 //!
+//! A word written against a name is read past for Hangul and scripts written without spaces, and
+//! before a name in Arabic (the article's alef dropped) or Hebrew. Every other change a language
+//! makes to a name (other joined words, endings, inflected forms) follows with what takes an
+//! entry apart.
+//!
 //! Each entry is held whole, as it is typed. What takes an entry apart (legal endings, hosts in
 //! both forms, addresses, persons) follows, with a title's escapes written out (`%20`, `&amp;`).
 //! Nothing calls this until they and the private folders, apps and sites do.
@@ -205,12 +210,16 @@ fn symbol(c: char) -> bool {
 /// A name as it is found in folded text: a reading of it, with a space on each side that a word
 /// ends, and none beside Hangul or a script written without spaces, where a particle or a company
 /// form is written against it, and none before Arabic or Hebrew, where "for" and "and" are.
+/// The Arabic article loses its alef behind "for", so a name is looked for without it.
 /// `None` for a reading with no word.
 fn words(folded: &str) -> Option<String> {
     let words = folded.trim();
     if words.is_empty() {
         return None;
     }
+    let article = words.strip_prefix('\u{627}');
+    let words = article.filter(|rest| rest.starts_with('\u{644}'));
+    let words = words.unwrap_or(folded.trim());
     let unspaced = |c| written_unspaced(c) || hangul(c);
     let attached = |c| unspaced(c) || prefixing(c);
     let start = if words.starts_with(attached) { "" } else { " " };
