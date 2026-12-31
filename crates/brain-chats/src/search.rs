@@ -77,21 +77,20 @@ impl Store {
             "SELECT c.id,
                     coalesce(c.name, (SELECT name FROM members
                                       WHERE chat_id = c.id AND NOT c.is_group AND name IS NOT NULL
-                                      LIMIT 1)),
+                                      ORDER BY jid LIMIT 1)),
                     m.at, m.from_me,
                     (SELECT name FROM members
                      WHERE chat_id = c.id AND jid = m.sender_jid AND NOT m.from_me),
                     m.text, m.file_name
              FROM messages m JOIN chats c ON c.id = m.chat_id WHERE m.seq = ?1",
         )?;
+        let mut said_at = read.prepare("SELECT at FROM messages WHERE seq = ?1")?;
         let mut ranked = Vec::new();
         let mut rows = matched.query(params![words, MARK.to_string()])?;
         while let Some(row) = rows.next()? {
             let seq: i64 = row.get(0)?;
             let rank: f64 = row.get(1)?;
-            let at: i64 = read.query_row("SELECT at FROM messages WHERE seq = ?1", [seq], |r| {
-                r.get(0)
-            })?;
+            let at: i64 = said_at.query_row([seq], |r| r.get(0))?;
             ranked.push((rank, at, seq, row.get::<_, String>(2)?));
         }
         ranked.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| b.1.cmp(&a.1)));

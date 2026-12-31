@@ -2338,11 +2338,13 @@ impl ServerHandler for Server {
         if !money {
             tools.retain(|t| t.name != "money");
         }
+        // The door first: an app that may not search never waits for the chat store.
         let data = self.state.data.clone();
-        let picked = tokio::task::spawn_blocking(move || chats::any_picked(&data))
-            .await
-            .unwrap_or(false);
-        if !picked || !chats::may(self.state.door) {
+        let picked = chats::may(self.state.door)
+            && tokio::task::spawn_blocking(move || chats::any_picked(&data))
+                .await
+                .unwrap_or(false);
+        if !picked {
             tools.retain(|t| t.name != "search_chats");
         }
         Ok(ListToolsResult {

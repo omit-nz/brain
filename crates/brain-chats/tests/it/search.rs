@@ -145,7 +145,39 @@ fn a_held_part_holds_the_message_wherever_it_is_and_takes_no_place() {
     let hits = store.search("marmot", &held).unwrap();
     let shown: Vec<&str> = hits.iter().map(|h| h.snippet.as_str()).collect();
     assert_eq!(shown, ["marmot shown"]);
-    // The name of the one who said it, or of the chat, holds it too.
-    let named = |part: &str| part == "Sam Example";
-    assert_eq!(store.search("marmot", &named).unwrap(), []);
+}
+
+#[test]
+fn the_chats_name_the_senders_name_and_a_files_name_each_hold_a_message() {
+    const GROUP: &str = "120363000000000001@g.us";
+    let chat = Event::Chat {
+        chat: at(GROUP),
+        is_group: true,
+        name: Some("Glaze Club".into()),
+        members: None,
+    };
+    let mut posted = said(GROUP, "a", "marmot here");
+    let mut file = said(GROUP, "b", "");
+    if let Event::Message { sender, .. } = &mut posted {
+        *sender = at(PHONE);
+    }
+    if let Event::Message { sender, body, .. } = &mut file {
+        *sender = at(PHONE);
+        *body = Body::Media {
+            kind: MediaKind::Document,
+            caption: Some("otter here".into()),
+            name: Some("ledger.pdf".into()),
+            media: None,
+        };
+    }
+    let (_dir, mut store) = store(vec![chat, posted, file]);
+    pick_all(&mut store);
+    assert_eq!(found(&store, "marmot"), ["marmot here"]);
+    assert_eq!(found(&store, "otter"), ["otter here"]);
+    for name in ["Glaze Club", "Sam Example"] {
+        let held = |part: &str| part == name;
+        assert_eq!(store.search("marmot", &held).unwrap(), [], "{name}");
+    }
+    let held = |part: &str| part == "ledger.pdf";
+    assert_eq!(store.search("otter", &held).unwrap(), []);
 }
