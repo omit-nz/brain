@@ -208,6 +208,7 @@ pub(crate) fn run(dirs: &Dirs, now: Timestamp, action: Action) -> anyhow::Result
             asker,
         } => {
             let said = ring::rang(
+                conn,
                 dirs,
                 now,
                 writer(),
@@ -222,7 +223,7 @@ pub(crate) fn run(dirs: &Dirs, now: Timestamp, action: Action) -> anyhow::Result
         Action::Answer { node, text, name } => {
             println!(
                 "{}",
-                terminal(&ring::answered(dirs, now, &node, &text, &name)?)
+                terminal(&ring::answered(conn, dirs, now, &node, &text, &name)?)
             );
             return Ok(());
         }

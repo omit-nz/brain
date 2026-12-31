@@ -1,6 +1,6 @@
 //! `brain mcp`: the MCP server an AI tool runs over stdio. Twenty-three tools: search my brain,
 //! search the company, capture, correct, due, confirm, report_miss, report_slip, share and
-//! share_off, room_post, room_new, room_join, room_leave, room_read and room_list for the person's sessions to talk
+//! share_off, ring, to ask a person a question that stays open until they answer, room_post, room_new, room_join, room_leave, room_read and room_list for the person's sessions to talk
 //! through a room, clients for the client list hours are placed on, hours for a week of them and
 //! the person's fixes, money for totals from their bank exports (listed only while money is on and they let their
 //! assistant read them), work for what is open in the work graph, turn_updating_on, tutorial and setup. With no config it writes nothing and its tools say
@@ -2186,27 +2186,31 @@ impl Server {
     }
 
     #[tool(
-        description = "Ask a person a question that must not be lost: it stays open in their work graph and is posted in the rings room until they answer. ring: give person, question, waits and your own name as as. answer: give node, text and as, the answerer's own name; never answer for someone else. There is no take back: `brain work drop` ends a ring."
+        description = "Ask a person a question that must not be lost: it stays open in their work graph and is posted in the rings room until they answer. ring: give person, question, waits and your own name as as. answer: give node, text and as, the answerer's own name; never answer for someone else. To take one back: `brain work drop`."
     )]
     async fn ring(&self, Parameters(a): Parameters<RingArgs>) -> Result<String, String> {
         self.blocking("ring", a, |s, a| {
             let now = s.clock.now();
+            let name = a.name.as_deref().or(s.name.as_deref());
+            let mut work = Work::open_in(&s.data)?;
             match a.action.as_str() {
                 "ring" => crate::ring::rang(
+                    work.conn(),
                     &s.dirs,
                     now,
                     crate::work_cmd::writer(),
                     &a.person.context("ring needs person")?,
                     &a.question.context("ring needs question")?,
                     &a.waits.context("ring needs waits")?,
-                    a.name.as_deref(),
+                    name,
                 ),
                 "answer" => crate::ring::answered(
+                    work.conn(),
                     &s.dirs,
                     now,
                     &a.node.context("answer needs node")?,
                     &a.text.context("answer needs text")?,
-                    &a.name.context("answer needs as")?,
+                    name.context("answer needs as")?,
                 ),
                 other => anyhow::bail!("{other} is not an action: ring or answer"),
             }

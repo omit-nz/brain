@@ -7,6 +7,7 @@ use brain_index::files;
 
 use super::Home;
 use super::daemon::{Daemon, until};
+use super::mcp::Mcp;
 
 const NOW: &str = "2026-11-26T08:00:00Z";
 const NEXT: &str = "2026-11-26T08:00:01Z";
@@ -58,7 +59,16 @@ fn posts(h: &Home, room: &str) -> Vec<String> {
     )
 }
 
-/// The id in "Rang noor: <id>, posted in rings.".
+fn owner(h: &Home) -> String {
+    let config = fs::read_to_string(h.home.path().join("config/config.toml")).unwrap();
+    let me = config
+        .lines()
+        .find_map(|l| l.strip_prefix("me = "))
+        .unwrap();
+    me.trim_matches('"').to_string()
+}
+
+/// The id in "Rang noor": <id>, posted in rings.".
 fn rung(said: &str) -> String {
     let after = said.strip_prefix("Rang noor: ").expect(said);
     after.split(',').next().unwrap().to_string()
@@ -85,6 +95,122 @@ fn the_same_ask_from_a_session_is_one_node_and_one_post() {
 
     let blank = ["ring", "--to", "noor", "--question", "q", "--waits", " "];
     assert!(refused(&h, NOW, &blank).contains("what waits on it"));
+}
+
+#[test]
+fn another_question_wait_or_person_is_another_ring() {
+    let h = home();
+    let mut ids = vec![rung(&said(&h, "s1", NOW, &ASK))];
+    for (at, other) in [(4, "which date?"), (6, "the poster")] {
+        let mut ask = ASK;
+        ask[at] = other;
+        ids.push(rung(&said(&h, "s1", NEXT, &ask)));
+    }
+    let mut ask = ASK;
+    ask[2] = "ana";
+    let reply = said(&h, "s1", NEXT, &ask);
+    assert!(reply.starts_with("Rang ana: "), "{reply}");
+    ids.sort();
+    ids.dedup();
+    assert_eq!(ids.len(), 3);
+    assert_eq!(posts(&h, "rings").len(), 4);
+}
+
+#[test]
+fn an_asker_no_post_could_have_leaves_nothing_behind() {
+    let h = home();
+    let owner = owner(&h);
+    for (name, why) in [(owner.as_str(), "cannot post as"), ("  ", "not blank")] {
+        let said = refused(&h, NOW, &[&ASK[..], &["--as", name]].concat());
+        assert!(said.contains(why), "{said}");
+    }
+    assert!(said(&h, "s1", NOW, &["open", "--all"]).starts_with("0 open"));
+    assert!(posts(&h, "rings").is_empty());
+}
+
+#[test]
+fn a_question_the_room_would_refuse_leaves_no_ring() {
+    let h = home();
+    let list = h.home.path().join("names.txt");
+    fs::write(&list, "Ysolde\n").unwrap();
+    let guard = format!(
+        "guarded = [\"rings\"]\nnames_lists = ['{}']\n",
+        list.display()
+    );
+    fs::write(h.home.path().join("config/rooms-guard.toml"), guard).unwrap();
+    let mut ask = ASK;
+    ask[4] = "which proof for Ysolde?";
+    refused(&h, NOW, &ask);
+    assert!(said(&h, "s1", NOW, &["open", "--all"]).starts_with("0 open"));
+}
+
+#[test]
+fn a_new_owner_does_not_change_who_is_asked() {
+    let h = home();
+    let id = rung(&said(&h, "s1", NOW, &ASK));
+    said(
+        &h,
+        "s1",
+        NOW,
+        &["start", &id, "--version", "1", "--owner", "bo"],
+    );
+    let other = refused(&h, NEXT, &["answer", &id, "blue", "--as", "bo"]);
+    assert!(other.contains("only noor answers"), "{other}");
+    let again = said(&h, "s1", NEXT, &ASK);
+    assert!(
+        again.starts_with(&format!("Already open: {id}.")),
+        "{again}"
+    );
+    said(&h, "s3", NEXT, &["answer", &id, "blue", "--as", "noor"]);
+}
+
+#[test]
+fn a_ring_whose_wait_moved_to_another_room_is_not_open() {
+    let h = home();
+    let id = rung(&said(&h, "s1", NOW, &ASK));
+    said(&h, "s1", NOW, &["release", &id, "--version", "1"]);
+    said(
+        &h,
+        "s1",
+        NOW,
+        &["lock", &id, "--version", "2", "--waits-for", "noor"],
+    );
+    let elsewhere = [
+        "await",
+        &id,
+        "--version",
+        "3",
+        "--room",
+        "other",
+        "--author",
+        "noor",
+    ];
+    said(&h, "s1", NOW, &elsewhere);
+    let gone = refused(&h, NEXT, &["answer", &id, "late", "--as", "noor"]);
+    assert!(gone.contains("no longer open"), "{gone}");
+    assert_ne!(rung(&said(&h, "s1", NEXT, &ASK)), id);
+}
+
+#[test]
+fn the_ring_tool_rings_under_the_servers_name_and_answers() {
+    let h = home();
+    let mut asker = Mcp::start_as(&h, "ana");
+    let ask = serde_json::json!({
+        "action": "ring", "person": "noor", "question": "which proof?", "waits": "the menu",
+    });
+    let (reply, err) = asker.text("ring", ask);
+    assert!(!err, "{reply}");
+    let id = rung(&reply);
+    assert!(posts(&h, "rings")[0].contains("author: ana"));
+    // An answer counts from the second after the ring.
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    let mut person = Mcp::start_as(&h, "noor");
+    let (reply, err) = person.text(
+        "ring",
+        serde_json::json!({"action": "answer", "node": id, "text": "blue"}),
+    );
+    assert!(!err, "{reply}");
+    assert!(reply.starts_with(&format!("Answered {id}")), "{reply}");
 }
 
 #[test]
@@ -150,13 +276,9 @@ fn a_ring_that_could_not_be_posted_is_posted_by_the_same_ask() {
 #[test]
 fn a_ring_for_the_owner_says_nobody_was_told() {
     let h = home();
-    let config = fs::read_to_string(h.home.path().join("config/config.toml")).unwrap();
-    let me = config
-        .lines()
-        .find_map(|l| l.strip_prefix("me = "))
-        .unwrap();
+    let me = owner(&h);
     let mut ask = ASK;
-    ask[2] = me.trim_matches('"');
+    ask[2] = &me;
     let reply = said(&h, "s1", NOW, &ask);
     assert!(reply.contains("nobody was told"), "{reply}");
     assert!(!said(&h, "s2", NOW, &ASK).contains("nobody was told"));

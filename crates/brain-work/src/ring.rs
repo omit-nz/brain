@@ -1,5 +1,7 @@
-//! A ring: a node that asks a person one question, locked until they answer in `ROOM`. Its
-//! adapter kind says it is one and whether it is posted; its adapter ref, who asked.
+//! A ring: a node that asks a person one question, locked until they answer in `ROOM`. It is
+//! open while its wait row in `ROOM` stands, and the person asked is that row's author, as the
+//! daemon reads it. Its adapter kind says it is a ring and whether it is posted; its adapter ref,
+//! who asked.
 
 use brain_index::records::{WriteError, Writer};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -13,6 +15,10 @@ pub use crate::applier::set_ring_posted as set_posted;
 
 /// Where a ring is posted, and the one room its answer is read from.
 pub const ROOM: &str = "rings";
+
+/// The adapter kinds of a ring: before its question is posted, and after.
+pub(crate) const UNPOSTED: &str = "ring";
+pub(crate) const POSTED: &str = "ring posted";
 
 #[derive(Debug, Clone, Copy)]
 pub struct Ask<'a> {
@@ -40,13 +46,12 @@ pub struct Ring {
 /// The ring `id`, none when there is no node or it was not rung.
 pub fn find(conn: &Connection, id: &str) -> rusqlite::Result<Option<Ring>> {
     conn.query_row(
-        // A ring is open while its wait stands: closing and releasing both take the wait away.
-        "SELECT n.id, n.version, n.owner, n.adapter_ref ->> '$.asker', coalesce(c.since, 0),
-                n.adapter_kind = 'ring posted',
-                c.node IS NOT NULL
-           FROM work_nodes n LEFT JOIN work_clears c ON c.node = n.id
-          WHERE n.id = ?1 AND n.adapter_kind IN ('ring', 'ring posted')",
-        [id],
+        // Closing and releasing take the wait row away, and `await` can move it to another room.
+        "SELECT n.id, n.version, coalesce(c.author, n.owner), n.adapter_ref ->> '$.asker',
+                coalesce(c.since, 0), n.adapter_kind = ?4, c.node IS NOT NULL
+           FROM work_nodes n LEFT JOIN work_clears c ON c.node = n.id AND c.room = ?2
+          WHERE n.id = ?1 AND n.adapter_kind IN (?3, ?4)",
+        params![id, ROOM, UNPOSTED, POSTED],
         |r| {
             Ok(Ring {
                 node: r.get(0)?,
@@ -98,10 +103,19 @@ pub fn ring(
         already = tx
             .query_row(
                 "SELECT n.id FROM work_nodes n JOIN work_clears c ON c.node = n.id
-                  WHERE n.owner = ?1 AND n.title = ?2 AND n.target = ?3
-                    AND n.adapter_kind IN ('ring', 'ring posted')
+                  WHERE c.room = ?6 AND c.author = ?1 AND n.title = ?2 AND n.target = ?3
+                    AND n.adapter_kind IN (?7, ?8)
                     AND n.adapter_ref ->> '$.session' = ?4 AND n.adapter_ref ->> '$.asker' IS ?5",
-                params![person, question, waits, ask.session, asker],
+                params![
+                    person,
+                    question,
+                    waits,
+                    ask.session,
+                    asker,
+                    ROOM,
+                    UNPOSTED,
+                    POSTED
+                ],
                 |r| r.get::<_, String>(0),
             )
             .optional()?;

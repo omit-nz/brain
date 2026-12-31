@@ -6,6 +6,8 @@ use rusqlite::{Connection, ErrorCode, OptionalExtension, Transaction, params};
 use serde_json::Value;
 use uuid::Uuid;
 
+use crate::ring::{POSTED, UNPOSTED};
+
 /// The `record_kind` of a node.
 pub(crate) const KIND: &str = "work";
 
@@ -117,7 +119,7 @@ fn lacks(id: &str, node: &Value) -> String {
 }
 
 impl WorkApplier {
-    /// Refuses the verb on the node it was called on, `node` before the change and `after` it.
+    /// Refuses the verb on the node it was called on, `node` as it was before the change.
     fn may(&self, tx: &Transaction, change: &Change, node: &Value) -> Result<(), WriteError> {
         let id = &change.record;
         let from: &[&str] = match change.verb.as_str() {
@@ -201,6 +203,9 @@ impl Applier for WorkApplier {
         let id = &change.record;
         let held = |body: &Option<String>| body.as_deref().map_or(Ok(Value::Null), parse);
         let (before, after) = (held(&change.before)?, held(&change.after)?);
+        if batch.undoes.is_none() && self.left.is_empty() {
+            self.may(tx, change, &before)?;
+        }
         // Asked of every lock, not only a write's first change, and here and not of the table,
         // which holds nodes locked before a wait was.
         if batch.undoes.is_none()
@@ -210,9 +215,6 @@ impl Applier for WorkApplier {
             return Err(WriteError::Refused(format!(
                 "name what {id} waits for, in plain text, to lock it"
             )));
-        }
-        if batch.undoes.is_none() && self.left.is_empty() {
-            self.may(tx, change, &before)?;
         }
         if before["state"] == "blocked" && after["state"] != "blocked" {
             let post: String = tx.query_row(
@@ -255,8 +257,8 @@ impl Applier for WorkApplier {
                          ?2 ->> 'done_check', ?2 ->> 'waits_on_text',
                          ?2 ->> 'blocker_class', ?2 ->> 'blocker_ref',
                          ?2 ->> 'follow_up_at', ?3, ?2 ->> 'created_at',
-                         iif(?4 IS NULL, '', 'ring'), coalesce(?4, ''))",
-                params![id, body, version, self.ring],
+                         iif(?4 IS NULL, '', ?5), coalesce(?4, ''))",
+                params![id, body, version, self.ring, UNPOSTED],
             ),
             // A held post outlives any change that leaves the node blocked, and no other.
             (Some(_), Some(body)) => tx.execute(
@@ -441,8 +443,8 @@ pub fn set_follow_up_post(
 /// the node.
 pub fn set_ring_posted(conn: &Connection, id: &str) -> rusqlite::Result<()> {
     conn.execute(
-        "UPDATE work_nodes SET adapter_kind = 'ring posted' WHERE id = ?1 AND adapter_kind = 'ring'",
-        [id],
+        "UPDATE work_nodes SET adapter_kind = ?2 WHERE id = ?1 AND adapter_kind = ?3",
+        [id, POSTED, UNPOSTED],
     )
     .map(|_| ())
 }

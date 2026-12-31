@@ -510,6 +510,16 @@ fn lock_with_no_wait_is_refused() {
     }
 }
 
+#[test]
+fn a_lock_of_a_node_in_another_state_says_the_state_first() {
+    let mut g = graph();
+    let id = g.add("print the menu");
+    g.lock(&id).unwrap();
+    let version = g.version(&id);
+    let said = g.refuses(|g| verbs::lock(g.conn(), me(), NOW, &id, version, KEPT, "?"));
+    assert!(said.contains("is locked, and lock takes"), "{said}");
+}
+
 /// A wait a reply would print as nothing, or with a terminal's codes in it, names none.
 #[test]
 fn a_wait_nobody_can_read_is_refused() {

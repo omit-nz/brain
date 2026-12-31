@@ -5,9 +5,11 @@ use anyhow::Context;
 use brain_index::records::Writer;
 use brain_note::Vault;
 use brain_platform::dirs::Dirs;
-use brain_work::Work;
 use brain_work::ring::{Ask, ROOM, Ring, find, ring, set_posted};
 use jiff::Timestamp;
+use rusqlite::Connection;
+
+use uuid::Uuid;
 
 use crate::config::Config;
 use crate::out::{one_line, terminal};
@@ -16,9 +18,22 @@ use crate::{asks, daemon, push, room};
 /// The author of a ring whose asker gave no name.
 const AUTHOR: &str = "brain work";
 
+/// The post that asks ring `id`, as it stands at `version`.
+fn asked(person: &str, question: &str, waits: &str, id: &str, version: i64) -> String {
+    format!(
+        "For {person}: {}\nWaiting on it: {}\nwork:{id}. To answer: brain work answer {id} --as \
+         \"{person}\" \"<answer>\", or the ring tool. To end it unanswered: brain work drop {id} \
+         --version {version}.",
+        one_line(question),
+        one_line(waits),
+    )
+}
+
 /// Makes the ring and posts its question. Asked again while it is open, it posts only what was not
 /// posted before.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn rang(
+    conn: &mut Connection,
     dirs: &Dirs,
     now: Timestamp,
     writer: Writer,
@@ -30,10 +45,27 @@ pub(crate) fn rang(
     room::check_name(person)?;
     let config = Config::load(dirs)?;
     if let Some(asker) = asker {
+        anyhow::ensure!(!asker.trim().is_empty(), "a name is not blank");
         room::check_author(asker, &config.me)?;
     }
+    let author = asker.map(str::trim).unwrap_or(AUTHOR);
     let session = push::session().unwrap_or_default();
-    let mut work = Work::open_in(&dirs.data)?;
+    // A post the room would never take is refused before there is a node to strand. The id and
+    // version stand in for the node's, at the same length.
+    let draft = asked(person.trim(), question, waits, &Uuid::nil().to_string(), 1);
+    room::compose(
+        &config.guard,
+        &room::Draft {
+            room: ROOM,
+            author,
+            text: &draft,
+            title: None,
+            now,
+            id: Uuid::nil(),
+            session: (!session.is_empty()).then_some(session.as_str()),
+            extra: &[],
+        },
+    )?;
     let ask = Ask {
         person,
         question,
@@ -41,24 +73,16 @@ pub(crate) fn rang(
         session: &session,
         asker,
     };
-    let rung = ring(work.conn(), writer, now.as_millisecond(), ask)?;
+    let rung = ring(conn, writer, now.as_millisecond(), ask)?;
     let id = &rung.node;
+    anyhow::ensure!(rung.open, "{id} is no longer open");
     if rung.posted {
         return Ok(format!("Already open: {id}. Nothing posted again."));
     }
-    let text = format!(
-        "For {}: {}\nWaiting on it: {}\nwork:{id}. To answer: brain work answer {id} --as \"{}\" \
-         \"<answer>\", or the ring tool. To end it unanswered: brain work drop {id} --version {}.",
-        rung.person,
-        one_line(question),
-        one_line(waits),
-        rung.person,
-        rung.version,
-    );
-    let author = rung.asker.as_deref().unwrap_or(AUTHOR);
+    let text = asked(&rung.person, question, waits, id, rung.version);
     let mut reply = match post(&config, dirs, now, author, &text) {
         Ok(said) => {
-            set_posted(work.conn(), id)?;
+            set_posted(conn, id)?;
             // A post for this computer's owner is copied to no room (see `asks`).
             let owner = asks::recipients(&format!("For {}:", rung.person), &config.me).is_empty();
             let told = if owner {
@@ -82,7 +106,7 @@ pub(crate) fn rang(
         ));
     }
     reply.push_str(&format!(
-        "\nThere is no take back: `brain work drop {id} --version {}` ends it.",
+        "\nTo take it back: `brain work drop {id} --version {}`.",
         rung.version
     ));
     Ok(reply)
@@ -90,6 +114,7 @@ pub(crate) fn rang(
 
 /// Posts `text` as `name`, who must be the person rung. The daemon closes the ring on that post.
 pub(crate) fn answered(
+    conn: &mut Connection,
     dirs: &Dirs,
     now: Timestamp,
     id: &str,
@@ -98,14 +123,13 @@ pub(crate) fn answered(
 ) -> anyhow::Result<String> {
     room::check_name(name)?;
     anyhow::ensure!(!text.trim().is_empty(), "an answer says something");
-    let mut work = Work::open_in(&dirs.data)?;
     let Ring {
         person,
         asker,
         since_s,
         open,
         ..
-    } = find(work.conn(), id)?.with_context(|| format!("there is no ring {id}"))?;
+    } = find(conn, id)?.with_context(|| format!("there is no ring {id}"))?;
     anyhow::ensure!(open, "{id} is no longer open");
     anyhow::ensure!(
         name.trim() == person,
