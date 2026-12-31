@@ -177,3 +177,42 @@ On the merge commit, as an ordinary user, with ONNX Runtime and the embedding mo
 ### The release note changes
 
 The note above says the daemon stays in the background until the next login or `brain start`. That is no longer so for every update: `brain take-over`, which the package and `install.sh` run, writes the login item anew and loads it, where it is this brain's and loaded. It still holds for an update the daemon installs itself, and for `brain update` run from a release before `take-over`. This was read, not run.
+
+## On main with 507: stopped, not merged
+
+Branch `side/503-on-507`, cut on 31 December 2026 from `6eb929ce`, to take in main at `8e9f2405`. **The merge was not committed.** It has two conflicts, and only one was expected. This report is the only change on the branch.
+
+### What stopped it
+
+The second conflict is in `crates/brain-platform/Cargo.toml`, which was expected to merge without a hand edit. Git stops at the top of the macOS dependencies:
+
+| | This branch at `6eb929ce` | Main at `8e9f2405` |
+|---|---|---|
+| First line there | `libc = "0.2"` | None. Main has its `libc` further down, optional. |
+| `apple-native-keyring-store` | `keychain`, with the older comment | `keychain` and `protected`, with a new comment |
+| `secret` feature | No `dep:libc` | `dep:libc` |
+
+Outside the conflict git kept main's optional `libc` line and main's `dep:libc`, so taking either side whole would not give the file that was asked for. It needs a hand edit.
+
+The other conflict is the expected one: the list of script tests in `.github/workflows/ci.yml`.
+
+### Why
+
+`6eb929ce` is no longer the end of `side/503-on-500-472-488`. That branch is at `9fa1f955`, two commits on. The first, `b8b23d4a`, merged main at `3ca80065` and settled this same conflict: one `libc = "0.2"` line, not optional, and no `dep:libc`. The start named for this merge is from before that.
+
+### What would work
+
+Start at `9fa1f955` in place of `6eb929ce`. `git merge-tree` of `9fa1f955` and `8e9f2405` shows one conflict, the expected one in `ci.yml`. In its result `crates/brain-platform/Cargo.toml` has one `libc = "0.2"` line, in the macOS dependencies and not optional, and no `dep:libc`. `Cargo.lock` merges without a conflict. This was read from git's own merge and not built.
+
+### What was run
+
+| Run | Result |
+|---|---|
+| `git merge --no-commit` of `8e9f2405` into `6eb929ce` | two conflicts, then aborted |
+| `git merge-tree` of the same two, with the whole history fetched | the same two conflicts |
+| `git merge-tree` of `9fa1f955` and `8e9f2405` | one conflict, in `ci.yml` |
+
+### What was not run
+
+- `cargo fmt`, both `clippy` runs, both `nextest` runs, the script tests and the loop work check. There is no merge to run them on.
+- This branch's own new tests under main's guard, which lets a test or a live check run brain only inside the temporary folder. Whether one goes red there is not known.
