@@ -618,24 +618,43 @@ fn a_no_after_the_yes_at_a_terminal_is_not_said() {
     assert_eq!(may_record(&h), ALLOW);
 }
 
-/// A click while the store is busy is kept as soon as the store takes it.
+/// Has the store refuse `write`, a change to its `meta` table, until the connection returned is
+/// given to `take_again`. A lock would hold up every other writer in the daemon's loop as well,
+/// each for its whole timeout, before the look a test waits for.
+#[cfg(unix)]
+fn refuse(h: &Home, write: &str) -> rusqlite::Connection {
+    let store = rusqlite::Connection::open(h.store_db()).unwrap();
+    store
+        .execute_batch(&format!(
+            "CREATE TRIGGER refused BEFORE {write} BEGIN SELECT RAISE(ABORT, 'refused'); END"
+        ))
+        .unwrap();
+    store
+}
+
+#[cfg(unix)]
+fn take_again(store: &rusqlite::Connection) {
+    store.execute_batch("DROP TRIGGER refused").unwrap();
+}
+
+/// A click the store does not take at once is kept as soon as it does.
 #[cfg(unix)]
 #[test]
-fn a_yes_the_store_was_too_busy_for_is_kept_later() {
+fn a_yes_the_store_did_not_take_is_kept_later() {
     let h = lost();
     let (answer, stub) = held_window(&h);
     let d = asking(&h, &stub);
     assert!(piped(&h, &[("BRAIN_TEST_DIALOG", &stub)]).status.success());
     until("the window to open", || shown(&h).len() == 1, || d.stderr());
-    let store = rusqlite::Connection::open(h.store_db()).unwrap();
-    store.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let store = refuse(&h, "DELETE ON meta WHEN OLD.key = 'notice.fence_loss'");
     fs::write(&answer, "").unwrap();
     until(
-        "the busy store to be said",
+        "the refusal to be said",
         || d.stderr().contains("could not be kept yet"),
         || d.stderr(),
     );
-    store.execute_batch("ROLLBACK").unwrap();
+    assert_eq!(may_record(&h), DENY);
+    take_again(&store);
     until(
         "the yes to be kept",
         || may_record(&h) == ALLOW,
@@ -946,15 +965,14 @@ fn nothing_is_removed_through_a_linked_requests_folder() {
     assert!(shown(&h).is_empty(), "asked through the link");
 }
 
-/// A look the store is too busy for leaves the request, and a later look opens the window.
+/// A look the store does not take leaves the request, and a later look opens the window.
 #[cfg(unix)]
 #[test]
-fn a_request_the_store_was_too_busy_for_is_taken_later() {
+fn a_request_the_store_did_not_take_is_taken_later() {
     let h = lost();
     let (_answer, stub) = held_window(&h);
     let d = asking(&h, &stub);
-    let store = rusqlite::Connection::open(h.store_db()).unwrap();
-    store.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let store = refuse(&h, "INSERT ON meta WHEN NEW.key = 'fence_loss.open'");
     fs::create_dir_all(request(&h).parent().unwrap()).unwrap();
     fs::write(request(&h), "").unwrap();
     until(
@@ -963,7 +981,7 @@ fn a_request_the_store_was_too_busy_for_is_taken_later() {
         || d.stderr(),
     );
     assert!(request(&h).exists(), "taken before the store had it");
-    store.execute_batch("ROLLBACK").unwrap();
+    take_again(&store);
     until("the window to open", || shown(&h).len() == 1, || d.stderr());
     until("the request to go", || !request(&h).exists(), || d.stderr());
 }
