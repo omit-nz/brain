@@ -52,13 +52,14 @@ pub fn fold_chars(raw: &str, other: impl Fn(char) -> &'static str) -> String {
     folded
 }
 
-/// What shows as a sign yet decomposes to letters or digits (a trade mark, a square Co., a
-/// modifier letter), and U+20E3, which makes a key cap of the digit before it. It may or may not
-/// be part of the word it is typed against.
+/// What may or may not be part of the word it is typed against: a sign that decomposes to
+/// letters or digits (a trade mark, a square Co., a modifier letter), any number that is not a
+/// decimal digit or a letter (circled, raised, lowered, bracketed, a fraction), which a name
+/// still counts, and U+20E3, which makes a key cap of the digit before it.
 pub fn is_sign(c: char) -> bool {
-    // A circled or raised digit counts as a digit for a name, and is a mark beside one.
-    let mark = !is_name_char(c) || get_general_category(c) == GeneralCategory::OtherNumber;
-    c == '\u{20e3}' || (mark && std::iter::once(c).nfkd().any(|d| d != c && is_name_char(d)))
+    c == '\u{20e3}'
+        || get_general_category(c) == GeneralCategory::OtherNumber
+        || (!is_name_char(c) && std::iter::once(c).nfkd().any(is_name_char))
 }
 
 /// A letter that is not a modifier (an okina is an apostrophe to the person typing it), or a

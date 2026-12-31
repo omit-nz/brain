@@ -764,6 +764,8 @@ fn a_circled_or_raised_digit_beside_a_name_does_not_hide_it() {
         "\u{2460}Acme - plan",
         "Acme\u{b9} - plan",
         "1\u{fe0f}\u{20e3}Acme - plan",
+        "\u{2776}Acme - plan",
+        "\u{2780}Acme - plan",
     ] {
         let window = seg(AppType::Other, title, "", 0, 1);
         assert_eq!(
@@ -776,15 +778,30 @@ fn a_circled_or_raised_digit_beside_a_name_does_not_hide_it() {
 
 #[test]
 fn past_four_signs_they_are_read_all_one_way() {
-    let window = seg(
-        AppType::Other,
-        "Acme\u{2122}\u{2120}\u{33c7}\u{2460}\u{2461}",
-        "",
-        0,
-        1,
-    );
-    assert_eq!(
-        classify(&window, &two(), &Signals::default()),
-        placed("a", None, Rule::Title)
-    );
+    let dir = Directory {
+        clients: vec![client("y", "(株)山田商事")],
+        projects: Vec::new(),
+    };
+    let yamada = || placed("y", None, Rule::Title);
+    for (title, want) in [
+        // All as spaces.
+        (
+            "(株)山田商事\u{2122}\u{2120}\u{2460}\u{2461}\u{2462}",
+            yamada(),
+        ),
+        // All as letters.
+        (
+            "\u{3231}山田商事 \u{2460}\u{2461}\u{2462}\u{2463}\u{2464}",
+            yamada(),
+        ),
+        // Found only with one sign read as letters and another as a space.
+        (
+            "\u{3231}山田商事\u{2122} \u{2460}\u{2461}\u{2462}",
+            Decision::default(),
+        ),
+    ] {
+        let window = seg(AppType::Other, title, "", 0, 1);
+        let got = classify(&window, &dir, &Signals::default());
+        assert_eq!(got, want, "{title}");
+    }
 }

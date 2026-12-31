@@ -2,7 +2,7 @@ use brain_index::people::{fold_chars, is_sign};
 
 /// Text as its words are matched: folded as a person's name is, with punctuation a space, `&`
 /// the word and, and one space before, between and after its words, so a word is found only
-/// whole. A sign that decomposes to letters is a space, so it does not join the word beside it.
+/// whole. A sign (`is_sign`) is a space, so it does not join the word beside it.
 pub fn fold(s: &str) -> String {
     fold_letters(&s.replace(is_sign, " "))
 }
