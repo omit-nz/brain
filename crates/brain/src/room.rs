@@ -414,12 +414,17 @@ fn open_askers(
     askers
 }
 
+/// Whether `name` is this computer's owner name, however it is written.
+pub(crate) fn is_owner(name: &str, me: &str) -> bool {
+    seen_as(name) == seen_as(me)
+}
+
 /// The name rules, and no session signs as its owner: a session that signs as its owner is how
 /// one command forges the owner.
 pub(crate) fn check_author(author: &str, me: &str) -> anyhow::Result<()> {
     check_name(author)?;
     anyhow::ensure!(
-        crate::push::session().is_none() || seen_as(author) != seen_as(me),
+        crate::push::session().is_none() || !is_owner(author, me),
         "a session cannot post as {me}; pass --as <lane name>"
     );
     Ok(())

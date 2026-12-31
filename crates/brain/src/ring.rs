@@ -82,7 +82,10 @@ pub(crate) fn rang(
     let text = asked(&rung.person, question, waits, id, rung.version);
     let mut reply = match post(&config, dirs, now, author, &text) {
         Ok(said) => {
-            set_posted(conn, id)?;
+            // The post is out, so an error here would only hide the node's id.
+            if let Err(why) = set_posted(conn, id) {
+                eprintln!("ring: {id} is posted but not marked so: {why}");
+            }
             // A post for this computer's owner is copied to no room (see `asks`).
             let owner = asks::recipients(&format!("For {}:", rung.person), &config.me).is_empty();
             let told = if owner {

@@ -210,6 +210,55 @@ fn the_ring_tool_rings_and_answers_under_the_servers_name() {
 }
 
 #[test]
+fn the_ring_tool_never_acts_as_the_owner() {
+    let h = home();
+    let me = owner(&h);
+    let mut ask = ASK;
+    ask[2] = &me;
+    let reply = said(&h, "s1", NOW, &ask);
+    let id = reply.split([' ', ',']).find(|w| w.len() == 36).unwrap();
+    let id = id.trim_end_matches('.');
+    let mut tool = Mcp::start(&h);
+    let answer = serde_json::json!({"action": "answer", "node": id, "text": "blue", "as": me});
+    let (reply, err) = tool.text("ring", answer);
+    assert!(err && reply.contains("never acts as"), "{reply}");
+
+    let ask = serde_json::json!({
+        "action": "ring", "person": "noor", "question": "q", "waits": "the menu", "as": me,
+    });
+    let (reply, err) = tool.text("ring", ask);
+    assert!(err && reply.contains("never acts as"), "{reply}");
+    assert_eq!(posts(&h, "rings").len(), 1);
+}
+
+#[test]
+fn a_question_with_nothing_to_read_rings_nobody() {
+    let h = home();
+    let mut ask = ASK;
+    ask[4] = "?";
+    refused(&h, NOW, &ask);
+    assert!(said(&h, "s1", NOW, &["open", "--all"]).starts_with("0 open"));
+}
+
+#[test]
+fn a_ring_whose_mark_fails_still_gives_its_id() {
+    let h = home();
+    said(&h, "s1", NOW, &["open", "--all"]);
+    rusqlite::Connection::open(h.home.path().join("data").join(files::BRAIN))
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER no_mark BEFORE UPDATE OF adapter_kind ON work_nodes
+             BEGIN SELECT RAISE(ABORT, 'no mark'); END",
+        )
+        .unwrap();
+    let out = run(&h, "s1", NOW, &ASK);
+    assert!(out.status.success(), "{out:?}");
+    rung(&String::from_utf8(out.stdout).unwrap());
+    let log = String::from_utf8(out.stderr).unwrap();
+    assert!(log.contains("posted but not marked"), "{log}");
+}
+
+#[test]
 fn a_name_over_two_lines_rings_nobody() {
     let h = home();
     let mut ask = ASK;

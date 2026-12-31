@@ -8,7 +8,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::json;
 use uuid::Uuid;
 
-use crate::applier::move_to;
+use crate::applier::{move_to, says_a_wait};
 use crate::verbs::{at, change, write};
 
 pub use crate::applier::set_ring_posted as set_posted;
@@ -76,7 +76,7 @@ pub fn ring(
     ask: Ask,
 ) -> Result<Ring, WriteError> {
     let (person, question, waits) = (ask.person.trim(), ask.question.trim(), ask.waits.trim());
-    if person.is_empty() || question.is_empty() || waits.is_empty() {
+    if person.is_empty() || !says_a_wait(question) || waits.is_empty() {
         return Err(WriteError::Refused(
             "a ring says who, the question and what waits on it".into(),
         ));
@@ -105,7 +105,9 @@ pub fn ring(
                 "SELECT n.id FROM work_nodes n JOIN work_clears c ON c.node = n.id
                   WHERE c.room = ?6 AND c.author = ?1 AND n.title = ?2 AND n.target = ?3
                     AND n.adapter_kind IN (?7, ?8)
-                    AND n.adapter_ref ->> '$.session' = ?4 AND n.adapter_ref ->> '$.asker' IS ?5",
+                    AND iif(json_valid(n.adapter_ref),
+                            n.adapter_ref ->> '$.session' = ?4 AND n.adapter_ref ->> '$.asker' IS ?5,
+                            0)",
                 params![
                     person,
                     question,

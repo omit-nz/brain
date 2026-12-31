@@ -99,7 +99,7 @@ fn refused(err: rusqlite::Error, why: impl FnOnce() -> String) -> WriteError {
 
 /// Whether `wait` is something to read: it has a letter or a digit, and no control character but
 /// those that space text out, so it holds no terminal codes and no reply prints it as nothing.
-fn says_a_wait(wait: &str) -> bool {
+pub(crate) fn says_a_wait(wait: &str) -> bool {
     wait.chars().any(char::is_alphanumeric)
         && !wait.chars().any(|c| c.is_control() && !c.is_whitespace())
 }

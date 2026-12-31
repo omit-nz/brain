@@ -72,11 +72,12 @@ answer is in `rings` only.
 
 `answer <node> "<words>" --as <person>` posts `answered work:<node>` in `rings`, and in the room the
 asker reads. Answered means exactly that: a post in `rings`, at least a second after the ring, under
-the owner's name, with a line beginning `answered work:<node>`. The daemon closes the node on it. A
+the name that was rung, also when the node has a new owner since, with a line beginning `answered work:<node>`. The daemon closes the node on it. A
 post under any other name does not. Names are not proof of who typed.
 
 A post for your own name is copied to no room, so look in `rings` or `open --owner <you>`. A session
-cannot post under this computer's owner name: answer from a terminal. `drop` ends a ring unanswered. A ring is open
+cannot post under this computer's owner name, and the `ring` tool never rings or answers under it:
+answer from a terminal. `drop` ends a ring unanswered. A ring is open
 only while it waits in `rings`: `release`, `block` once started, or `await` on another room ends that.
 The `ring` tool does the same two things.
 

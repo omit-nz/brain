@@ -2192,6 +2192,14 @@ impl Server {
         self.blocking("ring", a, |s, a| {
             let now = s.clock.now();
             let name = a.name.as_deref().or(s.name.as_deref());
+            // A call of a tool comes from a session, so it is never the owner's own hand.
+            if let Some(name) = name {
+                let me = Config::load(&s.dirs)?.me;
+                anyhow::ensure!(
+                    !room::is_owner(name, &me),
+                    "the ring tool never acts as {me}; pass as your own name"
+                );
+            }
             let mut work = Work::open_in(&s.data)?;
             match a.action.as_str() {
                 "ring" => crate::ring::rang(
