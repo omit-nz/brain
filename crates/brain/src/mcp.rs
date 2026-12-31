@@ -1525,7 +1525,7 @@ impl Server {
     )]
     async fn search_chats(&self, Parameters(a): Parameters<ChatArgs>) -> Result<String, String> {
         self.blocking("search_chats", a, |s, a| {
-            Ok(chats::search(&s.dirs.data, &a.query))
+            Ok(chats::search(s.door, &s.dirs.data, &a.query))
         })
         .await
     }
@@ -2343,7 +2343,7 @@ impl ServerHandler for Server {
         let picked = tokio::task::spawn_blocking(move || chats::any_picked(&data))
             .await
             .unwrap_or(false);
-        if !picked {
+        if !picked || !chats::may(self.state.door) {
             tools.retain(|t| t.name != "search_chats");
         }
         Ok(ListToolsResult {

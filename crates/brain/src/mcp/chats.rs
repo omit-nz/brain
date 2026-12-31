@@ -7,8 +7,19 @@ use brain::fence::{TITLE_CHARS, escape};
 use brain::out::terminal;
 use brain_chats::{Hit, Store};
 use brain_note::{Audience, Split, held_from};
+use brain_report::Door;
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
+
+/// The doors that may read the chats. Every other one is refused, one brain does not know among
+/// them: `--door other` is how a web app connects. A door added here brings its own cut of past
+/// sessions, so that what it said of a chat is not kept.
+const DOORS: &[Door] = &[Door::ClaudeCode];
+const NOT_HERE: &str = "Chats can't be searched from this app.";
+
+pub(super) fn may(door: Door) -> bool {
+    DOORS.contains(&door)
+}
 
 /// Never "no chats": brain cannot tell while it cannot read them.
 const UNSEARCHABLE: &str = "Chats can't be searched right now.";
@@ -27,7 +38,10 @@ pub(super) fn any_picked(data: &Path) -> bool {
     picked.unwrap_or(true)
 }
 
-pub(super) fn search(data: &Path, query: &str) -> String {
+pub(super) fn search(door: Door, data: &Path, query: &str) -> String {
+    if !may(door) {
+        return NOT_HERE.to_string();
+    }
     let held = |part: &str| held_from(&Split::parse(part), Audience::Model);
     let found = Store::open_to_read(data).and_then(|store| match store {
         Some(store) => store.search(query, HITS, &held),

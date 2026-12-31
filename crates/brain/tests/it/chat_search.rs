@@ -116,3 +116,30 @@ fn neither_the_words_nor_the_query_reach_another_file() {
         }
     }
 }
+
+#[test]
+fn only_claude_code_gets_the_tool_and_an_answer() {
+    let h = home(&["lemur secretword"], true);
+    // A web app reaches brain through `--door other`, and may call a tool it was never shown.
+    for door in ["other", "antigravity", "claude-desktop"] {
+        let mut m = Mcp::through(&h, door, &[], &[]);
+        assert!(!listed(&mut m), "{door}");
+        let said = ask(&mut m, "lemur");
+        assert!(!said.contains("secretword"), "{door}: {said}");
+    }
+}
+
+#[test]
+fn a_mark_holds_a_message_that_starts_like_front_matter() {
+    let h = home(
+        &[
+            "---\nlemur secretone #no-ai",
+            "---\n#no-ai\n---\nlemur secrettwo",
+            "---\ntags: [no-ai]\n---\nlemur secretthree",
+            "---\nnote: x\n---\nlemur secretfour #no-ai",
+        ],
+        true,
+    );
+    let said = ask(&mut Mcp::start(&h), "lemur");
+    assert!(!said.contains("secret"), "{said}");
+}
