@@ -234,3 +234,52 @@ By name, no test of 503's own is gone. Eight tests of the merged side are, and m
 - The check with the sessions put back on the loop, to see it red on this merge.
 - The tests that need a keyring or a desktop, which CI runs in steps of their own, and the other tests marked to be run by hand.
 - `sign-macos.test.sh`, which needs macOS, the two `.test.ps1` scripts, and `shellcheck`, which is not on this machine.
+
+## On main with 504, and fix/windows-store-turns
+
+The same branch, `side/503-on-508`, on 31 December 2026, from `3dd3971a`. Two merges, each with nothing in it but the merge and its resolution:
+
+| Merge | Commit | Conflicts |
+|---|---|---|
+| Main at `d5e0713d` | `997df43e` | None. The tree is the one `git merge-tree` gives. |
+| `fix/windows-store-turns` at `f71a8933` | `9f361be7` | One, the one foreseen: `.config/nextest.toml` |
+
+**The check holds, and no limit was raised.** Nothing that came from main turned it red.
+
+**The conflict.** Both sides add a block at the end of the file. Both are kept, each unchanged: the full size loop check's first, then the `windows-secret-store` group and its override. `Cargo.lock` merged by itself and needed no edit.
+
+### The loop
+
+| Most calls in a turn, on files and on the databases | The merge with 508 | These two merges | Allowed |
+|---|---|---|---|
+| No pass, no look | 10 and none | 10 and none | 300 and 100 |
+| A look | 28,092 and 87 | 28,092 and 87 | 28,600 and 200 |
+| A pass | 16,143 and 795 | not seen | 16,677, not bound |
+| A pass and a look | 44,331 and 2,269 | 44,331 and 2,268 | 44,977, not bound |
+| Before the loop | 272 and 6,161 | 272 and 6,186 | not bound |
+
+"These two merges" is the most of seven runs whose counts were kept. None of them had a turn with a pass alone.
+
+### What was run
+
+On `9f361be7`, on four cores, with ONNX Runtime and the embedding model. "As an ordinary user" is said where it was so; the rest ran as root.
+
+| Run | Result |
+|---|---|
+| `cargo fmt --all --check` | clean |
+| `cargo clippy --workspace --all-targets --locked -- -D warnings` | clean, on each of the two merges |
+| `cargo nextest list --workspace --locked` | nextest 0.9.152 reads the merged config and lists the tests |
+| The loop work check, as an ordinary user | 8 runs, all green: one alone in 29 s, three pairs side by side in 31 to 32 s, and one beside the tests in the next row |
+| The tests of `brain-repo-rules`, `brain-chats`, `brain-platform`, `brain-whatsapp` and `brain-whatsapp-wire`, and `loop_work` and `take_over` in `brain`, as an ordinary user | 643 of 656 passed. The other 13 could not write in the checkout or start cargo as that user. Run again as root, with the rest of `brain-repo-rules` and `brain-platform`, all 412 passed. |
+| Every `scripts/*.test.sh` and `scripts/*.test.py` but `sign-macos.test.sh`, and `web-views.test.mjs` | passed, three of them at a second try, below |
+
+- `fetch-models.test.sh` and `fetch-ort.test.sh` failed as root, where this machine has a wrapper in place of `rm` that does not run on the bare `PATH` they make. Both passed as an ordinary user, who has the plain `rm`.
+- `verify-mcpb.test.sh` needs `npm ci --ignore-scripts --prefix mcpb/tool` first, as CI does it. It failed without and passed with.
+- `postinstall.test.sh` skips two of its cases as root. Run again as an ordinary user, it skips none and passes.
+
+### What was not run
+
+- The whole workspace's tests, and anything with `--features team-sync`, clippy included. The tests above are of the crates the merges touch.
+- `sign-macos.test.sh` to its end. It was started and stopped at `uuidgen`, which is not on this machine. CI runs it on macOS alone.
+- Anything on macOS or Windows. The override for the `windows-secret-store` group is for Windows, so here it was read and matched no test, and the tests in it that are for Windows alone were neither built nor run.
+- A release build, the doc tests, a hosted run, the check at full size, the check with the sessions put back on the loop, the tests marked to be run by hand, and `shellcheck`, which is not on this machine.
