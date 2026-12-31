@@ -134,8 +134,9 @@ fn cut(marked: &str) -> String {
 #[cfg(test)]
 mod tests {
     use brain_whatsapp_wire::proto::{Body, ChatRef, Envelope, Event};
-    use rusqlite::Connection;
     use rusqlite::functions::FunctionFlags;
+
+    use brain_index::db::Durability;
 
     use super::*;
 
@@ -171,7 +172,9 @@ mod tests {
         store.apply(&batch).unwrap();
         let chat = store.chats().unwrap().remove(0).id;
         store.pick(&chat, true).unwrap();
-        let writer = std::sync::Mutex::new(Connection::open(dir.path().join(crate::FILE)).unwrap());
+        let file = dir.path().join(crate::FILE);
+        let writer = db::open(&file, crate::store::MIGRATIONS, Durability::Full).unwrap();
+        let writer = std::sync::Mutex::new(writer);
         store
             .conn
             .create_scalar_function("meanwhile", 0, FunctionFlags::SQLITE_UTF8, move |_| {
