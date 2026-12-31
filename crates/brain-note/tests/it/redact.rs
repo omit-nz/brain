@@ -112,8 +112,6 @@ fn each_stop_level_kind_is_replaced() {
             secret.len()
         );
         assert_eq!(got.kinds, [kind], "{secret}");
-        assert!(holds_secret(&secret), "{kind:?}");
-        assert!(holds_secret_as_written(&secret), "{kind:?}");
     }
 }
 
@@ -308,7 +306,7 @@ fn a_card_is_found_whatever_touches_the_far_end_of_its_run() {
         let text = format!("{before}{card}{after}");
         let got = redact(&text).map(|found| (found.clean, found.kinds));
         let gone = (format!("{before}{GONE}{after}"), vec![SecretKind::Card]);
-        (got != Some(gone) || !holds_secret(&text)).then_some(text)
+        (got != Some(gone)).then_some(text)
     })
     .collect();
     assert!(missed.is_empty(), "{missed:#?}");
@@ -1042,7 +1040,6 @@ fn markup_between_a_marker_and_its_secret_still_marks() {
             assert!(!got.may_send, "{text}");
             assert_eq!(got.clean, format!("{before}{GONE}{after}"), "{text}");
             assert!(got.kinds.contains(&kind), "{text}: {:?}", got.kinds);
-            assert!(holds_secret(&text), "{text}");
         }
     }
 }
@@ -1730,8 +1727,6 @@ fn an_encrypted_token_with_an_empty_second_part_is_taken_whole() {
                 let got = found(&format!("cookie {pasted} here"));
                 assert_eq!(got.clean, format!("cookie {GONE} here"), "{pasted}");
                 assert_eq!(got.kinds, [SecretKind::Token], "{pasted}");
-                assert!(holds_secret(&jwe), "{jwe}");
-                assert!(holds_secret_as_written(&jwe), "{jwe}");
             }
         }
     }
@@ -2383,4 +2378,18 @@ fn a_blank_after_the_closing_mark_keeps_the_last_line() {
     let last = cat(&[&groups(6).join(" "), ". "]);
     let text = cat(&["brain-kit1: ", &groups(8).join(" "), "\n", &last]);
     assert!(found(&text).clean.ends_with(&last));
+}
+
+/// The guard stops more than brain keeps out of storage. What only the guard knows is still stored,
+/// and an upgrade deletes no turn for it.
+#[test]
+fn what_only_the_guard_finds_does_not_change_what_is_stored() {
+    for text in [
+        "charge 4111 1111 1111 1111 today".to_string(),
+        format!("use GOCSPX-{} now", "a1".repeat(14)),
+    ] {
+        assert!(redact(&text).is_some(), "{text}");
+        assert!(!holds_secret(&text), "{text}");
+        assert!(!holds_secret_as_written(&text), "{text}");
+    }
 }

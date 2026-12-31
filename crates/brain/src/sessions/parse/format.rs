@@ -50,7 +50,7 @@ impl Lines {
     pub fn codex(name: String) -> Lines {
         Lines(Format::Codex(Codex {
             session: Session {
-                tool: brain_index::sessions::CODEX,
+                tool: "codex",
                 id: name,
                 folder: None,
                 agent: false,
@@ -65,7 +65,7 @@ impl Lines {
     pub fn antigravity(conversation: String, folder: Option<String>) -> Lines {
         Lines(Format::Antigravity(Antigravity {
             session: Session {
-                tool: brain_index::sessions::ANTIGRAVITY,
+                tool: "antigravity",
                 id: conversation,
                 folder,
                 agent: false,
