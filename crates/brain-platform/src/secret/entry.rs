@@ -171,7 +171,12 @@ mod tests {
                 io::ErrorKind::Unsupported,
             ),
             (Error::PlatformFailure(why()), io::ErrorKind::Other),
-            (Error::BadEncoding(Vec::new()), io::ErrorKind::InvalidData),
+            // Only an item that is there and cannot be read lets a connect go on and replace it.
+            (Error::BadEncoding(vec![0]), io::ErrorKind::InvalidData),
+            (
+                Error::BadDataFormat(vec![0], why()),
+                io::ErrorKind::InvalidData,
+            ),
         ] {
             assert_eq!(refused(error).kind(), kind);
         }

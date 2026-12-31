@@ -103,11 +103,16 @@ pub(crate) trait Secrets {
     fn forget(&self) -> io::Result<()>;
 }
 
-/// The key in a kept item's bytes. `InvalidData` says the item is there and is no key.
+/// A kept item that is there and cannot be used: a connect may replace it.
+fn unusable(why: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, why)
+}
+
+/// The key in a kept item's bytes.
 fn kept_key(bytes: &[u8]) -> io::Result<Key> {
-    let no = |why: &str| io::Error::new(io::ErrorKind::InvalidData, why);
-    let text = std::str::from_utf8(bytes).map_err(|_| no("the kept Zernio key is not text"))?;
-    Key::parse(text).map_err(|_| no("the kept Zernio key is not one brain can use"))
+    let text =
+        std::str::from_utf8(bytes).map_err(|_| unusable("the kept Zernio key is not text"))?;
+    Key::parse(text).map_err(|_| unusable("the kept Zernio key is not one brain can use"))
 }
 
 /// The system's own store, through `brain_platform::secret`. With none, both refuse.

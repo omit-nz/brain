@@ -71,8 +71,7 @@ fn ticked(answer: &str, accounts: &[Account]) -> anyhow::Result<Vec<String>> {
 enum Before {
     None,
     Kept(Key),
-    /// There is an item, or the store could not say: either way it was not read, so it is
-    /// neither said to be gone nor forgotten.
+    /// An item is there and cannot be read, so it is neither said to be gone nor forgotten.
     Unreadable(String),
 }
 
@@ -137,17 +136,13 @@ pub(crate) fn connect(
              may not use it now. Unlock your keychain or keyring, let brain use it, and connect \
              again"
         ),
-        // No key is asked for while the store does not answer.
-        Err(e) if e.kind() == io::ErrorKind::TimedOut => anyhow::bail!(
-            "{e}. No key was asked for: it could not be kept. Answer the window if one is open, \
-             and connect again"
-        ),
         // An item is there and cannot be read: connecting replaces it.
         Err(e) if e.kind() == io::ErrorKind::InvalidData => Before::Unreadable(e.to_string()),
         Err(e) => anyhow::bail!(
-            "{e}. No key was asked for: brain could not read this computer's secret store, so it \
-             may not keep one. Try again. If this keeps happening, delete the {} item in this \
-             computer's keychain or keyring and connect again",
+            "{e}. No key was asked for: brain keeps one only in this computer's secret store, and \
+             could not read it now. Answer the window if one is open, and connect again. If only \
+             brain's own item is damaged, delete the {} item in this computer's keychain or \
+             keyring first",
             brain_platform::secret::FEED_SERVICE
         ),
     };

@@ -227,7 +227,43 @@ fn no_key_is_asked_for_while_the_secret_store_has_not_answered() {
         e.starts_with("the secret store has not answered: a window may be waiting. No key was"),
         "{e}"
     );
+    assert!(e.contains("Answer the window if one is open"), "{e}");
     assert!(out.is_empty(), "a prompt was shown");
+}
+
+/// A store that opens and then fails, as macOS and Windows stores do at the read.
+struct FailsAtRead;
+
+impl Secrets for FailsAtRead {
+    fn store(&self, _: &Key) -> io::Result<()> {
+        panic!("a key was kept in a store that had failed");
+    }
+
+    fn load(&self) -> io::Result<Option<Key>> {
+        Err(io::Error::other(
+            "the system's secret store: no logon session",
+        ))
+    }
+
+    fn forget(&self) -> io::Result<()> {
+        panic!("a store that had failed was asked to forget");
+    }
+}
+
+#[test]
+fn a_store_that_fails_at_the_read_asks_for_no_key() {
+    let (_dir, dirs) = home();
+    let e = format!(
+        "{:#}",
+        connect_to(
+            &dirs,
+            &fake(),
+            &FailsAtRead,
+            &format!("{}\nall\n", test_key())
+        )
+        .unwrap_err()
+    );
+    assert!(e.contains("no logon session. No key was asked for"), "{e}");
 }
 
 /// One log for every part of a connect, so the order they were used in can be read back.
@@ -444,6 +480,7 @@ fn a_store_brain_cannot_use_is_said_before_the_key_is_asked_for() {
             "Unlock your keychain or keyring, let brain use it, and connect again",
         ),
         (io::ErrorKind::Other, "delete the nz.omit.brain.feed item"),
+        (io::ErrorKind::TimedOut, "Answer the window if one is open"),
     ] {
         let (_dir, dirs) = home();
         let t = fake();
