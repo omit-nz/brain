@@ -39,16 +39,19 @@ impl Store {
         if words.is_empty() {
             return Ok(Vec::new());
         }
+        // The daemon writes meanwhile: every read of one search is of one moment.
+        let read = self.conn.unchecked_transaction()?;
         let memory = db::open_memory()?;
         memory.execute_batch(&format!(
             "CREATE VIRTUAL TABLE said USING fts5(text, file_name, tokenize = '{TOKENIZE}');
              BEGIN"
         ))?;
         {
-            let mut picked = self.conn.prepare(
+            let mut picked = read.prepare(
                 "SELECT m.seq, m.text, m.file_name FROM messages m
                  JOIN chats c ON c.id = m.chat_id
-                 WHERE c.picked_at IS NOT NULL AND NOT m.deleted",
+                 WHERE c.picked_at IS NOT NULL
+                   AND (m.text IS NOT NULL OR m.file_name IS NOT NULL)",
             )?;
             let mut add =
                 memory.prepare("INSERT INTO said (rowid, text, file_name) VALUES (?1, ?2, ?3)")?;
@@ -67,7 +70,7 @@ impl Store {
             "SELECT rowid, bm25(said), snippet(said, -1, ?2, '', '...', 24)
              FROM said WHERE said MATCH ?1",
         )?;
-        let mut detail = self.conn.prepare(
+        let mut detail = read.prepare(
             // A chat with one person has no name of its own: it goes by theirs.
             "SELECT c.id,
                     coalesce(c.name, (SELECT name FROM members
@@ -126,4 +129,63 @@ fn cut(marked: &str) -> String {
         out.push_str("...");
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use brain_whatsapp_wire::proto::{Body, ChatRef, Envelope, Event};
+    use rusqlite::Connection;
+    use rusqlite::functions::FunctionFlags;
+
+    use super::*;
+
+    /// The daemon writes while a search runs, so every read of one search is of one moment. The
+    /// view makes a second writer remove the messages the first time a hit's sender is read.
+    #[test]
+    fn a_write_during_a_search_does_not_change_what_it_reads() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(dir.path()).unwrap();
+        let batch: Vec<Envelope> = (1..=2)
+            .map(|seq| Envelope {
+                seq,
+                event: Event::Message {
+                    chat: ChatRef {
+                        jid: "64215550101@s.whatsapp.net".into(),
+                        alt: None,
+                    },
+                    id: seq.to_string(),
+                    sender: ChatRef {
+                        jid: "64215550101@s.whatsapp.net".into(),
+                        alt: None,
+                    },
+                    from_me: false,
+                    at_ms: 1,
+                    push_name: None,
+                    body: Body::Text {
+                        text: "wombat".into(),
+                    },
+                    history: false,
+                },
+            })
+            .collect();
+        store.apply(&batch).unwrap();
+        let chat = store.chats().unwrap().remove(0).id;
+        store.pick(&chat, true).unwrap();
+        let writer = std::sync::Mutex::new(Connection::open(dir.path().join(crate::FILE)).unwrap());
+        store
+            .conn
+            .create_scalar_function("meanwhile", 0, FunctionFlags::SQLITE_UTF8, move |_| {
+                writer.lock().unwrap().execute("DELETE FROM messages", [])?;
+                Ok(true)
+            })
+            .unwrap();
+        store
+            .conn
+            .execute_batch(
+                "CREATE TEMP VIEW members AS
+                 SELECT chat_id, jid, name FROM main.members WHERE meanwhile()",
+            )
+            .unwrap();
+        assert_eq!(store.search("wombat", 10).unwrap().len(), 2);
+    }
 }

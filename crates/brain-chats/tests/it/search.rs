@@ -107,3 +107,24 @@ fn words_are_matched_as_notes_match_them() {
         assert_eq!(found(&store, nothing), [""; 0], "{nothing:?}");
     }
 }
+
+#[test]
+fn the_best_match_comes_first_then_the_newest() {
+    let heard = |id: &str, at_ms: i64, words: &str| {
+        let mut event = said(PHONE, id, words);
+        if let Event::Message { at_ms: at, .. } = &mut event {
+            *at = at_ms;
+        }
+        event
+    };
+    // In the order they arrive, which is not the order of what is wanted.
+    let (_dir, mut store) = store(vec![
+        heard("a", 1_000, "otter one two three four five six"),
+        heard("b", 2_000, "otter one two three four five six"),
+        heard("c", 500, "otter otter"),
+    ]);
+    pick_all(&mut store);
+    let hits = store.search("otter", 10).unwrap();
+    let times: Vec<i64> = hits.iter().map(|h| h.at_ms).collect();
+    assert_eq!(times, [500, 2_000, 1_000]);
+}
