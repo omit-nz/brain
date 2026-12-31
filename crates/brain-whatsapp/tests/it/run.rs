@@ -742,10 +742,12 @@ async fn a_second_unlink_is_ignored_while_one_is_out() {
 #[tokio::test(start_paused = true)]
 async fn stdin_closing_while_unlinking_keeps_the_session() {
     let mut h = silent();
+    let asked = Instant::now();
     h.say(Command::Unlink).await;
     let Helper { stdin, task, .. } = h;
     drop(stdin);
     assert_eq!(task.await.unwrap().unwrap(), Exit::UnlinkFailed);
+    assert!(asked.elapsed() < UNLINK_WAIT, "not after giving up on it");
 }
 
 #[tokio::test]
