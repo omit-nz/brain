@@ -1,5 +1,7 @@
-/// A host as it is compared: no port, no closing dot, lowercase, and an IPv6 address without
-/// its brackets in one form however it was written.
+/// A host as it is compared: no port, no closing dot, lowercase, an IPv6 address without its
+/// brackets in one form however it was written, and a name outside ASCII in the `xn--` form a
+/// browser gives it in. A name that has no such form is only lowercased; the never list refuses
+/// it.
 pub fn normalise_host(host: &str) -> String {
     let host = match host.rsplit_once(':') {
         Some((h, port))
@@ -15,10 +17,12 @@ pub fn normalise_host(host: &str) -> String {
         .strip_prefix('[')
         .and_then(|h| h.strip_suffix(']'))
         .unwrap_or(host);
-    match host.parse::<std::net::Ipv6Addr>() {
+    let host = match host.parse::<std::net::Ipv6Addr>() {
         Ok(address) => address.to_string(),
-        Err(_) => host.to_ascii_lowercase(),
-    }
+        Err(_) => idna::domain_to_ascii(host).unwrap_or_else(|_| host.to_lowercase()),
+    };
+    // The conversion turns an ideographic full stop into a dot, so a closing one goes after it.
+    host.trim_end_matches('.').to_string()
 }
 
 /// Whether `host` is `rule` or a host under it.
@@ -97,8 +101,10 @@ impl AppKind {
 }
 
 /// One app and its ids: the macOS bundle id, the Windows executable or app user model id,
-/// and the Linux desktop id (without `.desktop`) or `WM_CLASS`. An id ending in `*` is a
-/// vendor's family: every id that starts with what comes before it.
+/// and the Linux desktop id (without `.desktop`) or `WM_CLASS`. An X11 window is named by its
+/// program, so a sensitive app listed by desktop id lists that name too, and a browser the name
+/// its process runs under, which the kernel cuts at 15 bytes. An id ending in `*` is
+/// a family: every id that starts with what comes before it.
 struct App {
     kind: AppKind,
     mac: &'static [&'static str],
@@ -127,21 +133,38 @@ use AppKind::{Editor, Finance, Health, Mail, Other, Password, PersonalChat, Syst
 
 #[rustfmt::skip]
 const APPS: &[App] = &[
-    app(CHROMIUM, &["com.google.Chrome", "com.google.Chrome.beta", "com.google.Chrome.canary"],
-        &["chrome.exe"], &["google-chrome", "com.google.Chrome"]),
-    app(CHROMIUM, &["org.chromium.Chromium"], &[],
-        &["chromium", "chromium-browser", "org.chromium.Chromium"]),
-    app(CHROMIUM, &["com.microsoft.edgemac"], &["msedge.exe"],
-        &["microsoft-edge", "com.microsoft.Edge"]),
-    app(CHROMIUM, &["com.brave.Browser"], &["brave.exe"], &["brave-browser", "com.brave.Browser"]),
+    app(CHROMIUM, &["com.google.Chrome", "com.google.Chrome.*"],
+        &["chrome.exe"],
+        &["google-chrome", "google-chrome-beta", "google-chrome-unstable", "chrome",
+          "com.google.Chrome"]),
+    app(CHROMIUM, &["org.chromium.Chromium", "org.chromium.Chromium.*"], &[],
+        &["chromium", "chromium-browser", "chromium-browse", "org.chromium.Chromium"]),
+    app(CHROMIUM, &["com.microsoft.edgemac", "com.microsoft.edgemac.*"], &["msedge.exe"],
+        &["microsoft-edge", "microsoft-edge-beta", "microsoft-edge-dev", "msedge",
+          "com.microsoft.Edge"]),
+    app(CHROMIUM, &["com.brave.Browser", "com.brave.Browser.*"], &["brave.exe"],
+        &["brave-browser", "brave-browser-beta", "brave-browser-nightly", "brave",
+          "com.brave.Browser"]),
     app(CHROMIUM, &["company.thebrowser.Browser", "company.thebrowser.dia"], &["Arc.exe"], &[]),
-    app(CHROMIUM, &["com.operasoftware.Opera"], &["opera.exe"], &["opera", "com.opera.Opera"]),
-    app(CHROMIUM, &["com.vivaldi.Vivaldi"], &["vivaldi.exe"],
-        &["vivaldi-stable", "com.vivaldi.Vivaldi"]),
-    app(BROWSER, &["com.apple.Safari", "com.kagi.kagimacOS", "com.duckduckgo.macos.browser"], &[],
-        &["org.gnome.Epiphany"]),
-    app(BROWSER, &["org.mozilla.firefox", "org.mozilla.firefoxdeveloperedition"], &["firefox.exe"],
-        &["firefox", "firefox-esr", "org.mozilla.firefox"]),
+    app(CHROMIUM, &["com.operasoftware.Opera*"], &["opera.exe"], &["opera", "com.opera.Opera"]),
+    app(CHROMIUM, &["com.vivaldi.Vivaldi", "com.vivaldi.Vivaldi.*"], &["vivaldi.exe"],
+        &["vivaldi-stable", "vivaldi-snapshot", "vivaldi", "vivaldi-bin",
+          "com.vivaldi.Vivaldi"]),
+    app(BROWSER,
+        &["com.apple.Safari", "com.apple.Safari.WebApp.*", "com.apple.SafariTechnologyPreview",
+          "com.kagi.kagimacOS", "com.kagi.kagimacOS.RC", "com.duckduckgo.macos.browser"],
+        &[], &["org.gnome.Epiphany", "epiphany"]),
+    app(BROWSER,
+        &["org.mozilla.firefox", "org.mozilla.firefoxdeveloperedition", "org.mozilla.nightly",
+          "org.torproject.torbrowser", "org.torproject.torbrowseralpha"],
+        &["firefox.exe"], &["firefox", "firefox-esr", "org.mozilla.firefox"]),
+    app(BROWSER,
+        &["net.librewolf.librewolf", "org.mozilla.librewolf",
+          "io.gitlab.librewolf-community.librewolf", "net.mullvad.mullvadbrowser",
+          "net.waterfox.waterfox"],
+        &[],
+        &["librewolf", "LibreWolf", "io.gitlab.librewolf-community", "Mullvad Browser",
+          "waterfox", "net.waterfox.waterfox", "Tor Browser"]),
     app(BROWSER, &["app.zen-browser.zen"], &["zen.exe"], &["zen", "app.zen_browser.zen"]),
 
     app(Editor, &["com.microsoft.VSCode"], &["Code.exe"], &["code", "com.visualstudio.code"]),
@@ -163,11 +186,18 @@ const APPS: &[App] = &[
 
     app(PersonalChat, &["net.whatsapp.WhatsApp"],
         &["WhatsApp.exe", "5319275A.WhatsAppDesktop_cv1g1gvanyjgm!App"], &[]),
-    app(PersonalChat, &["org.whispersystems.signal-desktop"], &["Signal.exe"],
+    app(PersonalChat,
+        &["org.whispersystems.signal-desktop", "org.whispersystems.signal-desktop-beta"],
+        &["Signal.exe"],
         &["signal", "signal-desktop", "org.signal.Signal"]),
-    app(PersonalChat, &["ru.keepcoder.Telegram", "org.telegram.desktop"], &["Telegram.exe"],
+    app(PersonalChat,
+        &["ru.keepcoder.Telegram", "org.telegram.desktop", "com.tdesktop.Telegram"],
+        &["Telegram.exe"],
         &["org.telegram.desktop", "TelegramDesktop"]),
-    app(PersonalChat, &["com.hnc.Discord"], &["Discord.exe"],
+    app(PersonalChat,
+        &["com.hnc.Discord", "com.hnc.DiscordCanary", "com.hnc.DiscordPTB",
+          "com.hnc.DiscordDevelopment"],
+        &["Discord.exe"],
         &["discord", "com.discordapp.Discord"]),
     app(PersonalChat, &["com.apple.MobileSMS", "com.facebook.archon"], &["Messenger.exe"], &[]),
     app(PersonalChat, &["com.tencent.xinWeChat"], &["WeChat.exe", "Weixin.exe"],
@@ -176,7 +206,10 @@ const APPS: &[App] = &[
     app(PersonalChat, &["com.viber.osx"], &["Viber.exe"], &["viber", "com.viber.Viber"]),
 
     app(Mail, &["com.apple.mail", "com.readdle.smartemail-Mac", "com.mimestream.Mimestream"],
-        &["HxOutlook.exe"], &["org.gnome.Geary", "org.gnome.Evolution", "org.kde.kmail2"]),
+        &["HxOutlook.exe"],
+        &["org.gnome.Geary", "geary", "org.gnome.Evolution", "evolution", "org.kde.kmail2",
+          "kmail2", "org.kde.kontact", "kontact", "Proton Mail",
+          "proton-mail"]),
     app(Mail, &["com.microsoft.Outlook"], &["OUTLOOK.EXE", "olk.exe"], &[]),
     app(Mail, &["org.mozilla.thunderbird"], &["thunderbird.exe"],
         &["thunderbird", "org.mozilla.thunderbird"]),
@@ -187,8 +220,8 @@ const APPS: &[App] = &[
     app(Password, &["com.bitwarden.desktop"], &["Bitwarden.exe"],
         &["bitwarden", "com.bitwarden.desktop"]),
     app(Password, &["org.keepassxc.keepassxc"], &["KeePassXC.exe", "KeePass.exe"],
-        &["keepassxc", "org.keepassxc.KeePassXC"]),
-    app(Password, &["me.proton.pass.electron"], &["ProtonPass.exe"], &["proton-pass"]),
+        &["keepassxc", "org.keepassxc.KeePassXC", "keepass2"]),
+    app(Password, &["me.proton.pass.electron"], &["ProtonPass.exe"], &["proton-pass", "Proton Pass"]),
     app(Password, &["com.nordsec.nordpass"], &["NordPass.exe"], &["nordpass"]),
     app(Password, &["in.sinew.Enpass-Desktop"], &["Enpass.exe"], &["enpass"]),
     app(Password,
@@ -196,7 +229,9 @@ const APPS: &[App] = &[
           "com.dashlane.dashlanephonefinal", "com.callpod.keepermac.lite",
           "com.keepersecurity.passwordmanager"],
         &["keeperpasswordmanager.exe"],
-        &["org.gnome.World.Secrets", "org.gnome.seahorse.Application", "org.kde.kwalletmanager5"]),
+        &["org.gnome.World.Secrets", "secrets", "org.gnome.seahorse.Application", "seahorse",
+          "org.kde.kwalletmanager5", "kwalletmanager5", "org.kde.kwalletmanager",
+          "kwalletmanager"]),
 
     app(Finance, &["org.gnucash.Gnucash"], &["gnucash.exe"], &["gnucash", "org.gnucash.GnuCash"]),
     app(Finance, &["com.infinitekind.MoneydanceOSX"], &["Moneydance.exe"], &["moneydance"]),
@@ -206,14 +241,14 @@ const APPS: &[App] = &[
     app(Finance, &[], &["tally.exe"], &[]),
     app(Finance, &[], &["mmex.exe"], &["mmex", "org.moneymanagerex.MMEX"]),
     app(Finance, &["fr.free.Homebank"], &["homebank.exe"], &["homebank", "fr.free.Homebank"]),
-    app(Finance, &[], &[], &["org.kde.kmymoney", "org.kde.skrooge"]),
+    app(Finance, &[], &[], &["org.kde.kmymoney", "kmymoney", "org.kde.skrooge", "skrooge"]),
     app(Finance,
         &["nz.co.anz.goMoneynz", "nz.co.asb.mobile.asbmobile", "nz.co.bnz.MobileBanking",
           "nz.co.bnz.BusinessBanking", "nz.co.westpac.mobilebanking", "nz.co.kiwibank.mobile"],
         &[], &[]),
 
     app(Health, &["com.horosproject.horos", "com.rossetantoine.osirix"],
-        &["RadiAntViewer.exe", "mDicom.exe"], &["dev.Cogitri.Health", "weasis"]),
+        &["RadiAntViewer.exe", "mDicom.exe"], &["dev.Cogitri.Health", "health", "weasis"]),
 
     app(System, &["com.apple.systempreferences"],
         &["SystemSettings.exe", "windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel"],

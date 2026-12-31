@@ -203,14 +203,23 @@ fn open_existing_opens_a_read_only_file_to_write_and_owner_only() {
 /// Every row of what a person told brain, in a fixed order, each column as SQLite holds it.
 fn told(path: &Path) -> Vec<Vec<Value>> {
     let conn = Connection::open(path).unwrap();
+    // A store from before the filters holds none, and an upgrade leaves its notes so.
+    let filtered: bool = conn
+        .query_row(
+            "SELECT count(*) > 0 FROM pragma_table_info('notes') WHERE name = 'filters'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let notes = format!(
+        "SELECT id, owner, confirmed, confirmed_hash, confirmed_for, review, kept, status,
+                status_at, {}
+         FROM notes ORDER BY id",
+        if filtered { "filters" } else { "NULL" }
+    );
     // Each with the table it reads: an older fixture does not hold the later ones.
     let queries = [
-        (
-            "notes",
-            "SELECT id, owner, confirmed, confirmed_hash, confirmed_for, review, kept, status,
-                    status_at
-             FROM notes ORDER BY id",
-        ),
+        ("notes", notes.as_str()),
         ("ids", "SELECT id, note FROM ids ORDER BY id"),
         (
             "history",
@@ -236,6 +245,16 @@ fn told(path: &Path) -> Vec<Vec<Value>> {
         (
             "person_facts",
             "SELECT id, person, scope, source, state, at, evidence_key FROM person_facts
+             ORDER BY id",
+        ),
+        (
+            "batches",
+            "SELECT id, seq, writer_kind, writer, at, label, request, undoes FROM batches
+             ORDER BY seq",
+        ),
+        (
+            "changes",
+            "SELECT id, batch, record_kind, record, verb, version, before, after FROM changes
              ORDER BY id",
         ),
     ];
@@ -306,6 +325,22 @@ fn every_released_store_upgrades_with_what_it_was_told() {
         drop(db::open(&data.join(files::BRAIN), &losing, Durability::Full).unwrap())
     });
     assert!(!kept, "a migration that clears owners is caught");
+    let filtered = fixtures.iter().find(|f| f.ends_with("8.sql")).unwrap();
+    for lost in ["NULL", "'[]'"] {
+        let sql = format!("UPDATE notes SET filters = {lost} WHERE filters IS NOT NULL;");
+        let kept = keeps_what_it_was_told(filtered, |data| {
+            let conn = Connection::open(data.join(files::BRAIN)).unwrap();
+            conn.execute_batch(&sql).unwrap();
+        });
+        assert!(!kept, "a migration that sets filters to {lost} is caught");
+    }
+    let logged = fixtures.iter().find(|f| f.ends_with("7.sql")).unwrap();
+    let kept = keeps_what_it_was_told(logged, |data| {
+        let conn = Connection::open(data.join(files::BRAIN)).unwrap();
+        conn.execute("UPDATE changes SET version = NULL", [])
+            .unwrap();
+    });
+    assert!(!kept, "a migration that clears logged versions is caught");
 }
 
 /// A store the slice before this one made has a `callers` table with no `tool` in it.
@@ -396,6 +431,8 @@ fn fresh_brain_db_and_cache_db_apply_all_namespaces_without_meta_collision() {
         applied(&brain),
         pairs(&[
             ("activity", "0001_activity_truth"),
+            ("activity", "0002_send_states"),
+            ("activity", "0003_slip_states"),
             ("sessions", "0001_sessions_truth"),
             ("store", "0001_store"),
             ("store", "0002_shown"),
@@ -403,6 +440,8 @@ fn fresh_brain_db_and_cache_db_apply_all_namespaces_without_meta_collision() {
             ("store", "0004_narrow_indexes"),
             ("store", "0005_floors_callers_stamps"),
             ("store", "0006_callers_tool"),
+            ("store", "0007_batches"),
+            ("store", "0008_filters"),
         ])
     );
     assert_eq!(
@@ -412,6 +451,7 @@ fn fresh_brain_db_and_cache_db_apply_all_namespaces_without_meta_collision() {
             ("index", "0002_drop_unscoped_view"),
             ("index", "0003_pending"),
             ("index", "0004_stems"),
+            ("index", "0005_filters"),
             ("sessions_cache", "0001_sessions_cache"),
         ])
     );
@@ -423,7 +463,9 @@ fn fresh_brain_db_and_cache_db_apply_all_namespaces_without_meta_collision() {
             "activity_counts",
             "activity_meta",
             "activity_sends",
+            "batches",
             "callers",
+            "changes",
             "confirmed_words",
             "floor_paths",
             "floor_seen",
@@ -553,6 +595,39 @@ fn later(path: &Path, secs: u64) {
     let file = fs::File::options().write(true).open(path).unwrap();
     let at = fs::metadata(path).unwrap().modified().unwrap() + Duration::from_secs(secs);
     file.set_modified(at).unwrap();
+}
+
+#[test]
+fn a_pass_counts_the_notes_it_found_by_place() {
+    let f = Fixture::new();
+    // With an id of its own, it is known after a move and an edit on any file system.
+    let bravo = |word| {
+        let id = "0195f2e0-0000-7000-8000-000000000001";
+        format!("---\nid: {id}\n---\n{}", long(word))
+    };
+    f.put("a.md", &long("alpha"));
+    f.put("birds/b.md", &bravo("bravo"));
+    f.put("birds/c.md", &long("charlie"));
+    let r = pass(&f);
+    assert_eq!((r.added, r.in_root, r.in_folders), (3, 1, 2));
+    // One moved out of its folder, one changed in it, and one gone from the root.
+    let v = f.vault.path();
+    fs::rename(v.join("birds/b.md"), v.join("b.md")).unwrap();
+    f.put("birds/c.md", &long("a changed charlie"));
+    fs::remove_file(v.join("a.md")).unwrap();
+    let r = pass(&f);
+    assert_eq!((r.moved, r.changed, r.removed), (1, 1, 1));
+    assert_eq!((r.in_root, r.in_folders), (2, 1));
+    // Changed where it is, in the root.
+    f.put("b.md", &bravo("a changed bravo"));
+    let r = pass(&f);
+    assert_eq!((r.changed, r.in_root, r.in_folders), (1, 1, 0));
+    // Moved and changed at once: two changes, one note.
+    fs::rename(v.join("b.md"), v.join("birds/b.md")).unwrap();
+    f.put("birds/b.md", &bravo("echo"));
+    let r = pass(&f);
+    assert_eq!((r.moved, r.changed, r.found()), (1, 1, 2));
+    assert_eq!((r.in_root, r.in_folders), (0, 1));
 }
 
 #[test]
@@ -1900,6 +1975,69 @@ fn a_copy_blocks_a_removal_until_it_is_in_place() {
     removal.execute_batch("BEGIN IMMEDIATE; COMMIT").unwrap();
 }
 
+/// A scrub takes a half made copy away only while it holds the lock a running copy holds: with
+/// that lock another's, the file stays and the scrub says it is not done.
+#[test]
+fn a_half_made_copy_goes_only_when_no_copy_runs() {
+    let f = Fixture::new();
+    f.put("a.md", "a note\n");
+    pass(&f);
+    assert!(copy_on(&f, 0));
+    let half = format!("{}.tmp.999", copy_name(2, 1));
+    let half = f.data.path().join(files::BRAIN_COPIES).join(half);
+    fs::write(&half, "x").unwrap();
+    let scrub = || brain_index::scrub::confirmed_words(f.data.path(), &[]);
+    let running = f.store();
+    running.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let said = format!("{:#}", scrub().unwrap_err());
+    assert!(said.contains("locked"), "{said}");
+    assert!(half.exists());
+    running.execute_batch("COMMIT").unwrap();
+    scrub().unwrap();
+    assert!(!half.exists());
+    assert_eq!(copy_names(&f), [copy_name(1, 0)]);
+}
+
+/// One half made copy that cannot be deleted keeps no other from being: all are tried, and the
+/// error names each that stays.
+#[test]
+fn every_half_made_copy_is_tried() {
+    let f = Fixture::new();
+    f.put("a.md", "a note\n");
+    pass(&f);
+    let copies = f.data.path().join(files::BRAIN_COPIES);
+    let half = |n: u32| copies.join(format!("{n}.2026-01-01.db.tmp.999"));
+    for n in [1, 3] {
+        fs::create_dir_all(half(n)).unwrap();
+    }
+    fs::write(half(2), "x").unwrap();
+    let scrub = || brain_index::scrub::confirmed_words(f.data.path(), &[]);
+    let said = format!("{:#}", scrub().unwrap_err());
+    assert!(!half(2).exists());
+    for n in [1, 3] {
+        assert!(said.contains(half(n).to_str().unwrap()), "{said}");
+    }
+}
+
+/// A folder of copies that cannot be listed is said once.
+#[cfg(unix)]
+#[test]
+fn a_copies_folder_that_cannot_be_listed_is_said_once() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::new();
+    f.put("a.md", "a note\n");
+    pass(&f);
+    assert!(copy_on(&f, 0));
+    let copies = f.data.path().join(files::BRAIN_COPIES);
+    let mode = |mode| fs::set_permissions(&copies, fs::Permissions::from_mode(mode)).unwrap();
+    mode(0o000);
+    let said = brain_index::scrub::confirmed_words(f.data.path(), &[]);
+    mode(0o700);
+    let said = format!("{:#}", said.unwrap_err());
+    assert_eq!(said.matches("denied").count(), 1, "{said}");
+    assert!(said.contains("listing"), "{said}");
+}
+
 /// With today's copy made, a change being written holds nothing up.
 #[test]
 fn a_copy_not_due_waits_for_nothing() {
@@ -3094,10 +3232,9 @@ fn scrub_skips_symlinks_inside_legacy_archive_and_copies() {
 
     for data in [data.path(), linked_archive.path()] {
         assert_eq!(targets(data), Vec::<(String, bool)>::new());
-        assert_eq!(
-            scrub::confirmed_words(data, &[target]).unwrap(),
-            scrub::ScrubOutcome::default()
-        );
+        // What a link leads to is not looked at, so the scrub says it is not done.
+        let why = scrub::confirmed_words(data, &[target]).unwrap_err();
+        assert!(why.to_string().contains("is a link"), "{why}");
     }
     assert!(matches!(
         db::open_plain_for_scrub(&legacy.join("linked.db")).unwrap(),
@@ -4062,4 +4199,61 @@ fn the_due_indexes_leave_the_stores_schema_for_a_release_that_has_it_as_it_was()
     // A second start builds nothing again.
     brain_index::upgrade::ready(f.data.path(), &f.vault(), crate::now()).unwrap();
     assert_eq!(index_names(&f), ["notes_review", "notes_said"]);
+}
+
+/// A note gone before the store kept the tag was never read for it, so it holds back from a model.
+#[test]
+fn a_note_gone_before_the_tag_was_kept_is_held_back_from_a_model() {
+    let fixture = fixtures()
+        .into_iter()
+        .find(|f| f.ends_with("7.sql"))
+        .unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let path = data.path().join(files::BRAIN);
+    Connection::open(&path)
+        .unwrap()
+        .execute_batch(&fs::read_to_string(fixture).unwrap())
+        .unwrap();
+    fs::write(data.path().join(files::BRAIN_MADE), "").unwrap();
+    drop(Store::open(data.path()).unwrap());
+    let conn = Connection::open(&path).unwrap();
+    let count = |sql: &str| -> i64 { conn.query_row(sql, [], |r| r.get(0)).unwrap() };
+    assert!(count("SELECT count(*) FROM notes WHERE here = 0") > 0);
+    assert_eq!(
+        count("SELECT count(*) FROM notes WHERE filters IS NOT NULL"),
+        0
+    );
+}
+
+/// Another write met between what the index's write of a pass reads and what it changes waits
+/// for it: the pass does not fail.
+#[test]
+fn a_write_that_meets_a_pass_is_waited_for() {
+    let f = Fixture::new();
+    f.put("a.md", "quokka\n");
+    pass(&f);
+    // A missed note gives that write a row to delete.
+    fs::remove_file(f.vault.path().join("a.md")).unwrap();
+
+    let gate = f.data.path().join("unread-gate");
+    fs::write(&gate, "").unwrap();
+    let waiting = gate.with_extension("waiting");
+    let mut idx = f.index();
+    let passed = std::thread::scope(|s| {
+        let pass = s.spawn(|| {
+            let _held = brain_platform::fs::gate_this_thread("BRAIN_TEST_UNREAD_READ_GATE", &gate);
+            idx.reindex(&f.vault(), SystemClock.now())
+        });
+        while !waiting.exists() {
+            assert!(!pass.is_finished(), "the pass never reached the gate");
+            std::thread::yield_now();
+        }
+        let other = f.sql();
+        other.busy_timeout(std::time::Duration::ZERO).unwrap();
+        // Refused while the pass holds the write, which is as it should be.
+        let _ = other.execute("INSERT INTO meta(key, value) VALUES ('other', '1')", []);
+        fs::remove_file(&waiting).unwrap();
+        pass.join().unwrap()
+    });
+    passed.unwrap();
 }

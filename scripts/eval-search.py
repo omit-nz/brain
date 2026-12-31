@@ -2,7 +2,7 @@
 """The release gate over search: asks every case of the last release and of the candidate, each over
 its own copy of one vault and its index, and exits 1 when the release is blocked.
 
-    scripts/eval-search.py <cases.jsonl> --candidate target/release/brain --last 0.2.5
+    scripts/eval-search.py <cases.jsonl> --vault <vault> --candidate target/release/brain --last 0.2.5
 
 With --check-ranking-parity it also compares, in memory, what each release ranked for every measured
 case: the path, score, overtaken_by and older_than of each hit and close note, whether the reply was
@@ -50,6 +50,10 @@ import tarfile
 import tempfile
 import urllib.request
 
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import throwaway  # noqa: E402
+
 TOP = 5
 ASKED = 10
 # As many review rows as the `due` tool's reply lists; `due --json` prints them all.
@@ -71,10 +75,9 @@ def run(binary, env, *args):
 
 
 def scratch_env(home):
-    """The environment with nothing of the installed brain in it, and `home` as its brain home."""
-    env = {k: v for k, v in os.environ.items() if not k.startswith(("BRAIN", "ORT_"))}
-    env["BRAIN_HOME"] = str(home)
-    return env
+    """The environment with nothing of the installed brain in it, `home` as its brain home and an
+    empty home folder beside it."""
+    return throwaway.env(home, home.parent / "user")
 
 
 def release(version, candidate, into):
@@ -301,7 +304,7 @@ def main():
     args.add_argument("cases", type=pathlib.Path)
     args.add_argument("--candidate", required=True, help="the binary to be released")
     args.add_argument("--last", required=True, help="the last release's version, or its binary")
-    args.add_argument("--vault", type=pathlib.Path, default=HOME / "omit-brain")
+    args.add_argument("--vault", type=pathlib.Path, required=True)
     args.add_argument("--data", type=pathlib.Path, default=data)
     args.add_argument("--check-ranking-parity", action="store_true",
                       help="also block on any difference in what the two releases ranked")

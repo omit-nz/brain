@@ -102,12 +102,13 @@ const GROUP_SHARE: f64 = 0.02;
 /// dropped 8 of 9 the vault cannot answer.
 pub const RERANK_FLOOR: f64 = 0.0;
 
-/// With no hit, the lowest score still named as close, and how many. Sessions search by lists of
+/// With no hit, the lowest score still named as close. Sessions search by lists of
 /// keywords, which the cross-encoder scores low though the note is on the subject: on 26 such
 /// searches that found nothing the best note scored -6.4 or more, and on 11 about subjects the
 /// vault does not hold, -9.3 or less. It says what is on the subject, never what
 /// answers: a note near an absent fact scores as high as an answer.
-const NEAR_FLOOR: f64 = -7.0;
+pub const NEAR_FLOOR: f64 = -7.0;
+/// With no hit, how many close notes are kept; a note that overtakes one is listed on top of these.
 const NEAR: usize = 3;
 
 /// A search of this many words or fewer is read as a topic, not a question. The cross-encoder
@@ -1105,8 +1106,8 @@ impl Index {
         let reached = links.walk(&from);
         let mut st = self
             .conn
-            .prepare_cached("SELECT path FROM notes WHERE id = ?1")?;
-        // A note removed since the graph was read has no path left to give.
+            .prepare_cached(&format!("SELECT path FROM {items} WHERE id = ?1"))?;
+        // A note removed or held by a filter since the graph was read has no path left to give.
         reached
             .into_iter()
             .filter_map(|at| st.query_row([ids[at]], |r| r.get(0)).optional().transpose())
@@ -1169,22 +1170,71 @@ mod tests {
         }
     }
 
-    /// The walk reads each path after the graph, so another process can remove the note between.
-    #[test]
-    fn a_note_removed_after_the_graph_was_read_is_left_out_of_the_walk() {
+    /// What a model's walk from `from.md` to `to.md` reaches, before and after another process
+    /// makes `change` while the walk is under way: after the graph is read, before the paths are.
+    fn walked_while(change: &'static str) -> [Vec<String>; 2] {
+        use brain_platform::fs::{Privacy, write_atomic};
+        use rusqlite::functions::FunctionFlags;
+        use std::sync::atomic::{AtomicBool, Ordering};
         let data = tempfile::tempdir().unwrap();
+        let vault = tempfile::tempdir().unwrap();
+        for name in ["from.md", "to.md"] {
+            write_atomic(vault.path(), name.as_ref(), b"words\n", Privacy::Normal).unwrap();
+        }
         let idx = empty(&data);
-        // Ids the graph holds and `notes` no longer does.
         idx.conn
-            .execute_batch(
-                "CREATE TEMP TABLE held(id INTEGER, path TEXT, stem TEXT);
-                 INSERT INTO held VALUES (1, 'from.md', 'from'), (2, 'gone.md', 'gone');
-                 CREATE TEMP TABLE links(source_id INTEGER, target TEXT);
-                 INSERT INTO links VALUES (1, 'gone');",
+            .execute(
+                "INSERT INTO store.vaults (id, path, save_folder, made)
+                 VALUES ('v', ?1, 'inbox', 0)",
+                [vault.path().to_str().unwrap()],
             )
             .unwrap();
-        let reached = idx.walked("held", &["from.md".into()]).unwrap();
-        assert_eq!(reached, Vec::<String>::new());
+        idx.conn
+            .execute_batch(
+                "INSERT INTO meta (key, value) VALUES ('vault', 'v');
+                 INSERT INTO notes (id, note, path, hash, size, mtime_ns, title, tags, kind,
+                     place, disclosure, text_hash, stem, filters)
+                 VALUES (1, 'a', 'from.md', x'00', 0, 0, '', '', 'knowledge', 'kept',
+                     'private', x'00', 'from', '[]'),
+                        (2, 'b', 'to.md', x'00', 0, 0, '', '', 'knowledge', 'kept',
+                     'private', x'00', 'to', '[]');
+                 CREATE TEMP TABLE held_links(source_id INTEGER, target TEXT);
+                 INSERT INTO held_links VALUES (1, 'to');
+                 CREATE TEMP VIEW links AS SELECT * FROM held_links WHERE mid_walk();",
+            )
+            .unwrap();
+        idx.as_model().unwrap();
+        // Reading the graph's links is what runs the other process.
+        let changing = Arc::new(AtomicBool::new(false));
+        let (now, cache) = (Arc::clone(&changing), data.path().join(crate::files::CACHE));
+        idx.conn
+            .create_scalar_function("mid_walk", 0, FunctionFlags::SQLITE_UTF8, move |_| {
+                if now.load(Ordering::Relaxed) {
+                    let other = crate::db::open_copy(&cache).unwrap();
+                    other.execute(change, []).unwrap();
+                }
+                Ok(true)
+            })
+            .unwrap();
+        let walked = || idx.walked("visible_notes", &["from.md".into()]).unwrap();
+        let before = walked();
+        changing.store(true, Ordering::Relaxed);
+        [before, walked()]
+    }
+
+    #[test]
+    fn a_note_removed_after_the_graph_was_read_is_left_out_of_the_walk() {
+        let [before, after] = walked_while("DELETE FROM notes WHERE path = 'to.md'");
+        assert_eq!(before, ["to.md"]);
+        assert_eq!(after, Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_note_tagged_after_the_graph_was_read_is_left_out_of_a_models_walk() {
+        let [before, after] =
+            walked_while("UPDATE notes SET filters = '[\"no-ai\"]' WHERE path = 'to.md'");
+        assert_eq!(before, ["to.md"]);
+        assert_eq!(after, Vec::<String>::new());
     }
 
     /// What a search of a vault of any size reads to mark what a note overtakes: the declaring
@@ -1298,8 +1348,8 @@ mod tests {
         idx.conn
             .prepare_cached(
                 "INSERT INTO notes (id, note, path, hash, size, mtime_ns, title, tags, kind,
-                     place, disclosure, text_hash) VALUES (?1, ?2, ?3, x'00', 0, 0, '', '',
-                     'knowledge', 'kept', ?4, ?5)",
+                     place, disclosure, text_hash, filters) VALUES (?1, ?2, ?3, x'00', 0, 0, '', '',
+                     'knowledge', 'kept', ?4, ?5, '[]')",
             )
             .unwrap()
             .execute(params![i + 1, format!("note{i}"), path, disclosure, hash])
@@ -1452,7 +1502,8 @@ mod tests {
     fn a_note_edited_while_the_host_answers_keeps_its_place() {
         let data = tempfile::tempdir().unwrap();
         let idx = filled(&data, 10, 1, 0);
-        let server = brain_platform::ipc::Server::bind(data.path()).unwrap();
+        let server =
+            brain_platform::ipc::Server::bind(data.path(), brain_platform::ipc::INFER).unwrap();
         let cache = data.path().join(crate::files::CACHE);
         let host = std::thread::spawn(move || {
             let mut stream = server.accept().unwrap();
@@ -1580,8 +1631,8 @@ mod tests {
             idx.conn
                 .execute(
                     "INSERT INTO notes (id, note, path, hash, size, mtime_ns, title, tags, kind,
-                         place, disclosure, text_hash)
-                     VALUES (?1, ?2, ?3, x'00', 0, 0, ?3, '', ?4, 'kept', ?5, x'00')",
+                         place, disclosure, text_hash, filters)
+                     VALUES (?1, ?2, ?3, x'00', 0, 0, ?3, '', ?4, 'kept', ?5, x'00', '[]')",
                     params![i + 1, note, path, kind, shared],
                 )
                 .unwrap();

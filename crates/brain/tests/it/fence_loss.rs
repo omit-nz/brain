@@ -773,7 +773,7 @@ fn waits_for_the_fence_window(h: &Home, text: &str, due: impl FnOnce(&Home)) {
     fs::write(&answer, "").unwrap();
     until("the other window", || shown(h).len() == 2, || d.stderr());
     let other = &shown(h)[1];
-    assert!(other.starts_with(&format!("run|brain|{text}")), "{other}");
+    assert!(other.contains(&format!("|{text}")), "{other}");
 }
 
 #[cfg(unix)]
@@ -796,6 +796,41 @@ fn an_hours_question_while_the_fence_window_is_open_waits_for_it() {
         "Let brain keep track",
         super::clients::window::name_a_capture,
     );
+}
+
+#[cfg(unix)]
+const NAMES_ASKED: &str = "Forget removed names?|1 name that brain checked for";
+
+#[cfg(unix)]
+fn ask_about_names(h: &Home) {
+    let requests = h.home.path().join("data/requests");
+    fs::create_dir_all(&requests).unwrap();
+    fs::write(requests.join("names"), "").unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_names_question_while_the_fence_window_is_open_waits_for_it() {
+    let h = lost();
+    super::names::name_goes(&h);
+    waits_for_the_fence_window(&h, NAMES_ASKED, ask_about_names);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_fence_request_while_the_names_window_is_open_waits_for_it() {
+    let h = lost();
+    super::names::name_goes(&h);
+    let (answer, stub) = held_window(&h);
+    let d = asking_with(&h, &stub, &[]);
+    ask_about_names(&h);
+    until("the names window", || shown(&h).len() == 1, || d.stderr());
+    assert!(piped(&h, &[("BRAIN_TEST_DIALOG", &stub)]).status.success());
+    a_while();
+    assert_eq!(shown(&h).len(), 1, "a window opened over the names window");
+    fs::write(&answer, "").unwrap();
+    until("the fence window", || shown(&h).len() == 2, || d.stderr());
+    assert!(shown(&h)[0].starts_with(&format!("run|{NAMES_ASKED}")));
 }
 
 /// A window is about the loss it was opened for: its yes answers no loss that came since.

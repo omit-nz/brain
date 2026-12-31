@@ -36,6 +36,10 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import throwaway  # noqa: E402
+
 DEFAULT_SEED = 20261211
 DEFAULT_MAX_LOAD_RATIO = 0.65
 DEFAULT_MAX_REL_REGRESSION = 0.15
@@ -207,32 +211,9 @@ def check_binary_release(bin_path: Path, allow_debug: bool) -> None:
         )
 
 
-def assert_isolated_dir(path: Path) -> None:
-    """Require benchmark outputs to stay strictly under the temp root and never touch live brain dirs."""
-    resolved = path.resolve()
-    real_home = Path.home().resolve()
-    if resolved == real_home:
-        raise RuntimeError(f"refusing user home path: {resolved}")
-    live_brain_dirs = (
-        real_home / "omit-brain",
-        real_home / "Library" / "Application Support" / "nz.omit.brain",
-        real_home / ".local" / "share" / "brain",
-        real_home / ".config" / "brain",
-    )
-    for bad in live_brain_dirs:
-        if resolved == bad or bad in resolved.parents:
-            raise RuntimeError(f"refusing live brain path: {resolved}")
-    temp_roots = {Path(tempfile.gettempdir()).resolve()}
-    if Path("/tmp").exists():
-        temp_roots.add(Path("/tmp").resolve())
-    if not any(root in resolved.parents for root in temp_roots):
-        raise RuntimeError(
-            f"refusing path outside temp root ({sorted(str(r) for r in temp_roots)}): {resolved}"
-        )
-
-
 def isolated_workspace(prefix: str) -> tuple[Path, Path, Path, Path, dict[str, str]]:
     """Create an isolated temp root with vault, brain_home, fake home, and sanitized env."""
+    throwaway.temp()
     tmp = Path(tempfile.mkdtemp(prefix=prefix))
     vault = tmp / "vault"
     bhome = tmp / "brain_home"
@@ -255,14 +236,10 @@ def make_isolated_env(
     fake_home: Path,
     extra: dict[str, str] | None = None,
 ) -> dict[str, str]:
-    assert_isolated_dir(brain_home)
-    assert_isolated_dir(fake_home)
     tmp_dir = brain_home / "tmp"
-    tmp_dir.mkdir(parents=True, exist_ok=True)
     env = {
         "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
-        "HOME": str(fake_home),
-        "BRAIN_HOME": str(brain_home),
+        **throwaway.settings(brain_home, fake_home),
         "BRAIN_LAUNCHCTL": "/usr/bin/false",
         "XDG_CONFIG_HOME": str(fake_home / ".config"),
         "XDG_DATA_HOME": str(fake_home / ".local" / "share"),
@@ -273,6 +250,8 @@ def make_isolated_env(
         env["ORT_DYLIB_PATH"] = os.environ["ORT_DYLIB_PATH"]
     if extra:
         env.update(extra)
+    throwaway.check(env)
+    tmp_dir.mkdir(parents=True, exist_ok=True)
     return env
 
 
@@ -1421,8 +1400,9 @@ def run_benchmark(
     if is_noisy_load(load_start, max_load_ratio):
         noisy_reasons.append(f"start load_ratio={load_start['load_ratio']} > {max_load_ratio}")
 
-    ver_env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin")}
-    ver_out = subprocess.check_output([str(brain_bin), "--version"], text=True, env=ver_env).strip()
+    with tempfile.TemporaryDirectory(prefix="brain-perf-version-") as tmp:
+        ver_env = make_isolated_env(Path(tmp) / "brain_home", Path(tmp) / "home")
+        ver_out = subprocess.check_output([str(brain_bin), "--version"], text=True, env=ver_env).strip()
     meta = {
         "schema_version": SCHEMA_VERSION,
         "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
@@ -1921,7 +1901,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     if args.cmd == "generate":
-        assert_isolated_dir(args.out)
+        if not throwaway.inside(args.out, throwaway.temp()):
+            raise SystemExit(f"refusing to write outside the temporary folder {throwaway.temp()}: {args.out}")
         stats = generate_synthetic_vault(
             args.out,
             num_notes=args.notes,

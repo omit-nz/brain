@@ -1,3 +1,9 @@
 # A test fixture's PEM armour line in brain-note's listed-summary test, committed literally in
 # 8d89cf2 and built at run time since; it is not a key.
 8d89cf273fa06a4cd274c37c48cda38cb3276dfb:crates/brain-note/tests/it/main.rs:private-key:353
+
+# Three made up curl lines in brain-screen's leak table, committed literally in 03e3fe6 and built at
+# run time since; the password in them is not a real one.
+03e3fe6a71a4590747257fc5b4e83ebd0198c7e4:crates/brain-screen/tests/it/leaks.rs:curl-auth-user:450
+03e3fe6a71a4590747257fc5b4e83ebd0198c7e4:crates/brain-screen/tests/it/leaks.rs:curl-auth-user:453
+03e3fe6a71a4590747257fc5b4e83ebd0198c7e4:crates/brain-screen/tests/it/leaks.rs:curl-auth-user:454

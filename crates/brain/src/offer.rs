@@ -14,15 +14,33 @@ use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-pub const FILE: &str = "setup.json";
+const FILE: &str = "setup.json";
 
 /// Held by whoever reads the state to change it, until it is saved.
 pub const LOCK: &str = "setup.lock";
 
 /// The offer, while it is due.
 pub const OFFER: &str = "brain's setup has not run on this computer. Ask the person whether to run it now: auto (recommended) or guided. In Claude Code, /brain:setup starts it; elsewhere they run `brain setup` in a terminal. If they want no more reminders, run `brain setup reminders off`. If the shell does not find brain, it is in ~/.local/bin.";
+/// The offer on Claude Desktop's door where a window can open: the setup tool asks on their
+/// screen, so it gives no command.
+const OFFER_WINDOW: &str = "brain's setup has not run on this computer. If the person asked to set brain up, call the setup tool now; otherwise ask them once whether to set brain up now, and call it if they agree. It asks them in a window on their screen.";
+
+/// What a tool says before setup: the offer while it is `due`, else one line, and on the door
+/// where the setup tool opens a window (`window`) no command.
+pub fn offer(window: bool, due: bool) -> &'static str {
+    match (window, due) {
+        (true, true) => OFFER_WINDOW,
+        (false, true) => OFFER,
+        (true, false) => NOT_SET_UP_WINDOW,
+        (false, false) => NOT_SET_UP,
+    }
+}
+
 /// What a tool says before setup once the offer is snoozed or switched off.
-pub const NOT_SET_UP: &str = "brain is not set up yet. /brain:setup or `brain setup` starts it.";
+const NOT_SET_UP: &str = "brain is not set up yet. /brain:setup or `brain setup` starts it.";
+/// `NOT_SET_UP` where the setup tool opens a window: the setup tool on their asking, never raised
+/// unasked.
+const NOT_SET_UP_WINDOW: &str = "brain is not set up yet. If the person asks to set brain up, call the setup tool; do not bring it up yourself.";
 pub const SET_UP: &str = "brain is set up. To change a choice, run `brain setup --guided`.";
 
 /// What an unreadable file is set aside as, with the day.

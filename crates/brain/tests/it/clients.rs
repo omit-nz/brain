@@ -159,13 +159,24 @@ pub(crate) mod window {
         path.to_str().unwrap().to_string()
     }
 
+    /// The texts the stand-in has finished writing: it may be read between a text and the line
+    /// that ends it.
     pub(crate) fn shown(h: &Home) -> Vec<String> {
-        fs::read_to_string(h.home.path().join("shown"))
-            .unwrap_or_default()
-            .split("\n---\n")
+        let all = fs::read_to_string(h.home.path().join("shown")).unwrap_or_default();
+        let mut texts: Vec<_> = all.split("\n---\n").collect();
+        texts.pop();
+        texts
+            .into_iter()
             .filter(|s| !s.is_empty())
             .map(String::from)
             .collect()
+    }
+
+    #[test]
+    fn a_half_written_window_text_is_not_shown_yet() {
+        let h = Home::new();
+        fs::write(h.home.path().join("shown"), "first\n---\nsecond\n").unwrap();
+        assert_eq!(shown(&h), ["first"]);
     }
 
     pub(crate) fn daemon(h: &Home, stub: &str) -> Daemon {

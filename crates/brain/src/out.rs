@@ -27,7 +27,7 @@ pub fn updating(dirs: &Dirs, idle: impl FnOnce() -> String) -> String {
     idle()
 }
 
-/// A daemon, or another command that writes.
+/// A daemon past setup, or another command that writes.
 pub fn writer_at_work(dirs: &Dirs) -> bool {
     Lock::is_held(&dirs.data.join(brain_index::files::WRITER_LOCK))
 }
@@ -62,6 +62,12 @@ pub fn terminal(text: &str) -> String {
         }
     }
     out
+}
+
+/// `terminal` for text that takes one line, such as a name, so that none can pass for another
+/// line of the reply or take one with it.
+pub fn one_line(text: &str) -> String {
+    terminal(text).replace(['\n', '\t'], " ")
 }
 
 /// A control sequence: parameter and intermediate bytes, then one final byte.
