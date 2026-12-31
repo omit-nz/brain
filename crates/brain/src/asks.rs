@@ -51,9 +51,9 @@ pub fn asked(body: &str, me: &str) -> Vec<String> {
 }
 
 /// The address's parts, lowercased, as written. The address is the first non-empty line's, after
-/// its "For ", up to the first `:`, `. ` or " from " (the sender). What a bracket holds is an
-/// aside, and names nobody. A copy list behind the sender ("from bo, cc ana") or behind a colon
-/// of its own ("cc: ana") is still part of it.
+/// its "For ", up to the first `:` (a clock time's colon not counted), `. ` or " from " (the sender). What
+/// a bracket holds is an aside, and names nobody. A copy list behind the sender ("from bo, cc
+/// ana") or behind a colon of its own ("cc: ana") is still part of it.
 fn parts(body: &str) -> Vec<String> {
     let Some(rest) = first_line(body).and_then(|l| {
         l.get(..4)
@@ -162,7 +162,7 @@ fn named(part: &str) -> String {
 fn distinct(names: impl Iterator<Item = String>) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for n in names {
-        // A number or a time is nobody's name.
+        // What has no letter, such as 14 or 14:00, is nobody's name.
         if n.chars().any(char::is_alphabetic) && !out.contains(&n) {
             out.push(n);
         }
@@ -798,6 +798,8 @@ mod tests {
             ("For bo, from dan 14:00, cc ana, cy: x", both),
             ("For bo, cc ana, 14:00: x", ana),
             ("For bo, cc ana, 14: x", ana),
+            // A colon with a digit on one side alone is no clock time.
+            ("For bo, cc ana:2 failing, cy", ana),
             ("For bo ,  cc :  ana", ana),
             ("For bo, from dan,  copy  to  ana: x", ana),
             // No copy.
@@ -870,6 +872,7 @@ mod tests {
         assert_eq!(address("For copy desk: x").0, ["copy desk"]);
         assert_eq!(address("For cc-desk: x").0, ["cc-desk"]);
         assert_eq!(address("hello"), (Vec::new(), Vec::new()));
+        assert_eq!(address("For : x"), (Vec::new(), Vec::new()));
     }
 
     #[test]
