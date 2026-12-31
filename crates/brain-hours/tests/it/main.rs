@@ -1,5 +1,6 @@
 mod classify;
 mod directory;
+mod fold;
 mod lines;
 mod spans;
 mod store;

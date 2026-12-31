@@ -16,6 +16,8 @@ rusqlite.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+unicode-general-category = "1"
+unicode-normalization = "0.1"
 
 [[test]]
 name = "it"

@@ -22,6 +22,7 @@ serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 unicode-general-category = "1"
+unicode-segmentation = "1"
 unicode-normalization = "0.1"
 tokenizers.workspace = true
 uuid.workspace = true

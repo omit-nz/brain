@@ -764,6 +764,8 @@ fn a_circled_or_raised_digit_beside_a_name_does_not_hide_it() {
         "\u{2460}Acme - plan",
         "Acme\u{b9} - plan",
         "1\u{fe0f}\u{20e3}Acme - plan",
+        "Acme1\u{fe0f}\u{20e3} - plan",
+        "Acme1\u{20dd} - plan",
         "\u{2776}Acme - plan",
         "\u{2780}Acme - plan",
     ] {
@@ -794,6 +796,8 @@ fn past_four_signs_they_are_read_all_one_way() {
             "\u{3231}山田商事 \u{2460}\u{2461}\u{2462}\u{2463}\u{2464}",
             yamada(),
         ),
+        // Four signs are still read each on its own.
+        ("\u{3231}山田商事\u{2122} \u{2460}\u{2461}", yamada()),
         // Found only with one sign read as letters and another as a space.
         (
             "\u{3231}山田商事\u{2122} \u{2460}\u{2461}\u{2462}",

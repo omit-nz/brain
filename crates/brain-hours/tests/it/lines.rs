@@ -461,6 +461,19 @@ fn a_client_line_reads_a_sign_and_its_letters_as_one() {
 }
 
 #[test]
+fn a_client_line_is_not_a_name_of_punctuation_alone() {
+    let said = [line(100, "r1", "Ana 09:14: yes, ship it")];
+    let mut dir = directory();
+    dir.clients.push(client("p", "!!!"));
+    let signals = Signals {
+        lines: said.to_vec(),
+        room_clients: vec![("r1".into(), "Somewhere else".into())],
+        typed: None,
+    };
+    assert_eq!(classify(&terminal(), &dir, &signals), Decision::default());
+}
+
+#[test]
 fn a_name_typed_beside_a_sign_is_found_in_a_line() {
     let signals = Signals {
         lines: vec![line(100, "r1", "Ana 09:14: Acme™ says ship it")],

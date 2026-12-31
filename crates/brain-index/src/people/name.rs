@@ -1,6 +1,7 @@
 use unicode_general_category::{GeneralCategory, get_general_category};
 use unicode_normalization::UnicodeNormalization;
 use unicode_normalization::char::is_combining_mark;
+use unicode_segmentation::UnicodeSegmentation;
 
 /// A name a source gave, matched by its folded form: compatibility decomposed, case folded, a few
 /// common stroke letters (ø ł đ ð æ œ þ ħ ŧ ı ß) written plain, and everything but letters and digits
@@ -52,14 +53,23 @@ pub fn fold_chars(raw: &str, other: impl Fn(char) -> &'static str) -> String {
     folded
 }
 
-/// What may or may not be part of the word it is typed against: a sign that decomposes to
-/// letters or digits (a trade mark, a square Co., a modifier letter), any number that is not a
-/// decimal digit or a letter (circled, raised, lowered, bracketed, a fraction), which a name
-/// still counts, and U+20E3, which makes a key cap of the digit before it.
-pub fn is_sign(c: char) -> bool {
-    c == '\u{20e3}'
-        || get_general_category(c) == GeneralCategory::OtherNumber
-        || (!is_name_char(c) && std::iter::once(c).nfkd().any(is_name_char))
+/// `raw` one mark a person sees at a time (a grapheme cluster), and whether that mark is a sign,
+/// which may or may not be part of the word it is typed against. A plain letter or decimal digit,
+/// with its accents, is part of the word. A sign folds to a letter or digit and holds something
+/// else that does: a trade mark, a circled or raised digit, a modifier letter, a key cap or any
+/// other enclosed character.
+pub fn marks(raw: &str) -> impl Iterator<Item = (&str, bool)> {
+    raw.graphemes(true).map(|mark| (mark, is_sign(mark)))
+}
+
+fn is_sign(mark: &str) -> bool {
+    use GeneralCategory::*;
+    let odd = |c: char| {
+        let category = get_general_category(c);
+        let plain = is_name_char(c) && !matches!(category, LetterNumber | OtherNumber);
+        category == EnclosingMark || (!plain && std::iter::once(c).nfkd().any(is_name_char))
+    };
+    mark.chars().any(odd) && mark.nfkd().any(is_name_char)
 }
 
 /// A letter that is not a modifier (an okina is an apostrophe to the person typing it), or a

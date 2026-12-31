@@ -527,6 +527,8 @@ dependencies = [
  "jiff 0.2.46",
  "rusqlite",
  "tempfile",
+ "unicode-general-category",
+ "unicode-normalization",
 ]
 
 [[package]]
@@ -553,6 +555,7 @@ dependencies = [
  "tokenizers",
  "unicode-general-category",
  "unicode-normalization",
+ "unicode-segmentation",
  "uuid",
  "zeroize",
 ]
