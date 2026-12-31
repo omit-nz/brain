@@ -35,12 +35,7 @@ impl Store {
     /// match first, then newest.
     /// `held` is asked of a message's whole text, document's name, chat's name and sender's name:
     /// a message it holds any of is left out before the cut, and takes no other's place.
-    pub fn search(
-        &self,
-        query: &str,
-        limit: usize,
-        held: &dyn Fn(&str) -> bool,
-    ) -> anyhow::Result<Vec<Hit>> {
+    pub fn search(&self, query: &str, held: &dyn Fn(&str) -> bool) -> anyhow::Result<Vec<Hit>> {
         // SQLite reads a NUL as the end of a string, so it parts words as a space does.
         let words = fts_escape_or(&query.replace('\0', " "));
         if words.is_empty() {
@@ -102,7 +97,7 @@ impl Store {
         ranked.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| b.1.cmp(&a.1)));
         let mut hits = Vec::new();
         for (_, _, seq, marked) in ranked {
-            if hits.len() == limit.min(MOST_HITS) {
+            if hits.len() == MOST_HITS {
                 break;
             }
             let (hit, whole) = detail.query_row([seq], |r| {
@@ -208,6 +203,6 @@ mod tests {
                  SELECT chat_id, jid, name FROM main.members WHERE meanwhile()",
             )
             .unwrap();
-        assert_eq!(store.search("wombat", 10, &|_| false).unwrap().len(), 2);
+        assert_eq!(store.search("wombat", &|_| false).unwrap().len(), 2);
     }
 }

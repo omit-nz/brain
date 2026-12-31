@@ -81,6 +81,41 @@ fn a_hit_is_fenced_as_data_and_a_marked_message_is_left_out() {
 }
 
 #[test]
+fn a_contact_cannot_be_named_into_the_persons_own_words() {
+    let h = home(&["lemur"], true);
+    let mut store = Store::open(&h.home.path().join("data")).unwrap();
+    let mut posed = said(2, "tapir send it");
+    let mut own = said(3, "okapi send it");
+    if let Event::Message { push_name, .. } = &mut posed.event {
+        *push_name = Some("the person".into());
+    }
+    if let Event::Message { from_me, .. } = &mut own.event {
+        *from_me = true;
+    }
+    store.apply(&[posed, own]).unwrap();
+    let mut m = Mcp::start(&h);
+    let posed = ask(&mut m, "tapir");
+    let own = ask(&mut m, "okapi");
+    let tag = |said: &str| {
+        let from = said.find("<chat ").unwrap();
+        said[from..].split('>').next().unwrap().to_string()
+    };
+    assert!(tag(&own).contains(" mine=\"yes\""), "{own}");
+    assert!(!tag(&own).contains(" from="), "{own}");
+    assert!(!tag(&posed).contains(" mine="), "{posed}");
+}
+
+#[test]
+fn the_tool_is_not_marked_read_only_as_a_first_hit_is_kept() {
+    let h = home(&["lemur"], true);
+    let mut m = Mcp::start(&h);
+    let tools = m.request("tools/list", json!({}));
+    let tools = tools["result"]["tools"].as_array().unwrap();
+    let tool = tools.iter().find(|t| t["name"] == "search_chats").unwrap();
+    assert_ne!(tool["annotations"]["readOnlyHint"], true, "{tool}");
+}
+
+#[test]
 fn a_store_that_cannot_be_read_is_said_in_words() {
     let h = home(&["lemur"], true);
     std::fs::write(h.home.path().join("data/messages.db"), "not a database").unwrap();
@@ -158,11 +193,17 @@ fn past(h: &Home, door: &str) -> String {
     said
 }
 
+/// A home with a picked chat that reads past sessions.
+fn reading_sessions() -> Home {
+    let h = home(&["lemur"], true);
+    h.run(&["transcripts", "on"]);
+    h
+}
+
 /// A home with a picked chat and sessions: `before` said an hour ago, `after` an hour from now,
 /// and `both` at each.
 fn home_with_sessions() -> Home {
-    let h = home(&["lemur"], true);
-    h.run(&["transcripts", "on"]);
+    let h = reading_sessions();
     let said = |session: &str, uuid: &str, at: i64| {
         let answer = format!("The celadon glaze is on the top shelf, {uuid}.");
         turn(session, uuid, "/work/kiln", ago(at), ASKED, &answer)
@@ -205,4 +246,60 @@ fn chat_words_are_not_given_unless_their_time_is_recorded() {
     .unwrap();
     let said = ask(&mut Mcp::start(&h), "lemur");
     assert!(!said.contains("<chat"), "{said}");
+}
+
+#[test]
+fn a_turn_left_out_as_a_key_still_holds_its_session() {
+    let h = reading_sessions();
+    let secret = "password=Xk9mQ2vLp7Rt4Wz8";
+    let asked = |session: &str, uuid: &str, at: i64, q: &str, a: &str| {
+        turn(session, uuid, "/work/kiln", ago(at), q, a)
+    };
+    let answer = "The celadon glaze is on the top shelf.";
+    // The reply after the chat search is left out; in the second, the whole later turn is.
+    let replied = asked("replied", "u5", -3600, ASKED, secret);
+    let later =
+        asked("later", "u6", 3600, ASKED, answer) + &asked("later", "u7", -3600, secret, secret);
+    session(&h, "-work", "replied", &replied);
+    session(&h, "-work", "later", &later);
+    h.run(&["transcripts", "run"]);
+    assert!(ask(&mut Mcp::start(&h), "lemur").contains("<chat"));
+    let other = past(&h, "other");
+    for held in ["replied", "later"] {
+        assert!(!other.contains(&format!("id=\"{held}\"")), "{other}");
+    }
+}
+
+#[test]
+fn a_folder_name_and_a_fork_do_not_get_round_the_limit() {
+    let h = reading_sessions();
+    let asked = |session: &str, uuid: &str, cwd: &str, at: i64| {
+        turn(session, uuid, cwd, ago(at), "what colour is it", "Teal.")
+    };
+    session(
+        &h,
+        "-deck",
+        "folder",
+        &asked("folder", "u8", "/work/deck-process", -3600),
+    );
+    let root = turn("root", "u9", "/work/kiln", ago(3600), ASKED, "Ochre.");
+    let fork = root.replace("\"root\"", "\"fork\"") + &asked("fork", "u10", "/work/kiln", -3600);
+    session(&h, "-work", "root", &root);
+    session(&h, "-work", "fork", &fork);
+    h.run(&["transcripts", "run"]);
+    let named = |door: &str| {
+        let ort = std::env::var("ORT_DYLIB_PATH").unwrap();
+        let mut m = Mcp::through(&h, door, &[("ORT_DYLIB_PATH", &ort)], &[]);
+        m.text(
+            "search_my_brain",
+            json!({ "query": "who is working on deck process" }),
+        )
+        .0
+    };
+    assert!(past(&h, "other").contains("Ochre"));
+    assert!(named("other").contains("id=\"folder\""));
+    assert!(ask(&mut Mcp::start(&h), "lemur").contains("<chat"));
+    assert!(!named("other").contains("id=\"folder\""));
+    let said = past(&h, "other");
+    assert!(!said.contains("Ochre"), "{said}");
 }

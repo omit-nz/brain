@@ -1520,11 +1520,7 @@ impl Server {
 
     #[tool(
         description = "Search what was said in the chats this person picked. Gives a few short lines, never a whole chat.",
-        annotations(
-            read_only_hint = true,
-            destructive_hint = false,
-            open_world_hint = false
-        )
+        annotations(destructive_hint = false, open_world_hint = false)
     )]
     async fn search_chats(&self, Parameters(a): Parameters<ChatArgs>) -> Result<String, String> {
         self.blocking("search_chats", a, |s, a| {

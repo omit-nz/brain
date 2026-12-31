@@ -17,7 +17,7 @@ Before brain is set up neither a hook nor a tool call is recorded. On a brain ma
   it failed, and the ids of the notes the reply named. The folder a `share` call names is kept as asked,
   as every argument is. No reply is kept. A capture, a correction,
   a room post, their titles, the id a `room_post` gives as `replaces`, the text of a `report_miss` call (its kind is kept as asked), the note a correction names, the name and value of a `clients` call, the post and what of a `report_slip` and the room and session names (a `report_slip`'s `owes` among them) of a call
-  that failed are kept as their length, and so is anything over 2,000 characters. A question is kept as asked, so it holds whatever words were put
+  that failed are kept as their length, and so is anything over 2,000 characters. The query of a `search_chats` call is kept as its length. A question is kept as asked, so it holds whatever words were put
   in it. A call refused before it reaches its tool is not recorded, nor is one brain fails inside,
   and one can be missed when the store stays busy or brain is ended. `brain calls` reads them
   back, and they age out and are purged as the other runs are.
