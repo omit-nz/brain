@@ -113,7 +113,7 @@ pub enum Screen {
 }
 
 /// What a framebuffer says of itself only once a panel or a monitor is on it.
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", all(test, unix)))]
 const OF_A_PANEL: [&str; 5] = [
     "DisplayWidth",
     "DisplayHeight",
@@ -125,7 +125,7 @@ const OF_A_PANEL: [&str; 5] = [
 /// Reads `ioreg`'s list of the framebuffers, one for each built-in panel and each port. Only a
 /// list in which every one is an empty port says there is no screen; a sleeping panel or a closed
 /// laptop is not one.
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", all(test, unix)))]
 fn read_screens(listed: &str) -> Screen {
     let mut ports: Vec<Vec<(&str, &str)>> = Vec::new();
     for line in listed.lines() {
