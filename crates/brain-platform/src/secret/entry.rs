@@ -18,6 +18,7 @@ pub(super) fn refused(e: Error) -> io::Error {
     let kind = match e {
         Error::NoStorageAccess(_) => io::ErrorKind::PermissionDenied,
         Error::NotSupportedByStore(_) => io::ErrorKind::Unsupported,
+        Error::BadEncoding(_) | Error::BadDataFormat(..) => io::ErrorKind::InvalidData,
         _ => io::ErrorKind::Other,
     };
     // A secret's bytes are never in an error.
@@ -162,6 +163,8 @@ mod tests {
                 io::ErrorKind::Unsupported,
             ),
             (Error::PlatformFailure(why()), io::ErrorKind::Other),
+            // Only an item that is there and cannot be read lets a connect go on and replace it.
+            (Error::BadEncoding(vec![0]), io::ErrorKind::InvalidData),
         ] {
             assert_eq!(refused(error).kind(), kind);
         }

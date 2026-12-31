@@ -16,6 +16,12 @@ pub(crate) fn normalise(raw: &str) -> Option<String> {
     })
 }
 
+/// Whether an id is a status post's, a broadcast list's or a newsletter's.
+pub(crate) fn is_to_many(raw: &str) -> bool {
+    let raw = raw.trim().to_lowercase();
+    raw.ends_with("@broadcast") || raw.ends_with("@newsletter")
+}
+
 pub(crate) fn is_group(jid: &str) -> bool {
     jid.ends_with(GROUP)
 }

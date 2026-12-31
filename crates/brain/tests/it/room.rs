@@ -2211,3 +2211,153 @@ fn room_read_and_new_print_each_post_id() {
         }
     }
 }
+
+/// `ana` and `cy` each read their own room just before the ask, and `bo` posts `text` in its own.
+fn post_to_two_readers(h: &Home, text: &str) -> String {
+    reads(h, "lane-ana", "ana", "2026-12-06T04:44:29Z");
+    reads(h, "lane-cy", "cy", "2026-12-06T04:44:29Z");
+    room(h, ASKED, &["post", "--room", "lane-bo", "--as", "bo", text])
+}
+
+#[test]
+fn every_copied_name_gets_the_post() {
+    let h = home();
+    let out = post_to_two_readers(&h, "For bo, cc ana, cy: the menu is out.");
+    assert!(out.contains("copied to lane-ana"), "{out}");
+    assert!(out.contains("copied to lane-cy"), "{out}");
+}
+
+#[test]
+fn a_name_no_reader_has_is_said() {
+    let h = home();
+    let out = post_to_two_readers(&h, "For zed, cc the print shop: the menu is out.");
+    assert!(out.contains("Reached nobody: zed, print shop."), "{out}");
+}
+
+#[test]
+fn a_reader_of_this_room_the_person_and_every_lane_are_not_said_to_be_unreached() {
+    let h = home();
+    reads(&h, "lane-bo", "dee", "2026-12-06T04:44:29Z");
+    for text in [
+        "For dee, cc riley: the menu is out.",
+        "For every lane: hold the merges.",
+        "For bo, cc all: hold the merges.",
+    ] {
+        let out = post_to_two_readers(&h, text);
+        assert!(!out.contains("Reached nobody"), "{text}: {out}");
+    }
+}
+
+#[test]
+fn a_copied_reader_gone_quiet_is_posted_to_and_said() {
+    let h = home();
+    reads(&h, "lane-ana", "ana", "2026-12-06T01:00:00Z");
+    let out = room(
+        &h,
+        ASKED,
+        &[
+            "post",
+            "--room",
+            "lane-bo",
+            "--as",
+            "bo",
+            "For bo, cc ana: done.",
+        ],
+    );
+    assert!(out.contains("copied to lane-ana"), "{out}");
+    assert!(out.contains("ana has read nothing since"), "{out}");
+}
+
+#[test]
+fn a_held_post_says_who_it_reaches_not_and_reaches_the_copied() {
+    let h = home();
+    reads(&h, "lane-ana", "ana", "2026-12-06T04:44:29Z");
+    let out = room(
+        &h,
+        ASKED,
+        &[
+            "post",
+            "--room",
+            "lane-bo",
+            "--as",
+            "bo",
+            "--at",
+            "2026-12-06T05:15:00Z",
+            "For bo, cc ana, zed: done.",
+        ],
+    );
+    assert!(out.contains("Reaches nobody yet: zed."), "{out}");
+    let daemon = super::daemon::Daemon::start_at(
+        &h,
+        "2026-12-06T05:16:00Z",
+        &[("BRAIN_TEST_SCHEDULED_EVERY_MS", "100")],
+    );
+    super::daemon::until(
+        "the copy",
+        || in_room(&h, "lane-ana").len() == 2,
+        || daemon.stderr(),
+    );
+}
+
+#[test]
+fn a_held_post_whose_readers_cannot_be_read_is_not_held() {
+    let h = home();
+    let readers = h.home.path().join("data/room-readers");
+    let _ = fs::remove_dir_all(&readers);
+    fs::write(&readers, "not a folder").unwrap();
+    let post = |text: &str| {
+        let out = h
+            .brain()
+            .args([
+                "--now",
+                ASKED,
+                "room",
+                "post",
+                "--at",
+                "2026-12-06T05:15:00Z",
+                text,
+            ])
+            .output()
+            .unwrap();
+        (
+            out.status.success(),
+            h.home.path().join("data/room-scheduled"),
+        )
+    };
+    let (ok, held) = post("For bo: done.");
+    assert!(!ok);
+    assert!(files(&held).is_empty());
+    // A post refused by a check of its own says that, whatever the readers are.
+    let said = refused(&h, &["post", "--at", "tomorrow", "For bo: done."]);
+    assert!(said.contains("tomorrow"), "{said}");
+    let (ok, held) = post("done.");
+    assert!(ok, "a post for nobody reads no readers");
+    assert_eq!(files(&held).len(), 1);
+}
+
+/// Only whom a post asks may answer it into their own room.
+#[test]
+fn a_copied_name_does_not_get_the_askers_answers() {
+    let h = home();
+    reads(&h, "lane-ana", "ana", "2026-12-06T04:44:29Z");
+    reads(&h, "lane-cy", "cy", "2026-12-06T04:44:29Z");
+    reads(&h, "lane-bo", "bo", "2026-12-06T04:44:29Z");
+    room(
+        &h,
+        ASKED,
+        &[
+            "post",
+            "--room",
+            "lane-bo",
+            "--as",
+            "ana",
+            "For cy, cc bo: x",
+        ],
+    );
+    let out = room(
+        &h,
+        ASKED,
+        &["post", "--room", "lane-bo", "--as", "bo", "done."],
+    );
+    assert!(!out.contains("copied to lane-ana"), "{out}");
+}

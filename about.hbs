@@ -1,0 +1,19 @@
+The crates brain is built from, and their licences
+
+brain is built from these crates for macOS, Linux and Windows. Not every one is in every build, and
+some, procedural macros among them, only run while it is built and are not in it. Each licence is
+followed by the crates taken under it, with where their source is, and by its text as they carry it.
+scripts/crate-notices.sh makes this file with cargo-about.
+{{#each licenses}}
+
+================================================================================
+{{{name}}} ({{{id}}}), used by:
+{{#each used_by}}
+{{#if crate.source}}
+  {{{crate.name}}} {{{crate.version}}}  https://crates.io/crates/{{{crate.name}}}/{{{crate.version}}}
+{{/if}}
+{{/each}}
+--------------------------------------------------------------------------------
+
+{{{text}}}
+{{/each}}

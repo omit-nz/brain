@@ -13,25 +13,13 @@ final class SystemAudio {
     /// Returns the name of the output the call is heard on.
     func start(into track: TrackWriter) throws -> String {
         let output = try defaultDevice(kAudioHardwarePropertyDefaultOutputDevice)
-        guard let outputUID = string(output, kAudioDevicePropertyDeviceUID) else {
-            throw AudioError(what: "reading the output device", status: kAudioHardwareBadDeviceError)
-        }
         let description = CATapDescription(stereoGlobalTapButExcludeProcesses: ownProcessObject().map { [$0] } ?? [])
         description.uuid = UUID()
         description.isPrivate = true
         description.muteBehavior = .unmuted
         try check(AudioHardwareCreateProcessTap(description, &tap), "creating the system audio tap")
 
-        let composition: [String: Any] = [
-            kAudioAggregateDeviceNameKey: "brain meet",
-            kAudioAggregateDeviceUIDKey: "nz.omit.brain.meet.\(UUID().uuidString)",
-            kAudioAggregateDeviceIsPrivateKey: true,
-            kAudioAggregateDeviceMainSubDeviceKey: outputUID,
-            kAudioAggregateDeviceSubDeviceListKey: [[kAudioSubDeviceUIDKey: outputUID]],
-            kAudioAggregateDeviceTapListKey: [[kAudioSubTapUIDKey: description.uuid.uuidString, kAudioSubTapDriftCompensationKey: true]],
-            kAudioAggregateDeviceTapAutoStartKey: true,
-        ]
-        try check(AudioHardwareCreateAggregateDevice(composition as CFDictionary, &aggregate), "creating the capture device")
+        try check(AudioHardwareCreateAggregateDevice(captureDevice(tap: description.uuid) as CFDictionary, &aggregate), "creating the capture device")
 
         var property = address(kAudioTapPropertyFormat)
         var streamFormat = AudioStreamBasicDescription()

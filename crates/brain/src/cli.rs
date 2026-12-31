@@ -2019,7 +2019,7 @@ fn room_cmd(dirs: &Dirs, clock: &dyn Clock, action: RoomAction) -> anyhow::Resul
             let author = author.unwrap_or_else(|| config.me.clone());
             let text = post_text(text)?;
             let tz = jiff::tz::TimeZone::system();
-            let held = scheduled::schedule(
+            let (held, unreached) = scheduled::schedule(
                 &vault,
                 &dirs.data,
                 &config.guard,
@@ -2037,6 +2037,9 @@ fn room_cmd(dirs: &Dirs, clock: &dyn Clock, action: RoomAction) -> anyhow::Resul
                 },
             )?;
             println!("held {} for {}", held.id, scheduled::local(held.at, &tz));
+            if let Some(line) = unreached {
+                println!("{}", terminal(&line));
+            }
             if !daemon::running(dirs) {
                 println!("nothing will be posted until brain daemon is running");
             }
@@ -2067,6 +2070,9 @@ fn room_cmd(dirs: &Dirs, clock: &dyn Clock, action: RoomAction) -> anyhow::Resul
                 replaces.as_deref(),
             )?;
             println!("{}", p.id);
+            for line in &p.said {
+                println!("{}", terminal(line));
+            }
             for to in &p.copies {
                 println!("{}", terminal(&format!("copied to {to}")));
             }

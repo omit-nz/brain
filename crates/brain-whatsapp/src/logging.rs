@@ -1,4 +1,4 @@
-//! The helper's log, on stderr, which brain appends to `whatsapp.log`. The library logs what it
+//! The helper's log, on stderr, which brain appends to `reader.log`. The library logs what it
 //! handles, JIDs and message details among it, so its records keep their level and target only.
 //! The helper's own lines are literals the source scan checks.
 
