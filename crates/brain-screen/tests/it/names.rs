@@ -18,6 +18,9 @@ fn a_client_is_gated_by_domain_name_or_contact_in_the_title() {
         ("tui-glassworks - Editor", HELD),
         ("~/jobs/Tui_Glassworks/quote.md", HELD),
         ("Re: accounts@tuiglass.example - Draft", HELD),
+        ("Re: jo@mailhost.example", HELD),
+        // A name begins a word.
+        ("Putui Glassworks - a", None),
         // A name inside a longer word is not the name; a client not on the list is read.
         ("tui-glassworkshop - Editor", None),
         ("Tui Glassworkshop - Made Up", None),
@@ -127,9 +130,11 @@ fn a_blank_name_gates_nothing_and_a_row_that_names_nothing_gives_no_rules() {
     let blank = [client("blank", &[" ", "Moa"])];
     assert_eq!(titled(&blank, "Plan - Made Up"), None);
     // Names that fold to no word are found as written.
-    let marks = [client("marks", &["🔒", "!!!"])];
-    assert_eq!(titled(&marks, "🔒 quote.md"), HELD);
-    let gone = load(&[client("gone", &[])], &Ok(directory()));
+    let marks = [client("marks", &["\u{1f512}", "!!!"])];
+    assert_eq!(titled(&marks, "\u{1f512} quote.md"), HELD);
+    // Each row names something, not only the list as a whole.
+    let never = [client("tui", &[]), client("zed", &[])];
+    let gone = load(&never, &Ok(directory()));
     assert_eq!(gone.err(), Some(Unreadable { what: "never" }));
 }
 
@@ -155,6 +160,7 @@ fn a_one_letter_name_with_symbols_is_held_as_written() {
         ("Q - quote.md", HELD),
         ("quick.md - Editor", None),
         ("i++ - Editor", None),
+        ("a.md - Editor", None),
         // No word in another alphabet either.
         ("Я дома", None),
         ("Я+ - Files", HELD),
@@ -165,7 +171,7 @@ fn a_one_letter_name_with_symbols_is_held_as_written() {
 
 #[test]
 fn a_letter_beside_any_symbol_is_held_as_written() {
-    for name in ["Z#", "Z$", "Z^", "Z°", "Z:", "Z!", "Z%", "Z\u{20e3}"] {
+    for name in ["Z*", "Z#", "Z$", "Z^", "Z°", "Z:", "Z!", "Z%", "Z\u{20e3}"] {
         let row = [client("k", &[name])];
         assert_eq!(titled(&row, "z.md - Editor"), None, "{name}");
         assert_eq!(titled(&row, &format!("{name} - Files")), HELD, "{name}");
@@ -213,10 +219,10 @@ fn a_korean_name_is_joined_only_between_hangul() {
     }
     let row = [client("k", &["Moa Signs"])];
     assert_eq!(titled(&row, "moasigns - Editor"), None);
-    // Nor inside another word: 기안서, a draft, begins with the jamo of 기아.
-    let row = [client("k", &["기아"])];
-    assert_eq!(titled(&row, "기안서 - Editor"), None);
-    assert_eq!(titled(&row, "기아 - Editor"), HELD);
+    // Nor inside another word: 투인서 begins with the jamo of 투이.
+    let row = [client("k", &["투이"])];
+    assert_eq!(titled(&row, "투인서 - Editor"), None);
+    assert_eq!(titled(&row, "투이 - Editor"), HELD);
 }
 
 #[test]
@@ -262,12 +268,13 @@ fn a_title_with_a_sign_that_folds_to_a_letter_or_digit_is_gated_while_a_client_i
         "\u{2116}5 Cafe - plan",
         "Studio \u{277a} - plan",
         "1\u{200b}\u{20e3}Acme",
+        "\u{ffbe}\u{ffc2}\u{ffa4}\u{ad6d}",
     ] {
         assert_eq!(titled(&row, title), HELD, "{title}");
         assert_eq!(titled(&[], title), None, "{title}");
     }
-    // Joiners, half and full width letters, a letter that decomposes in its own script, a spacing
-    // mark, an ampersand and signs that fold to nothing can be read.
+    // Joiners, half and full width letters, a letter that decomposes in a script written without
+    // spaces, accents typed apart, a spacing mark, an ampersand and signs that fold to nothing can be read.
     for title in [
         "\u{645}\u{6cc}\u{200c}\u{631}\u{648}\u{645}",
         "\u{ff83}\u{ff9e}\u{ff70}\u{ff80}\u{ff8d}\u{ff9e}\u{ff70}\u{ff7d}",
@@ -275,6 +282,8 @@ fn a_title_with_a_sign_that_folds_to_a_letter_or_digit_is_gated_while_a_client_i
         "\u{e04}\u{e33}\u{e16}\u{e32}\u{e21}",
         "\u{915}\u{93e}\u{92e}",
         "Moa \u{ff06} Tui",
+        "Cafe\u{301}",
+        "gutters - plan",
         "\u{1f3e0} Plan\u{ae}",
     ] {
         assert_eq!(titled(&row, title), None, "{title}");
@@ -288,8 +297,34 @@ fn a_hidden_character_does_not_split_or_join_a_name() {
         "Tui\u{200b}Glassworks",
         "Tui Glass\u{ad}works",
         "!\u{200b}!! - a",
+        "Tui Glass\u{3164}works",
+        "Tui Glass\u{2065}works",
     ] {
         assert_eq!(held.title(title), HELD, "{title}");
+    }
+}
+
+#[test]
+fn a_name_is_found_past_what_is_no_part_of_it() {
+    for (name, title) in [
+        // Hidden in the listed name: read as a space and as nothing.
+        ("Moa\u{200b}Signs", "Moa Signs"),
+        ("Moa\u{200b}Signs", "MoaSigns"),
+        // A stroke that stretches a word, in the title or the name.
+        ("محمد", "محـــمد"),
+        ("محـمد", "محمد"),
+        ("ߞߊ", "ߞ\u{7fa}ߊ"),
+        // Around a letter and its symbol.
+        ("(C++)", "C++ - a"),
+        ("\u{2460} C++", "C++ - a"),
+        ("C++", "c++ - a"),
+        ("...", "... - a"),
+    ] {
+        assert_eq!(
+            titled(&[client("k", &[name])], title),
+            HELD,
+            "{name}: {title}"
+        );
     }
 }
 

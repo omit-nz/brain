@@ -14,7 +14,7 @@ pub fn directory() -> Directory {
         domains: vec![domain.into()],
         contacts: vec![contact.into()],
     };
-    Directory {
+    let mut directory = Directory {
         clients: vec![
             client(
                 "tui",
@@ -38,6 +38,7 @@ pub fn directory() -> Directory {
                 (SignKind::Word, "harbour refit"),
                 (SignKind::Word, "roofing"),
                 (SignKind::Word, "Node.js"),
+                (SignKind::Word, "gutters -"),
                 (SignKind::Branch, "north wing"),
             ]
             .map(|(kind, value)| Sign {
@@ -46,7 +47,12 @@ pub fn directory() -> Directory {
             })
             .into(),
         }],
-    }
+    };
+    // A contact whose host is none of the client's domains.
+    directory.clients[0]
+        .contacts
+        .push("jo@mailhost.example".into());
+    directory
 }
 
 /// The rules these never rows give, written into a real store before they are read.

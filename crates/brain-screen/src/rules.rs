@@ -4,12 +4,14 @@
 //!
 //! In doubt nothing is recorded: while a client is listed, a title with one mark that folds to a
 //! letter or digit and is not a plain one (`™`, `①`, a key cap) is gated, since it cannot be read
-//! for sure. A letter in a square folds to nothing and is not seen. A name that holds such a mark
-//! is found with it and without.
+//! for sure. A letter in a square folds to nothing and is not seen. A listed name that holds
+//! such a mark is also read with the mark as a space, so `Moa Signs™` is found as `Moa Signs`. It
+//! is not found without the mark when the rest is symbols alone (`!!!™`) or one letter beside one
+//! (`Q®`), nor written closed up where the mark stood between letters (`Acme™Labs` as `AcmeLabs`).
 //!
 //! Each entry is held whole, as it is typed. What takes an entry apart (legal endings, hosts in
-//! both forms, addresses, persons) follows, and nothing calls this until it and the private
-//! folders, apps and sites do.
+//! both forms, addresses, persons) follows, with a title's escapes written out (`%20`, `&amp;`).
+//! Nothing calls this until they and the private folders, apps and sites do.
 //!
 //! A never client's project word signs name it too, whole, when they are two words or more. One
 //! word may be an ordinary one, so it is left out.
@@ -17,7 +19,7 @@
 use std::collections::BTreeSet;
 
 use brain_hours::{Directory, SignKind, fold};
-use brain_index::people::is_filler;
+use brain_names::UNSEEN;
 use brain_note::norm;
 use brain_note::script::written_unspaced;
 use unicode_general_category::{GeneralCategory, get_general_category};
@@ -119,19 +121,23 @@ impl Rules {
     }
 }
 
-/// A character that shows as nothing: a soft hyphen, a zero width space, a Hangul filler.
+/// A character that is no part of what a word says: one that shows as nothing, and the strokes
+/// that only stretch an Arabic or N'Ko word (tatweel, lajanyalan).
 fn hidden(c: char) -> bool {
-    is_filler(c) || get_general_category(c) == GeneralCategory::Format
+    matches!(c, '\u{640}' | '\u{7fa}') || UNSEEN.is_match(c.encode_utf8(&mut [0; 4]))
 }
 
 /// Part of the word it is typed in: an accent, or a letter or decimal digit that is not another
 /// one drawn differently. In a script written without spaces, and in the full and half width
-/// forms, such a letter is still the letter of its word, and so are the half width voiced marks.
+/// forms, such a letter is still the letter of its word, and so are the half width voiced marks. Half width
+/// Hangul is not: it does not fold back to the syllable it spells.
 fn plain(c: char) -> bool {
     use GeneralCategory::*;
     let itself = || {
         let one = || std::iter::once(c);
-        written_unspaced(c) || matches!(c, '\u{ff00}'..='\u{ffef}') || one().nfkd().eq(one().nfd())
+        written_unspaced(c)
+            || matches!(c, '\u{ff00}'..='\u{ffa0}' | '\u{ffdd}'..='\u{ffef}')
+            || one().nfkd().eq(one().nfd())
     };
     match get_general_category(c) {
         NonspacingMark | SpacingMark => true,
@@ -163,18 +169,17 @@ fn unsure(text: &str) -> bool {
 }
 
 /// Every way these texts fold. Hangul is put together again, so a syllable is compared whole:
-/// unfolded to jamo, 기아 begins 기안서.
+/// unfolded to jamo, 투이 begins 투인서.
 fn readings(texts: &[&str]) -> BTreeSet<String> {
     (texts.iter())
         .map(|t| scripts_apart(&norm::fold(&fold(t))))
         .collect()
 }
 
-/// `text` as a name is held as written: in either Unicode form, without hidden characters or the
-/// selectors that only choose how a symbol is drawn.
+/// `text` as a name is held as written: in either Unicode form, without hidden characters, among
+/// them the selectors that only choose how a symbol is drawn.
 fn as_written(text: &str) -> String {
-    let drawn = |c| hidden(c) || matches!(c, '\u{fe00}'..='\u{fe0f}');
-    norm::fold(text).replace(drawn, "")
+    norm::fold(text).replace(hidden, "")
 }
 
 /// `text` as [`as_written`] gives it, and again with each compatibility form (a full width or

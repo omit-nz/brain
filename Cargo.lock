@@ -720,6 +720,7 @@ dependencies = [
  "anyhow",
  "brain-hours",
  "brain-index",
+ "brain-names",
  "brain-note",
  "brain-platform",
  "cbc",

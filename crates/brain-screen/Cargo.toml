@@ -11,6 +11,7 @@ repository.workspace = true
 anyhow.workspace = true
 brain-hours = { path = "../brain-hours" }
 brain-index = { path = "../brain-index" }
+brain-names = { path = "../brain-names" }
 brain-note = { path = "../brain-note" }
 brain-platform = { path = "../brain-platform", features = ["secret"] }
 getrandom.workspace = true
