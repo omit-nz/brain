@@ -48,6 +48,10 @@ fn load_apart() -> Duration {
 /// `Launchctl::item_home`.
 const HOME_KEY: &str = "<key>BRAIN_HOME</key>\n    <string>";
 
+/// What stands before the priority class in the property list: written by `plist`, read back by
+/// `raise_priority`.
+const PROCESS_TYPE: &str = "<key>ProcessType</key>\n  <string>";
+
 fn xml(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
@@ -84,8 +88,7 @@ pub fn plist(exe: &Path, log: &Path, brain_home: Option<&Path>) -> String {
     <key>SuccessfulExit</key>
     <false/>
   </dict>
-  <key>ProcessType</key>
-  <string>Background</string>
+  {PROCESS_TYPE}Standard</string>
   <key>StandardErrorPath</key>
   <string>{log}</string>
   <key>StandardOutPath</key>
@@ -162,6 +165,11 @@ impl Launchctl {
     /// Unsupported outside macOS, whatever the home.
     pub fn check_owner(&self) -> io::Result<()> {
         unsupported()?;
+        self.check_home()?;
+        self.check_login_item()
+    }
+
+    fn check_home(&self) -> io::Result<()> {
         let own = self.account_home.as_deref();
         let Some(own) = own.filter(|home| !home.as_os_str().is_empty()) else {
             return Err(io::Error::new(
@@ -178,7 +186,7 @@ impl Launchctl {
                 own.display()
             ))));
         }
-        self.check_login_item()
+        Ok(())
     }
 
     /// Refuses a brain run under `BRAIN_HOME` the login item of another: there is one per person,
@@ -254,6 +262,32 @@ impl Launchctl {
     pub fn boot_out(&self) -> io::Result<()> {
         self.check_owner()?;
         self.run(&["bootout", &format!("{}/{LABEL}", domain()?)])
+    }
+
+    /// Rewrites a login item an earlier release wrote to run in the background, which macOS
+    /// barely runs on a busy computer. Only the file: launchd reads it at the next login or
+    /// `start`, and loading it now would stop the daemon doing this. `Ok(false)` when there is
+    /// nothing to change, or where `start` would refuse: the item is another brain's, or `HOME` is
+    /// not the account's own home folder. Nothing is said of either, since nobody asked for this.
+    pub fn raise_priority(&self) -> io::Result<bool> {
+        let path = self.home.join(agent());
+        if !path.try_exists()? || self.check_home().is_err() {
+            return Ok(false);
+        }
+        match self.check_login_item() {
+            Err(e) if is_another_brains(&e) => return Ok(false),
+            checked => checked?,
+        }
+        let written = std::fs::read_to_string(&path)?;
+        let raised = written.replace(
+            &format!("{PROCESS_TYPE}Background<"),
+            &format!("{PROCESS_TYPE}Standard<"),
+        );
+        if raised == written {
+            return Ok(false);
+        }
+        write_atomic(&self.home, &agent(), raised.as_bytes(), Privacy::Normal)?;
+        Ok(true)
     }
 
     /// Writes the agent and loads it, replacing any agent loaded before, and lets it start at

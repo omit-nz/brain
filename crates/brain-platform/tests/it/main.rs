@@ -670,6 +670,52 @@ fn whose_the_daemon_is_cannot_be_asked_outside_macos() {
     }
 }
 
+/// `raise_priority` by a brain run under `brain_home`, over the login item of one run under
+/// `theirs` that an earlier release wrote: what it said, and whether the item was rewritten.
+fn raised(account_home: Option<&Path>, brain_home: Option<&str>, theirs: Option<&str>) -> bool {
+    let home = tempfile::tempdir().unwrap();
+    let agents = home.path().join("Library/LaunchAgents");
+    fs::create_dir_all(&agents).unwrap();
+    let item = agents.join("nz.omit.brain.plist");
+    let now = plist(
+        Path::new("/x/brain"),
+        Path::new("/x/log"),
+        theirs.map(Path::new),
+    );
+    let before = now.replace("<string>Standard</string>", "<string>Background</string>");
+    assert_ne!(before, now);
+    fs::write(&item, &before).unwrap();
+    let agent = brain_platform::service::Launchctl {
+        program: "/nonexistent".into(),
+        home: home.path().into(),
+        account_home: Some(account_home.unwrap_or(home.path()).into()),
+        brain_home: brain_home.map(Into::into),
+    };
+    let raised = agent.raise_priority().unwrap();
+    let after = if raised { &now } else { &before };
+    assert_eq!(&fs::read_to_string(&item).unwrap(), after);
+    raised
+}
+
+#[test]
+fn a_brains_own_login_item_is_taken_out_of_the_background() {
+    assert!(raised(None, None, None));
+    assert!(raised(None, Some("/scratch"), Some("/scratch")));
+}
+
+/// A scratch brain never rewrites the login item of the person's own, nor of another scratch one.
+#[test]
+fn another_brains_login_item_keeps_its_priority() {
+    assert!(!raised(None, Some("/scratch"), None));
+    assert!(!raised(None, Some("/scratch"), Some("/other")));
+}
+
+/// As `start`, `stop` and a restart leave the daemon alone there.
+#[test]
+fn a_login_item_outside_the_accounts_home_keeps_its_priority() {
+    assert!(!raised(Some(Path::new("/elsewhere")), None, None));
+}
+
 #[test]
 fn the_plist_runs_the_daemon_and_restarts_it_on_a_crash() {
     let p = plist(
@@ -696,10 +742,7 @@ fn the_plist_runs_the_daemon_and_restarts_it_on_a_crash() {
         flat.contains("<key>KeepAlive</key> <dict> <key>SuccessfulExit</key> <false/> </dict>"),
         "{p}"
     );
-    assert_eq!(
-        plist_value(&p, "ProcessType"),
-        "<string>Background</string>"
-    );
+    assert_eq!(plist_value(&p, "ProcessType"), "<string>Standard</string>");
     for key in ["StandardErrorPath", "StandardOutPath"] {
         assert_eq!(
             plist_value(&p, key),

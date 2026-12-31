@@ -14,7 +14,6 @@ count-syncs = []
 # seed of team sync later.
 secret = [
     "dep:keyring-core",
-    "dep:libc",
     "dep:sha2",
     "dep:apple-native-keyring-store",
     "dep:windows-native-keyring-store",
@@ -50,7 +49,7 @@ objc2-application-services = { version = "0.3", default-features = false, featur
 objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFArray", "CFBase", "CFDictionary", "CFNumber", "CFString", "CFURL"] }
 objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGEventSource", "CGEventTypes", "CGSession"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSURL"] }
-libc = { version = "0.2", optional = true }
+libc = "0.2"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # Asked what is locked before the store crate is, which would ask the person to unlock it.
