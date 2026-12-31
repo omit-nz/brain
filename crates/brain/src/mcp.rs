@@ -1730,7 +1730,9 @@ impl Server {
                 fence_ref(p.id, &p.rel, &p.title, None)
             );
             for to in &p.copies {
-                reply.push_str(&format!("\nCopied to {to}, the room its addressee reads."));
+                reply.push_str(&format!(
+                    "\nCopied to {to}, the room a name on the post reads."
+                ));
             }
             for (to, why) in &p.failed {
                 reply.push_str(&format!("\nNot copied to {to}: {why}."));

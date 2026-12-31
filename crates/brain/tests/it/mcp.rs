@@ -1902,7 +1902,7 @@ fn room_post_names_the_room_it_copied_to() {
     );
     assert!(!err, "{text}");
     assert!(
-        text.contains("\nCopied to lane-ana, the room its addressee reads."),
+        text.contains("\nCopied to lane-ana, the room a name on the post reads."),
         "{text}"
     );
 }

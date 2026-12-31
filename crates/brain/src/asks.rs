@@ -108,13 +108,16 @@ fn copied(item: &str) -> Option<&str> {
 
 /// What of a "For " line is its address.
 fn addressed(rest: &str) -> String {
+    // The colon of a clock time closes nothing.
+    let digit = |at: usize| rest.as_bytes().get(at).is_some_and(u8::is_ascii_digit);
+    let clock = |at: usize| at > 0 && digit(at - 1) && digit(at + 1);
     let stop = |from: usize| {
-        let tail = &rest[from..];
-        [tail.find(':'), tail.find(". ")]
-            .into_iter()
-            .flatten()
-            .min()
-            .map(|at| from + at)
+        let colon = rest[from..]
+            .match_indices(':')
+            .map(|(at, _)| from + at)
+            .find(|at| !clock(*at));
+        let full = rest[from..].find(". ").map(|at| from + at);
+        colon.into_iter().chain(full).min()
     };
     let mut end = stop(0).unwrap_or(rest.len());
     // "cc:" opens the copy list rather than closing the address.
@@ -156,10 +159,11 @@ fn named(part: &str) -> String {
     name(unarticled(part))
 }
 
-fn distinct(names: impl Iterator<Item = String>, me: &str) -> Vec<String> {
+fn distinct(names: impl Iterator<Item = String>) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for n in names {
-        if !n.is_empty() && n != me && !out.contains(&n) {
+        // A number or a time is nobody's name.
+        if n.chars().any(char::is_alphabetic) && !out.contains(&n) {
             out.push(n);
         }
     }
@@ -197,8 +201,8 @@ pub fn address(body: &str) -> (Vec<String>, Vec<String>) {
         .unwrap_or(parts.len());
     let (to, cc) = parts.split_at(at);
     (
-        distinct(to.iter().map(|p| named(p)), ""),
-        distinct(cc.iter().map(|p| named(copied(p).unwrap_or(p))), ""),
+        distinct(to.iter().map(|p| named(p))),
+        distinct(cc.iter().map(|p| named(copied(p).unwrap_or(p)))),
     )
 }
 
@@ -788,6 +792,12 @@ mod tests {
             ("For bo, from dan & cc ana: x", ana),
             ("For bo, from dan and cc ana, cy: x", both),
             ("For bo, from dan, cc: ana: x", ana),
+            // A clock time closes nothing and names nobody.
+            ("For bo, from dan, 14:00, cc ana: x", ana),
+            ("For bo, from dan 14:00, cc ana: x", ana),
+            ("For bo, from dan 14:00, cc ana, cy: x", both),
+            ("For bo, cc ana, 14:00: x", ana),
+            ("For bo, cc ana, 14: x", ana),
             ("For bo ,  cc :  ana", ana),
             ("For bo, from dan,  copy  to  ana: x", ana),
             // No copy.
