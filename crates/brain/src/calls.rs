@@ -121,7 +121,8 @@ impl Records {
             // A refused room or name may be anything, a note's words among them.
             let refused = failed && matches!(key.as_str(), "room" | "as" | "owes");
             if let Value::String(text) = value
-                && (refused || text.chars().count() > LONGEST)
+                // A search of chats may repeat what someone wrote in one.
+                && (refused || tool == "search_chats" || text.chars().count() > LONGEST)
             {
                 *value = count(text).into();
             }

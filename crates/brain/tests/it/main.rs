@@ -3,6 +3,7 @@ mod brief;
 mod callers;
 mod calls;
 mod capture;
+mod chat_search;
 mod clients;
 mod confirm;
 // The doors run on macOS; their stubs are shell scripts.

@@ -2,6 +2,7 @@
 
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
 use brain_index::db::{self, Durability, Migrations};
 use brain_platform::clock::{Clock, SystemClock};
@@ -13,6 +14,9 @@ pub(crate) const MIGRATIONS: &Migrations = &Migrations {
     namespace: "chats",
     steps: &[("0001_chats", include_str!("../migrations/0001_chats.sql"))],
 };
+
+/// How long a search waits for a write to end.
+const BUSY: Duration = Duration::from_secs(5);
 
 pub struct Store {
     pub(crate) conn: Connection,
@@ -77,6 +81,30 @@ impl Store {
             conn,
             clock: Arc::new(SystemClock),
         })
+    }
+
+    /// The store as a search reads it: never made, migrated, scrubbed or vacuumed. `None` when
+    /// no chat was ever stored; an error when it is behind this brain, ahead of it, or cannot be
+    /// opened.
+    pub fn open_to_read(data: &Path) -> anyhow::Result<Option<Store>> {
+        let file = data.join(crate::FILE);
+        if !file.try_exists()? {
+            return Ok(None);
+        }
+        let conn = db::open_current(&file, MIGRATIONS, Durability::Full, BUSY)?;
+        Ok(Some(Store {
+            conn,
+            clock: Arc::new(SystemClock),
+        }))
+    }
+
+    /// Whether the person picked any chat.
+    pub fn any_picked(&self) -> anyhow::Result<bool> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM chats WHERE picked_at IS NOT NULL)",
+            [],
+            |r| r.get(0),
+        )?)
     }
 
     pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> Store {

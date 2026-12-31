@@ -12,6 +12,11 @@ fn store(events: Vec<Event>) -> (tempfile::TempDir, Store) {
     (dir, store)
 }
 
+/// Holds nothing back.
+fn open(_: &str) -> bool {
+    false
+}
+
 fn pick_all(store: &mut Store) {
     for chat in store.chats().unwrap() {
         store.pick(&chat.id, true).unwrap();
@@ -19,7 +24,7 @@ fn pick_all(store: &mut Store) {
 }
 
 fn found(store: &Store, query: &str) -> Vec<String> {
-    let hits = store.search(query, 10).unwrap();
+    let hits = store.search(query, 10, &open).unwrap();
     hits.into_iter().map(|h| h.snippet).collect()
 }
 
@@ -33,7 +38,7 @@ fn only_picked_chats_are_searched() {
     let first = store.chats().unwrap().remove(0).id;
     store.pick(&first, true).unwrap();
     assert_eq!(found(&store, "quote"), ["the quote is ready"]);
-    let hit = store.search("quote", 10).unwrap().remove(0);
+    let hit = store.search("quote", 10, &open).unwrap().remove(0);
     assert_eq!(hit.chat, first);
     assert_eq!(hit.chat_name.as_deref(), Some("Sam Example"));
     assert_eq!(hit.at_ms, 1_700_000_000_000);
@@ -75,8 +80,8 @@ fn a_reply_is_small_however_much_was_said() {
         assert!(snippet.contains(word), "{snippet}");
         assert!(snippet.chars().count() <= 210, "{snippet}");
     }
-    assert_eq!(store.search("kiwi", 1000).unwrap().len(), 10);
-    assert_eq!(store.search("kiwi", 2).unwrap().len(), 2);
+    assert_eq!(store.search("kiwi", 1000, &open).unwrap().len(), 10);
+    assert_eq!(store.search("kiwi", 2, &open).unwrap().len(), 2);
 }
 
 #[test]
@@ -124,7 +129,24 @@ fn the_best_match_comes_first_then_the_newest() {
         heard("c", 500, "otter otter"),
     ]);
     pick_all(&mut store);
-    let hits = store.search("otter", 10).unwrap();
+    let hits = store.search("otter", 10, &open).unwrap();
     let times: Vec<i64> = hits.iter().map(|h| h.at_ms).collect();
     assert_eq!(times, [500, 2_000, 1_000]);
+}
+
+#[test]
+fn a_held_part_holds_the_message_wherever_it_is_and_takes_no_place() {
+    let far = format!("marmot {} hidden", "padding ".repeat(100));
+    let mut events = vec![said(PHONE, "far", &far)];
+    events.extend((0..12).map(|n| said(PHONE, &n.to_string(), "marmot hidden")));
+    events.push(said(OTHER, "b", "marmot shown"));
+    let (_dir, mut store) = store(events);
+    pick_all(&mut store);
+    let held = |part: &str| part.contains("hidden");
+    let hits = store.search("marmot", 10, &held).unwrap();
+    let shown: Vec<&str> = hits.iter().map(|h| h.snippet.as_str()).collect();
+    assert_eq!(shown, ["marmot shown"]);
+    // The name of the one who said it, or of the chat, holds it too.
+    let named = |part: &str| part == "Sam Example";
+    assert_eq!(store.search("marmot", 10, &named).unwrap(), []);
 }

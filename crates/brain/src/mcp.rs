@@ -29,6 +29,8 @@ use brain_index::rerank::Reranker;
 use brain_index::store::{FENCE_LOSS, Lost, Updating};
 use brain_index::{Due, Hit, Index, NOTHING_SHARED, Query, Scope, embed, is_gap, sessions};
 use brain_index::{OtherVault, Unresolved};
+mod chats;
+
 use brain_note::guard::fix_dashes;
 use brain_note::{Kind, Vault};
 use brain_platform::clock::Clock;
@@ -918,6 +920,12 @@ struct SearchArgs {
 }
 
 #[derive(Serialize, Deserialize, JsonSchema)]
+struct ChatArgs {
+    /// Words to find.
+    query: String,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
 struct MySearchArgs {
     #[serde(flatten)]
     search: SearchArgs,
@@ -1503,6 +1511,21 @@ impl Server {
     ) -> Result<String, String> {
         self.blocking("search_company", a, |s, a| {
             s.search(&a, Scope::SharedOnly, false)
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Search what was said in the chats this person picked. Gives a few short lines, never a whole chat.",
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            open_world_hint = false
+        )
+    )]
+    async fn search_chats(&self, Parameters(a): Parameters<ChatArgs>) -> Result<String, String> {
+        self.blocking("search_chats", a, |s, a| {
+            Ok(chats::search(&s.dirs.data, &a.query))
         })
         .await
     }
@@ -2315,6 +2338,13 @@ impl ServerHandler for Server {
             .unwrap_or(false);
         if !money {
             tools.retain(|t| t.name != "money");
+        }
+        let data = self.state.data.clone();
+        let picked = tokio::task::spawn_blocking(move || chats::any_picked(&data))
+            .await
+            .unwrap_or(false);
+        if !picked {
+            tools.retain(|t| t.name != "search_chats");
         }
         Ok(ListToolsResult {
             result_type: Some(ResultType::COMPLETE),

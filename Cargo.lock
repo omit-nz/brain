@@ -466,6 +466,7 @@ dependencies = [
  "brain-report",
  "brain-seal",
  "brain-sync",
+ "brain-whatsapp-wire",
  "brain-wire",
  "brain-work",
  "clap",

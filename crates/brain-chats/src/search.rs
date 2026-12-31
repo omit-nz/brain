@@ -33,7 +33,14 @@ pub struct Hit {
 impl Store {
     /// The messages of the picked chats that hold any word of `query` that names something, best
     /// match first, then newest.
-    pub fn search(&self, query: &str, limit: usize) -> anyhow::Result<Vec<Hit>> {
+    /// `held` is asked of a message's whole text, document's name, chat's name and sender's name:
+    /// a message it holds any of is left out before the cut, and takes no other's place.
+    pub fn search(
+        &self,
+        query: &str,
+        limit: usize,
+        held: &dyn Fn(&str) -> bool,
+    ) -> anyhow::Result<Vec<Hit>> {
         // SQLite reads a NUL as the end of a string, so it parts words as a space does.
         let words = fts_escape_or(&query.replace('\0', " "));
         if words.is_empty() {
@@ -78,7 +85,8 @@ impl Store {
                                       LIMIT 1)),
                     m.at, m.from_me,
                     (SELECT name FROM members
-                     WHERE chat_id = c.id AND jid = m.sender_jid AND NOT m.from_me)
+                     WHERE chat_id = c.id AND jid = m.sender_jid AND NOT m.from_me),
+                    m.text, m.file_name
              FROM messages m JOIN chats c ON c.id = m.chat_id WHERE m.seq = ?1",
         )?;
         let mut ranked = Vec::new();
@@ -86,27 +94,38 @@ impl Store {
         while let Some(row) = rows.next()? {
             let seq: i64 = row.get(0)?;
             let rank: f64 = row.get(1)?;
-            let hit = detail.query_row([seq], |r| {
-                Ok(Hit {
+            let at: i64 = read.query_row("SELECT at FROM messages WHERE seq = ?1", [seq], |r| {
+                r.get(0)
+            })?;
+            ranked.push((rank, at, seq, row.get::<_, String>(2)?));
+        }
+        ranked.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| b.1.cmp(&a.1)));
+        let mut hits = Vec::new();
+        for (_, _, seq, marked) in ranked {
+            if hits.len() == limit.min(MOST_HITS) {
+                break;
+            }
+            let (hit, whole) = detail.query_row([seq], |r| {
+                let hit = Hit {
                     chat: r.get(0)?,
                     chat_name: r.get(1)?,
                     at_ms: r.get(2)?,
                     from_me: r.get(3)?,
                     sender_name: r.get(4)?,
-                    snippet: String::new(),
-                })
+                    snippet: cut(&marked),
+                };
+                let whole: [Option<String>; 2] = [r.get(5)?, r.get(6)?];
+                Ok((hit, whole))
             })?;
-            ranked.push((rank, hit, row.get::<_, String>(2)?));
+            let holds = [hit.chat_name.as_deref(), hit.sender_name.as_deref()]
+                .into_iter()
+                .chain(whole.iter().map(Option::as_deref))
+                .any(|part| part.is_some_and(held));
+            if !holds {
+                hits.push(hit);
+            }
         }
-        ranked.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| b.1.at_ms.cmp(&a.1.at_ms)));
-        ranked.truncate(limit.min(MOST_HITS));
-        Ok(ranked
-            .into_iter()
-            .map(|(_, hit, marked)| Hit {
-                snippet: cut(&marked),
-                ..hit
-            })
-            .collect())
+        Ok(hits)
     }
 }
 
@@ -189,6 +208,6 @@ mod tests {
                  SELECT chat_id, jid, name FROM main.members WHERE meanwhile()",
             )
             .unwrap();
-        assert_eq!(store.search("wombat", 10).unwrap().len(), 2);
+        assert_eq!(store.search("wombat", 10, &|_| false).unwrap().len(), 2);
     }
 }
