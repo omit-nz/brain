@@ -177,3 +177,60 @@ On the merge commit, as an ordinary user, with ONNX Runtime and the embedding mo
 ### The release note changes
 
 The note above says the daemon stays in the background until the next login or `brain start`. That is no longer so for every update: `brain take-over`, which the package and `install.sh` run, writes the login item anew and loads it, where it is this brain's and loaded. It still holds for an update the daemon installs itself, and for `brain update` run from a release before `take-over`. This was read, not run.
+
+## On main with 508
+
+Branch `side/503-on-508`, made ahead of time on 31 December 2026: `side/503-on-500-472-488` at `6eb929ce` with main at `5bf12dbc` merged in. The merge commit is `df2deb53`. This part is of that merge.
+
+**The check holds, and no limit was raised.** Main adds nothing to a turn of the loop. No test went red on main's new guard, so no test was moved and there is no commit for it.
+
+### The conflicts
+
+There were two, the two foreseen. `Cargo.lock` merged by itself and needed no edit.
+
+| File | Chosen |
+|---|---|
+| `ci.yml`, the list of script tests | The lines of both sides: `install-strace.test.sh` first, then `throwaway.test.py` and `push-wake.test.py`. |
+| `crates/brain-platform/Cargo.toml` | Main's comment on the keychain features and its `apple-native-keyring-store` line with `protected`. One line `libc = "0.2"`, after `objc2-foundation` in the macOS dependencies, and the other is gone. `dep:libc` is out of the `secret` feature. |
+
+`libc` cannot be optional: `give_way` in `process.rs` calls it on macOS whether or not `secret` is on. The file is the trial's (`b8b23d4a`) but for `nix`, a macOS dependency with its comment, which main added since and git merged by itself.
+
+### The guard
+
+A test or a live check may run brain only inside the temporary folder. The branch's new tests start brain through `confined`, the loop work check's `strace` too, and all that run on Linux passed under it. Its two daemon tests for macOS alone use the same `Home`. That was read, not run.
+
+### The loop
+
+| Most calls in a turn, on files and on the databases | Before | This merge | Allowed |
+|---|---|---|---|
+| No pass, no look | 10 and none | 10 and none | 300 and 100 |
+| A look | 28,092 and 87 | 28,092 and 87 | 28,600 and 200 |
+| A pass | 16,143 and 788 | 16,143 and 795 | 16,677, not bound |
+| A pass and a look | 44,331 and 2,267 | 44,331 and 2,269 | 44,977, not bound |
+| Before the loop | 260 and 6,157 | 272 and 6,161 | not bound |
+
+"Before" is the table above. "This merge" is the most of seven runs, but a turn with a pass alone was seen in one of them. The 12 more calls on files are made once, before the loop; what makes them was not looked for.
+
+### What was run
+
+On four cores, as an ordinary user, with ONNX Runtime and the embedding model. `fmt`, `clippy` and the script tests ran on the same files just before they were committed, the rest after.
+
+| Run | Result |
+|---|---|
+| `cargo fmt --all --check` | clean |
+| `cargo clippy --workspace --all-targets --locked -- -D warnings`, without and with `--features team-sync` | clean |
+| `cargo nextest run --workspace --locked` | 5,777 passed, none failed, 29 skipped |
+| `cargo nextest run -p brain --locked --features team-sync` | 2,765 passed, none failed, 4 skipped |
+| The loop work check | 7 more runs, all green: one alone in 20 s, and three pairs side by side in 27 s each, two of the pairs with `team-sync` |
+| Every `scripts/*.test.sh` and `scripts/*.test.py` but `sign-macos.test.sh`, touched or not, and `web-views.test.mjs` | passed |
+| `scripts/check-notices.py crates` and `scripts/crate-notices.sh check` | passed: the crate notices fit the merged `Cargo.lock` |
+| `cargo clippy -p brain-platform` for macOS, from Linux: all targets, and the library alone without `secret` | clean |
+
+By name, no test of 503's own is gone. Eight tests of the merged side are, and main had taken out or renamed each one before.
+
+### What was not run
+
+- Anything on macOS or Windows, a release build, the doc tests, a hosted run, and the check at full size.
+- The check with the sessions put back on the loop, to see it red on this merge.
+- The tests that need a keyring or a desktop, which CI runs in steps of their own, and the other tests marked to be run by hand.
+- `sign-macos.test.sh`, which needs macOS, the two `.test.ps1` scripts, and `shellcheck`, which is not on this machine.
