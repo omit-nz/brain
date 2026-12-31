@@ -51,9 +51,9 @@ pub fn asked(body: &str, me: &str) -> Vec<String> {
 }
 
 /// The address's parts, lowercased, as written. The address is the first non-empty line's, after
-/// its "For ", up to the first `:`, `. ` or " from " (the sender), split on `,`, `&` and " and ".
-/// What a bracket holds is an aside, and names nobody. A copy list behind the sender ("from bo,
-/// cc ana") or with a colon of its own ("cc: ana") is still part of it.
+/// its "For ", up to the first `:`, `. ` or " from " (the sender). What a bracket holds is an
+/// aside, and names nobody. A copy list behind the sender ("from bo, cc ana") or behind a colon
+/// of its own ("cc: ana") is still part of it.
 fn parts(body: &str) -> Vec<String> {
     let Some(rest) = first_line(body).and_then(|l| {
         l.get(..4)
@@ -78,11 +78,32 @@ fn parts(body: &str) -> Vec<String> {
             _ => depth == 0,
         })
         .collect();
-    addressed(&rest)
-        .split([',', '&'])
-        .flat_map(|p| p.split(" and "))
-        .map(str::to_string)
+    items(&addressed(&rest))
+        .map(|(_, item)| item.to_string())
         .collect()
+}
+
+/// The items of an address, split on `,`, `&` and " and ", each with where it starts.
+fn items(list: &str) -> impl Iterator<Item = (usize, &str)> {
+    list.split([',', '&'])
+        .flat_map(|p| p.split(" and "))
+        .map(|item| (item.as_ptr() as usize - list.as_ptr() as usize, item))
+}
+
+/// What an item says after its copy marker, "cc" or "copy to", or nothing when it has none.
+/// The one spelling of the marker.
+fn copied(item: &str) -> Option<&str> {
+    fn word<'a>(p: &'a str, w: &str) -> Option<&'a str> {
+        p.strip_prefix(w)
+            .filter(|rest| {
+                rest.chars()
+                    .next()
+                    .is_none_or(|c| !c.is_alphanumeric() && c != '-')
+            })
+            .map(trimmed)
+    }
+    let p = trimmed(unarticled(item));
+    word(p, "cc").or_else(|| word(p, "copy").and_then(|rest| word(rest, "to")))
 }
 
 /// What of a "For " line is its address.
@@ -96,24 +117,26 @@ fn addressed(rest: &str) -> String {
             .map(|at| from + at)
     };
     let mut end = stop(0).unwrap_or(rest.len());
-    if rest[end..].starts_with(':')
-        && [", cc", ", copy to", "& cc", "& copy to"]
-            .iter()
-            .any(|w| rest[..end].ends_with(w))
-        && let Some(next) = stop(end + 1)
-    {
-        end = next;
+    // "cc:" opens the copy list rather than closing the address.
+    let opens = items(&rest[..end])
+        .last()
+        .and_then(|(_, item)| copied(item))
+        == Some("");
+    if opens && rest[end..].starts_with(':') {
+        end = stop(end + 1).unwrap_or(rest.len());
     }
     let line = &rest[..end];
     let Some((to, sender)) = line.split_once(" from ") else {
         return line.to_string();
     };
-    let copies = [", cc", ", copy to"]
-        .iter()
-        .filter_map(|w| sender.find(w))
-        .min()
-        .map_or("", |at| &sender[at..]);
-    format!("{to}{copies}")
+    // The first item behind "from" is the sender, whatever it is called.
+    match items(sender)
+        .skip(1)
+        .find(|(_, item)| copied(item).is_some())
+    {
+        Some((at, _)) => format!("{to},{}", &sender[at..]),
+        None => to.to_string(),
+    }
 }
 
 // An aside before a name leaves its bracket there, with or without a "the" before it, which
@@ -165,21 +188,8 @@ pub fn everyone(n: &str) -> bool {
 
 /// A body's address split at its first "cc" or "copy to": who it is to, and who is copied.
 pub fn address(body: &str) -> (Vec<String>, Vec<String>) {
-    // What follows a part's copy marker, read before the part is made a name: "lane" after one is
-    // the reader of that name, not a trailing word.
-    fn copied(part: &str) -> Option<&str> {
-        fn word<'a>(p: &'a str, w: &str) -> Option<&'a str> {
-            p.strip_prefix(w)
-                .filter(|rest| {
-                    rest.chars()
-                        .next()
-                        .is_none_or(|c| !c.is_alphanumeric() && c != '-')
-                })
-                .map(trimmed)
-        }
-        let p = trimmed(unarticled(part));
-        word(p, "cc").or_else(|| word(p, "copy").and_then(|rest| word(rest, "to")))
-    }
+    // What follows the marker is read before the part is made a name: "lane" after one is the
+    // reader of that name, not a trailing word.
     let parts = parts(body);
     let at = parts
         .iter()
@@ -756,22 +766,55 @@ mod tests {
     }
 
     #[test]
-    fn a_copy_list_behind_the_sender_or_its_own_colon_is_read() {
-        for body in [
-            "For ana, from dan, cc bo: x",
-            "For ana from dan and eve, copy to bo. x",
-            "For ana, cc: bo: x",
+    fn every_way_a_header_copies_is_read_and_nothing_else_is() {
+        let ana: &[&str] = &["ana"];
+        let both: &[&str] = &["ana", "cy"];
+        for (body, cc) in [
+            ("For bo, cc ana: x", ana),
+            ("For bo, copy to the ana lane: x", ana),
+            ("For bo & cc ana: x", ana),
+            ("For bo and cc ana: x", ana),
+            ("For bo,cc ana", ana),
+            // Its own colon.
+            ("For bo, cc: ana", ana),
+            ("For bo, cc: ana, cy", both),
+            ("For bo, cc: ana.", ana),
+            ("For bo,cc: ana: x", ana),
+            ("For bo, copy to: ana: x", ana),
+            ("For bo, cc: ana, from dan: x", ana),
+            // Behind the sender.
+            ("For bo, from dan, cc ana: x", ana),
+            ("For bo from dan and eve, copy to ana. x", ana),
+            ("For bo, from dan & cc ana: x", ana),
+            ("For bo, from dan and cc ana, cy: x", both),
+            ("For bo, from dan, cc: ana: x", ana),
+            ("For bo ,  cc :  ana", ana),
+            ("For bo, from dan,  copy  to  ana: x", ana),
+            // No copy.
+            ("For bo: cc ana", &[]),
+            ("For bo. cc ana", &[]),
+            ("For bo, cc", &[]),
+            ("For bo, cc:", &[]),
+            ("For bo and cc:", &[]),
+            ("For bo, cc: from dan: x", &[]),
+            ("For bo from dan, ccing you later: x", &[]),
+            ("For bo from dan, cc-list attached: x", &[]),
+            ("For bo from the cc lane: x", &[]),
+            ("For bo, from dan, cc-desk: x", &[]),
+            ("For bo, from dan, cco: x", &[]),
+            ("For bo, from dan, copy tool: x", &[]),
+            ("For bo, from dan & cco and cc-desk: x", &[]),
         ] {
-            assert_eq!(
-                address(body),
-                (vec!["ana".into()], vec!["bo".into()]),
-                "{body}"
-            );
+            let (to, got) = address(body);
+            assert_eq!(got, cc, "{body}");
+            assert_eq!(to, ["bo"], "{body}");
         }
-        assert_eq!(address("For ana and cc: x: y").1, Vec::<String>::new());
-        // With nothing after it, a bare marker copies nobody.
-        for body in ["For ana, cc", "For ana, cc: x"] {
-            assert_eq!(address(body).1, Vec::<String>::new(), "{body}");
+    }
+
+    #[test]
+    fn a_header_that_only_copies_asks_nobody() {
+        for body in ["For cc: bo:", "For cc: bo", "For cc bo: x"] {
+            assert_eq!(address(body), (vec![], vec!["bo".into()]), "{body}");
         }
     }
 
@@ -789,7 +832,7 @@ mod tests {
             address("For ana, copy to, bo: x"),
             (vec!["ana".into()], vec!["bo".into()])
         );
-        assert_eq!(address("For ana and cc: x").1, Vec::<String>::new());
+        assert_eq!(address("For ana and cc:").1, Vec::<String>::new());
         assert_eq!(
             address("For ana, cc, bo: x"),
             (vec!["ana".into()], vec!["bo".into()])

@@ -1682,8 +1682,7 @@ impl Server {
                 .unwrap_or_else(|| s.name.as_deref().unwrap_or(&me));
             if let Some(at) = &a.at {
                 let tz = jiff::tz::TimeZone::system();
-                let unreached = room::unreached(&vault, &s.data, name, &me, &a.text)?;
-                let held = scheduled::schedule(
+                let (held, unreached) = scheduled::schedule(
                     &vault,
                     &s.data,
                     &guard,

@@ -168,8 +168,7 @@ fn nobody_line(names: &[String]) -> Option<String> {
     (!names.is_empty()).then(|| format!("Reached nobody: {}.", names.join(", ")))
 }
 
-/// Said of a post held for a time, while whoever wrote it is there to hear it. Worked out before
-/// the hold is written: a failure after it would have the caller hold the same post twice.
+/// Said of a post held for a time, while whoever wrote it is there to hear it.
 pub(crate) fn unreached(
     vault: &Vault,
     data: &Path,

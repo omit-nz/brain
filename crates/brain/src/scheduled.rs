@@ -167,7 +167,7 @@ pub(crate) fn schedule(
     now: Timestamp,
     tz: &TimeZone,
     ask: &Ask,
-) -> anyhow::Result<Held> {
+) -> anyhow::Result<(Held, Option<String>)> {
     // Before anything is added to it.
     anyhow::ensure!(!ask.text.trim().is_empty(), "a post is empty");
     room::check_room(ask.room)?;
@@ -221,12 +221,15 @@ pub(crate) fn schedule(
             extra: &extra,
         },
     )?;
+    // After every check, and before the hold: a failure once it is written would have the caller
+    // hold the same post twice.
+    let unreached = room::unreached(vault, data, &held.room, ask.me, &held.text)?;
     let dir = data.join(HELD);
     create_dir_private(&dir).with_context(|| format!("making {}", dir.display()))?;
     let bytes = serde_json::to_vec_pretty(&held)?;
     create_new(data, &held_file(&id), &bytes, Privacy::Private)
         .with_context(|| format!("writing {}", data.join(held_file(&id)).display()))?;
-    Ok(held)
+    Ok((held, unreached))
 }
 
 /// Every held post, soonest first; one that cannot be read comes after them all, as its file's

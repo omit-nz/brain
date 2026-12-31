@@ -2327,7 +2327,37 @@ fn a_held_post_whose_readers_cannot_be_read_is_not_held() {
     let (ok, held) = post("For bo: done.");
     assert!(!ok);
     assert!(files(&held).is_empty());
+    // A post refused by a check of its own says that, whatever the readers are.
+    let said = refused(&h, &["post", "--at", "tomorrow", "For bo: done."]);
+    assert!(said.contains("tomorrow"), "{said}");
     let (ok, held) = post("done.");
     assert!(ok, "a post for nobody reads no readers");
     assert_eq!(files(&held).len(), 1);
+}
+
+/// Only whom a post asks may answer it into their own room.
+#[test]
+fn a_copied_name_does_not_get_the_askers_answers() {
+    let h = home();
+    reads(&h, "lane-ana", "ana", "2026-12-06T04:44:29Z");
+    reads(&h, "lane-cy", "cy", "2026-12-06T04:44:29Z");
+    reads(&h, "lane-bo", "bo", "2026-12-06T04:44:29Z");
+    room(
+        &h,
+        ASKED,
+        &[
+            "post",
+            "--room",
+            "lane-bo",
+            "--as",
+            "ana",
+            "For cy, cc bo: x",
+        ],
+    );
+    let out = room(
+        &h,
+        ASKED,
+        &["post", "--room", "lane-bo", "--as", "bo", "done."],
+    );
+    assert!(!out.contains("copied to lane-ana"), "{out}");
 }

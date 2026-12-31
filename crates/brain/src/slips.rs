@@ -135,9 +135,7 @@ pub fn due(
                         // Its words were written before the ask it would seem to answer.
                         && p.4.scheduled_id.is_none()
                         && asks::name(&p.4.author) == owes
-                        && to.is_none_or(|t| {
-                            asks::recipients(&p.4.body, "").iter().any(|(n, _)| n == t)
-                        })
+                        && to.is_none_or(|t| asks::asked(&p.4.body, "").iter().any(|n| n == t))
                 })
             };
             // An answer to the asker read the ask, whatever its seen set holds, wherever it was

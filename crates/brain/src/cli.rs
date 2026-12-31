@@ -2019,8 +2019,7 @@ fn room_cmd(dirs: &Dirs, clock: &dyn Clock, action: RoomAction) -> anyhow::Resul
             let author = author.unwrap_or_else(|| config.me.clone());
             let text = post_text(text)?;
             let tz = jiff::tz::TimeZone::system();
-            let unreached = room::unreached(&vault, &dirs.data, &name, &config.me, &text)?;
-            let held = scheduled::schedule(
+            let (held, unreached) = scheduled::schedule(
                 &vault,
                 &dirs.data,
                 &config.guard,

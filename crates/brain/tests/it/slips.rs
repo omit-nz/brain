@@ -1232,6 +1232,34 @@ fn a_copied_name_owes_no_answer() {
     assert!(slips[0].contains("owes: ana"), "{slips:?}");
 }
 
+/// A copy can be about something else, so copying the asker answers nothing.
+#[test]
+fn a_reply_that_only_copies_the_asker_is_no_answer() {
+    let h = home();
+    slips_room(&h, "slips-inbox");
+    tick(&h, START);
+    reads(&h, "lane-ana", "ana", ANA_READ);
+    reads(&h, "lane-cy", "cy", ANA_READ);
+    ask(&h, SECOND, "For ana, from bo: the export is in.");
+    at(
+        &h,
+        "2026-12-06T05:46:00Z",
+        &[
+            "room",
+            "post",
+            "--room",
+            "lane-ana",
+            "--as",
+            "ana",
+            "For cy, cc bo: the paper is here.",
+        ],
+    );
+    assert_eq!(
+        tick(&h, "2026-12-06T07:24:36Z").trim(),
+        "1 unread ask posted"
+    );
+}
+
 /// The person is never an addressee who owes, but an answer to them is still an answer.
 #[test]
 fn an_answer_to_the_person_shows_their_ask() {
