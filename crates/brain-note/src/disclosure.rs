@@ -113,6 +113,8 @@ fn normalise(raw: &str) -> String {
     v.trim().to_ascii_lowercase()
 }
 
+// The prompt guard keeps its own, wider list in `secrets.rs`. A maker's shape added here is added
+// there too.
 /// The credential shapes brain knows: learning-loop's, bounded and widened. Not every secret; a
 /// key written in prose with no name before it passes. The group named `value` is what a name was
 /// given, which may only stand in for a secret.

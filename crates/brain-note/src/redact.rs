@@ -1,5 +1,5 @@
 //! Where the secrets are in a text, and the text without them. Only what can be named for certain:
-//! the key rule's fixed shapes, brain's own, and card numbers.
+//! the guard's fixed shapes, brain's own, and card numbers.
 
 use std::ops::Range;
 use std::sync::LazyLock;
@@ -204,11 +204,9 @@ fn holds_key_text(shape: &str) -> bool {
 /// `//` and a private key at its END line, and reading either again would cost its length.
 const OVERLAP: usize = 256;
 
-/// The key rule's fixed shapes. A shape with a group named `secret` gives up only that. A look
-/// alike that storage leaves out is not said to a person.
+/// The guard's fixed shapes. A shape with a group named `secret` gives up only that.
 fn shapes(text: &str, hits: &mut Vec<Hit>) {
-    for (kind, re) in SECRETS.iter() {
-        let Some(kind) = *kind else { continue };
+    for &(kind, ref re) in SECRETS.iter() {
         let back = if kind == SecretKind::Token {
             OVERLAP
         } else {
