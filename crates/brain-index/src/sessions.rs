@@ -2014,7 +2014,7 @@ mod search_plan_tests {
         let search_plan = explain(
             &conn,
             SEARCH_SQL,
-            params!["\"glaze\"", JUDGED as i64, None::<&str>],
+            params!["\"glaze\"", JUDGED as i64, None::<&str>, None::<i64>],
         );
         let cut = search_plan
             .find("MATERIALIZE top")
@@ -2062,9 +2062,10 @@ mod search_plan_tests {
         .unwrap();
         let mut st = conn.prepare(SEARCH_SQL).unwrap();
         let rows: Vec<(String, Option<String>, i64)> = st
-            .query_map(params!["\"glaze\"", JUDGED as i64, Some("s3")], |r| {
-                Ok((r.get(0)?, r.get(2)?, r.get(6)?))
-            })
+            .query_map(
+                params!["\"glaze\"", JUDGED as i64, Some("s3"), None::<i64>],
+                |r| Ok((r.get(0)?, r.get(2)?, r.get(6)?)),
+            )
             .unwrap()
             .map(Result::unwrap)
             .collect();
