@@ -8,7 +8,7 @@ use std::process::Output;
 use serde_json::Value;
 
 use super::daemon::{Daemon, trash, until};
-use super::{Home, printed_within_a_limit, texts_in};
+use super::{Home, texts_in};
 
 /// The time every command but the daemon's runs at.
 const T: &str = "2026-11-26T08:00:00Z";
@@ -391,13 +391,19 @@ fn reads(h: &Home, room: &str, reader: &str, now: &str) {
     );
 }
 
-/// A `room watch --once` that must print within the limit: what it printed.
+/// What a `room watch --once` printed. One that never ends is ended by the runner.
 fn watch_once(h: &Home, args: &[&str]) -> String {
     let mut all = vec!["room", "watch", "--once"];
     all.extend_from_slice(args);
     let mut c = h.command();
     c.current_dir(h.vault.path()).env("TZ", UTC).args(&all);
-    printed_within_a_limit(c)
+    let out = c.output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout).unwrap()
 }
 
 /// Posting to a guarded room reads the client records, which may wait on a locked database. No

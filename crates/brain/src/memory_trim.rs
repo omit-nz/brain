@@ -382,8 +382,8 @@ pub struct Trimmer {
 }
 
 impl Trimmer {
-    pub fn is_asking(&self) -> bool {
-        self.asking.as_ref().is_some_and(|a| a.window.is_open())
+    pub fn is_asking(&mut self) -> bool {
+        self.asking.as_mut().is_some_and(|a| a.window.is_open())
     }
 
     /// One look, which never waits: the open window's answer, then a pass where there is a yes,
@@ -394,9 +394,6 @@ impl Trimmer {
         now: Timestamp,
         another_window: bool,
     ) -> anyhow::Result<Option<String>> {
-        if let Some(asking) = &mut self.asking {
-            asking.window.look();
-        }
         let Some(followed) = Config::load(dirs)?.memory.projects else {
             // Nothing to ask about any more: an answered window must not hold the others back.
             self.asking.take_if(|a| !a.window.is_open());

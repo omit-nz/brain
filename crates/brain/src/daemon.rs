@@ -706,13 +706,15 @@ pub fn run(dirs: &Dirs, clock: Arc<dyn Clock>, from_dir: Option<&Path>) -> anyho
     // Only now: a launch file of a daemon still running is that daemon's.
     web::clear_launch_files(&dirs.data);
     let (host, control) = start_views(dirs, &clock, CONTROL_TIMEOUT);
+    // Outlives a change of notes folder too, so an open window keeps who takes its answer.
+    let mut fence = fence_loss::Turn::default();
     // A `brain init` over another folder ends one service and starts the next on that vault.
     let v = loop {
         let update = || update_self(dirs, &*clock, from_dir);
         if let Some(v) = wait_for_config(dirs, update, || std::thread::sleep(CONFIG_EVERY)) {
             break v;
         }
-        if let Some(v) = serve(dirs, &clock, from_dir)? {
+        if let Some(v) = serve(dirs, &clock, from_dir, &mut fence)? {
             break v;
         }
     };
@@ -969,6 +971,7 @@ fn serve(
     dirs: &Dirs,
     clock: &Arc<dyn Clock>,
     from_dir: Option<&Path>,
+    fence: &mut fence_loss::Turn,
 ) -> anyhow::Result<Option<String>> {
     let _lock = wait_for(&writer_lock(dirs))?;
     // A vault on a disk not yet mounted at login is waited for, not exited on, so launchd never
@@ -1063,7 +1066,6 @@ fn serve(
     let mut last_follow: Option<Instant> = None;
     let mut follow_said = None;
     let mut trimmer = Trimmer::default();
-    let mut fence = fence_loss::Turn::default();
     let mut fence_said = None;
     let mut trim_said = None;
     let mut hours = hours_cmd::Turn::default();
@@ -1086,7 +1088,7 @@ fn serve(
     let mut last_request: Option<Instant> = None;
     let mut asking = None;
     say_unanswered(dirs, clock.now());
-    report(fence_loss::say_lost(dirs).context("fence_loss"));
+    report(fence.say_lost(dirs).context("fence_loss"));
     let mut naming = names_seen::Turn::default();
     // The next pass is the routine one, and nothing has asked for it sooner.
     let mut routine = false;

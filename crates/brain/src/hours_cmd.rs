@@ -291,17 +291,14 @@ pub struct Turn {
 }
 
 impl Turn {
-    pub fn is_asking(&self) -> bool {
-        self.asking.as_ref().is_some_and(|(_, w)| w.is_open())
+    pub fn is_asking(&mut self) -> bool {
+        self.asking.as_mut().is_some_and(|(_, w)| w.is_open())
     }
 
     /// Takes the open window's answer, or opens the next one: a reviewed week asked to be opened
     /// again first, then the switch when it was never answered and there is something to count
     /// from. Opens nothing while `another_window` is open.
     pub fn turn(&mut self, dirs: &Dirs, another_window: bool) -> anyhow::Result<()> {
-        if let Some((_, window)) = &mut self.asking {
-            window.look();
-        }
         let source = Config::load(dirs)?
             .hours
             .old_capture

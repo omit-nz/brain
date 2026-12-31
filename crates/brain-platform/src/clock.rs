@@ -1,3 +1,4 @@
+use crate::debug;
 use jiff::Timestamp;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
@@ -54,10 +55,7 @@ impl Clock for FileClock {
 
 /// The clock a debug build with `BRAIN_TEST_CLOCK_FILE=<file>` reads; release builds never do.
 pub fn moved_by_test() -> Option<FileClock> {
-    cfg!(debug_assertions)
-        .then(|| std::env::var_os("BRAIN_TEST_CLOCK_FILE"))
-        .flatten()
-        .map(|file| FileClock(file.into()))
+    debug::var("BRAIN_TEST_CLOCK_FILE").map(|file| FileClock(file.into()))
 }
 
 /// The hour a day of work starts: work past midnight belongs to the day before.

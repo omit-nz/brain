@@ -22,7 +22,7 @@ impl OpenWindow {
     }
 
     /// Takes in the answer if there is one. Never waits.
-    pub fn look(&mut self) {
+    fn look(&mut self) {
         if self.got.is_none() {
             match self.answer.try_recv() {
                 Err(TryRecvError::Empty) => {}
@@ -31,13 +31,30 @@ impl OpenWindow {
         }
     }
 
-    /// Whether it was still on screen at the last look.
-    pub fn is_open(&self) -> bool {
+    /// Whether it is still on screen. Never waits.
+    pub fn is_open(&mut self) -> bool {
+        self.look();
         self.got.is_none()
     }
 
     /// What it came to, once closed.
     pub fn take_answer(&mut self) -> Option<Option<io::Result<Answer>>> {
+        self.look();
         self.got.take()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An answered window holds no other back, though its own turn has not come since.
+    #[test]
+    fn an_answered_window_is_not_open() {
+        let (tx, answer) = mpsc::channel();
+        tx.send(Ok(Answer::Yes)).unwrap();
+        let mut window = OpenWindow { answer, got: None };
+        assert!(!window.is_open());
+        assert!(matches!(window.take_answer(), Some(Some(Ok(Answer::Yes)))));
     }
 }

@@ -1460,3 +1460,78 @@ fn an_answered_trim_window_holds_nothing_back_while_its_state_cannot_be_read() {
     assert!(piped(&h, &[("BRAIN_TEST_DIALOG", &stub)]).status.success());
     until("the fence window", || shown(&h).len() == 2, || d.stderr());
 }
+
+/// A change of notes folder starts the daemon's service again; the open window is still the one.
+#[cfg(unix)]
+#[test]
+fn a_window_open_across_a_change_of_notes_folder_is_still_answered() {
+    let h = lost();
+    let (answer, stub) = held_window(&h);
+    let d = asking(&h, &stub);
+    let env = [("BRAIN_TEST_DIALOG", stub.as_str())];
+    assert!(piped(&h, &env).status.success());
+    until("the window to open", || shown(&h).len() == 1, || d.stderr());
+    let next = tempfile::tempdir().unwrap();
+    let vault = next.path().to_str().unwrap();
+    h.run(&["init", "--me", "riley", "--vault", vault]);
+    fs::write(next.path().join("new.md"), "a note about egrets\n").unwrap();
+    until(
+        "the new folder served",
+        || {
+            let out = h.brain().args(["search", "egrets"]).output().unwrap();
+            String::from_utf8_lossy(&out.stdout).contains("new.md")
+        },
+        || d.stderr(),
+    );
+    looks(&d);
+    assert_eq!(shown(&h).len(), 1, "a second window");
+    fs::write(&answer, "").unwrap();
+    until("the click", || may_record(&h) == ALLOW, || d.stderr());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_clock_set_back_does_not_stretch_the_quiet_time() {
+    let h = lost();
+    let at = SystemClock.now();
+    let clock = clock_at(&h, at);
+    let stub = window(&h, "exit 1");
+    let d = asking_with(
+        &h,
+        &stub,
+        &[("BRAIN_TEST_CLOCK_FILE", clock.to_str().unwrap())],
+    );
+    let env = [("BRAIN_TEST_DIALOG", stub.as_str())];
+    assert!(piped(&h, &env).status.success());
+    until(
+        "the no to be kept",
+        || left_said(&h).is_some_and(|s| s == "no"),
+        || d.stderr(),
+    );
+    let back = at - jiff::SignedDuration::from_hours(24);
+    fs::write(&clock, back.to_string()).unwrap();
+    assert!(piped(&h, &env).status.success());
+    until("a second window", || shown(&h).len() == 2, || d.stderr());
+}
+
+/// A yes for a loss that another has replaced counts for nothing, and the person is told.
+#[cfg(unix)]
+#[test]
+fn a_yes_for_a_loss_since_replaced_is_said() {
+    let h = lost();
+    let (answer, stub) = held_window(&h);
+    let d = asking(&h, &stub);
+    assert!(piped(&h, &[("BRAIN_TEST_DIALOG", &stub)]).status.success());
+    until("the window to open", || shown(&h).len() == 1, || d.stderr());
+    brain_index::store::Store::open(&h.home.path().join("data"))
+        .unwrap()
+        .set_meta("notice.fence_loss.id", "another")
+        .unwrap();
+    fs::write(&answer, "").unwrap();
+    until(
+        "it to be kept",
+        || left_said(&h).is_some_and(|s| s == "replaced"),
+        || d.stderr(),
+    );
+    assert_eq!(may_record(&h), DENY);
+}
