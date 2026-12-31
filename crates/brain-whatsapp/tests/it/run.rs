@@ -108,6 +108,7 @@ fn start(wa: Fake) -> Helper {
     }
 }
 
+// No wait here has a clock of its own: a hang is nextest's to stop.
 impl Helper {
     async fn say(&mut self, c: Command) {
         self.stdin.write_all(&encode(&c)).await.unwrap();
@@ -220,7 +221,6 @@ async fn a_download_lands_privately_and_reports_its_size() {
     }
 }
 
-// No wait here has a clock of its own: a hang is nextest's to stop.
 // A loaded Mac has taken over 2 s to flush one file, which is no failure of the reader's.
 #[tokio::test(start_paused = true)]
 async fn a_slow_answer_is_waited_for() {
