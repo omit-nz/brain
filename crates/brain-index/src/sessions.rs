@@ -275,7 +275,8 @@ pub fn chats_given(data: &Path, now: Timestamp) -> anyhow::Result<()> {
             |r| r.get(0),
         )
         .optional()?;
-    // Nearly every search: a change to a fence rewrites the copy beside the words.
+    // Nearly every search: a change to a fence rewrites the copy beside the words, and a copy that
+    // was not written then is written by the next pass's reconcile.
     if given.is_some_and(|given| given <= now.as_millisecond()) {
         return Ok(());
     }
@@ -956,6 +957,8 @@ impl Sessions {
     pub fn prune(&mut self, now: Timestamp) -> anyhow::Result<usize> {
         let oldest = oldest(now, self.settings()?.days)?.as_millisecond();
         let removed = self.removal(|tx| {
+            // The trigger sees only a time whose session had an exchange.
+            tx.execute("DELETE FROM session_heard WHERE until < ?1", [oldest])?;
             ids(
                 tx,
                 "SELECT id FROM session_exchanges WHERE at < ?1",

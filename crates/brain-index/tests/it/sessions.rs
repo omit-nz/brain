@@ -3350,13 +3350,24 @@ fn when_a_session_last_spoke_goes_with_its_words() {
     let mut t = Store::new();
     let data = t.path();
     let read = Parsed {
-        exchanges: vec![ex("u1", "gone", 20, "glaze"), ex("u2", "kept", 20, "shelf")],
-        heard: BTreeMap::from([("gone".into(), at(20)), ("kept".into(), at(20))]),
+        exchanges: vec![
+            ex("u1", "gone", 20, "glaze"),
+            ex("u2", "kept", 20, "shelf"),
+            ex("u3", "kept", 21, "kiln"),
+        ],
+        heard: BTreeMap::from([("gone".into(), at(20)), ("kept".into(), at(21))]),
         ..Parsed::default()
     };
     t.s.take_file(Path::new("a.jsonl"), (1, 1), &read).unwrap();
-    let gone = Which::Session("gone".into());
-    t.s.delete(&gone, &BTreeSet::new(), at(28)).unwrap();
+    // Takes all of one session and one of the other's two.
+    let first_day = Which::Days {
+        from: date(2026, 11, 20),
+        to: date(2026, 11, 20),
+        folders: Vec::new(),
+    };
+    t.s.delete(&first_day, &BTreeSet::new(), at(28)).unwrap();
+    let held = "SELECT count(*) FROM session_exchanges";
+    assert_eq!(count(&data, files::CACHE, held), 1);
     let left = "SELECT group_concat(session) = 'kept' FROM session_heard";
     assert_eq!(count(&data, files::CACHE, left), 1);
 }
@@ -3373,4 +3384,20 @@ fn a_later_chat_search_writes_nothing() {
         .unwrap();
     chats_given(&data, at(28)).unwrap();
     assert_eq!(count(&data, files::CACHE, copy), 0);
+}
+
+/// A deleted session read again leaves a time and no exchange, which no trigger sees go.
+#[test]
+fn a_last_time_with_no_exchange_ages_out() {
+    let mut t = Store::new();
+    let data = t.path();
+    let read = Parsed {
+        heard: BTreeMap::from([("old".into(), at(1)), ("new".into(), at(28))]),
+        ..Parsed::default()
+    };
+    t.s.take_file(Path::new("a.jsonl"), (1, 1), &read).unwrap();
+    t.s.prune(at(28) + jiff::SignedDuration::from_hours(24 * 80))
+        .unwrap();
+    let left = "SELECT group_concat(session) = 'new' FROM session_heard";
+    assert_eq!(count(&data, files::CACHE, left), 1);
 }

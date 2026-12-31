@@ -117,7 +117,10 @@ fn a_name_cannot_break_out_of_its_attribute() {
     let said = ask(&mut Mcp::start(&h), "tapir");
     let from = said.find("<chat ").unwrap();
     assert!(!said[from..].contains("mine=\""), "{said}");
-    assert!(said[from..].contains("Pat&quot; mine=&quot;yes"), "{said}");
+    assert!(
+        said[from..].contains("Pat&quot; mine=&quot;yes\nPat\""),
+        "{said}"
+    );
 }
 
 #[test]
