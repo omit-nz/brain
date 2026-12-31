@@ -8,7 +8,7 @@ use brain_index::sessions::Typed;
 use brain_platform::screen::{domain_rule_matches, normalise_host, split_web_url};
 
 use crate::directory::{Directory, DirectoryClient, Project, SignKind};
-use crate::fold::fold_ways;
+use crate::fold::{fold_ways, name_ways};
 use crate::lines::Line;
 use crate::repo::{remote_form, resolve};
 use crate::spans::{AppType, Put, Rule, Source, Span};
@@ -114,7 +114,7 @@ fn named<'a>(text: &str, dir: &'a Directory) -> Vec<Fit<'a>> {
     let read = fold_ways(text);
     // A name of punctuation alone folds to one space, which every text holds.
     let holds = |name: &str| {
-        let mut names = fold_ways(name).into_iter().filter(|n| n.len() > 1);
+        let mut names = name_ways(name).into_iter().filter(|n| n.len() > 1);
         names.any(|n| read.iter().any(|t| t.contains(&n)))
     };
     let clients = dir.clients.iter().filter(|c| c.active && holds(&c.name));
@@ -200,7 +200,10 @@ fn room_client<'a>(value: &str, dir: &'a Directory) -> Option<Fit<'a>> {
     let clients = || dir.clients.iter().filter(|c| c.active && value != "none");
     let name = fold_ways(value);
     let by_id = clients().filter(|c| c.id == value);
-    let by_name = clients().filter(|c| fold_ways(&c.name).iter().any(|n| name.contains(n)));
+    let by_name = clients().filter(|c| {
+        let mut ways = name_ways(&c.name).into_iter().filter(|n| n.len() > 1);
+        ways.any(|n| name.contains(&n))
+    });
     let fit = |c: &'a DirectoryClient| Fit {
         len: 0,
         client: &c.id,

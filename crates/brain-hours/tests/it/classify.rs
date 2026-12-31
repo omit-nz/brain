@@ -726,3 +726,34 @@ fn a_segment_that_ends_where_it_starts_writes_nothing() {
     let got = record(&window, "seg", &h.directory().unwrap(), &h, 1, none).unwrap();
     assert_eq!(got, Recorded::default());
 }
+
+#[test]
+fn each_sign_is_read_on_its_own() {
+    let dir = Directory {
+        clients: vec![client("y", "(株)山田商事")],
+        projects: Vec::new(),
+    };
+    let window = seg(AppType::Other, "㈱山田商事™ - plan", "", 0, 1);
+    assert_eq!(
+        classify(&window, &dir, &Signals::default()),
+        placed("y", None, Rule::Title)
+    );
+}
+
+#[test]
+fn a_name_loses_no_sign_but_a_trade_mark() {
+    let dir = Directory {
+        clients: vec![client("k", "Kiwi™"), client("n", "№5")],
+        projects: Vec::new(),
+    };
+    let window = seg(AppType::Other, "Kiwi - plan", "", 0, 1);
+    assert_eq!(
+        classify(&window, &dir, &Signals::default()),
+        placed("k", None, Rule::Title)
+    );
+    let window = seg(AppType::Other, "Invoice 5", "", 0, 1);
+    assert_eq!(
+        classify(&window, &dir, &Signals::default()),
+        Decision::default()
+    );
+}

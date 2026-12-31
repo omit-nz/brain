@@ -461,6 +461,19 @@ fn a_client_line_reads_a_sign_and_its_letters_as_one() {
 }
 
 #[test]
+fn a_name_typed_beside_a_sign_is_found_in_a_line() {
+    let signals = Signals {
+        lines: vec![line(100, "r1", "Ana 09:14: Acme™ says ship it")],
+        room_clients: Vec::new(),
+        typed: None,
+    };
+    assert_eq!(
+        classify(&terminal(), &directory(), &signals),
+        by_line("a", None)
+    );
+}
+
+#[test]
 fn relayed_line_in_two_rooms_decides_only_if_they_agree() {
     let relayed = [
         line(100, "r1", "Ana 09:14: yes, ship it"),

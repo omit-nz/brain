@@ -235,4 +235,8 @@ fn a_label_with_no_ascii_form_leaves_its_parent_domain_to_match() {
         "rūrū.example",
         "Ä\u{fffd}.rūrū.example"
     ));
+    for dot in ['\u{3002}', '\u{ff0e}', '\u{ff61}'] {
+        let host = format!("\u{fffd}{dot}bank.example");
+        assert!(domain_rule_matches("bank.example", &host), "{host}");
+    }
 }

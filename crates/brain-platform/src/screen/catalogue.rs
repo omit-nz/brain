@@ -20,7 +20,8 @@ pub fn normalise_host(host: &str) -> String {
     let host = match host.parse::<std::net::Ipv6Addr>() {
         Ok(address) => address.to_string(),
         Err(_) => idna::domain_to_ascii(host).unwrap_or_else(|_| {
-            (host.split('.'))
+            // Every dot the conversion knows, so a wide full stop ends a label too.
+            (host.split(['.', '\u{3002}', '\u{ff0e}', '\u{ff61}']))
                 .map(|l| idna::domain_to_ascii(l).unwrap_or_else(|_| l.to_lowercase()))
                 .collect::<Vec<_>>()
                 .join(".")
