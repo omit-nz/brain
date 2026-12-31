@@ -923,6 +923,12 @@ struct SearchArgs {
 }
 
 #[derive(Serialize, Deserialize, JsonSchema)]
+struct ChatArgs {
+    /// Words to find.
+    query: String,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
 struct MySearchArgs {
     #[serde(flatten)]
     search: SearchArgs,
@@ -1508,6 +1514,17 @@ impl Server {
     ) -> Result<String, String> {
         self.blocking("search_company", a, |s, a| {
             s.search(&a, Scope::SharedOnly, false)
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Search what was said in the chats this person picked. Gives a few short lines, never a whole chat.",
+        annotations(destructive_hint = false, open_world_hint = false)
+    )]
+    async fn search_chats(&self, Parameters(a): Parameters<ChatArgs>) -> Result<String, String> {
+        self.blocking("search_chats", a, |s, a| {
+            Ok(chats::search(s.door, &s.dirs.data, s.clock.now(), &a.query))
         })
         .await
     }
@@ -2320,6 +2337,15 @@ impl ServerHandler for Server {
             .unwrap_or(false);
         if !money {
             tools.retain(|t| t.name != "money");
+        }
+        // The door first: an app that may not search never waits for the chat store.
+        let data = self.state.data.clone();
+        let picked = chats::may(self.state.door)
+            && tokio::task::spawn_blocking(move || chats::any_picked(&data))
+                .await
+                .unwrap_or(false);
+        if !picked {
+            tools.retain(|t| t.name != "search_chats");
         }
         Ok(ListToolsResult {
             result_type: Some(ResultType::COMPLETE),
