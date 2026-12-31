@@ -627,6 +627,7 @@ if [ -z "${CI_YML:-}${HISTORY_YML:-}" ]; then
       - run: echo "proved=true" >>"$GITHUB_OUTPUT"/' \
     '/^          cargo nextest run -p brain-platform --locked --no-run$/d' \
     '/^          cargo nextest run -p brain-platform --locked --release --no-run$/d' \
+    's/BRAIN_TEST_THROWAWAY_KEYRING=1 dbus-run-session .*/true/' \
     '/a_locked_one_is_refused)/d' \
     '/a_same_user_program_reads_the_key_on_windows_and_linux)/d' \
     '/^          throwaway "$run /d' \

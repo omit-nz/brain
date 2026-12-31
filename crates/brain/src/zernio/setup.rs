@@ -141,8 +141,8 @@ pub(crate) fn connect(
         Err(e) => anyhow::bail!(
             "{e}. No key was asked for: brain keeps one only in this computer's secret store, and \
              could not read it now. Answer the window if one is open, and connect again. If only \
-             brain's own item is damaged, delete the {} item in this computer's keychain or \
-             keyring first",
+             brain's own item is damaged, delete the {} item in this computer's keychain, \
+             keyring or Credential Manager first",
             brain_platform::secret::FEED_SERVICE
         ),
     };
