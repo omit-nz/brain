@@ -7,7 +7,7 @@ use brain_index::files;
 use brain_index::people::{Name, Scope, Source, note_decline};
 use brain_index::sessions::{
     BRAIN_SESSIONS_MIGRATIONS, CACHE_SESSIONS_MIGRATIONS, Exchange, Hit,
-    LEGACY_SESSIONS_MIGRATIONS, Parsed, Sessions, Switch, Taken, Which, project_name,
+    LEGACY_SESSIONS_MIGRATIONS, Parsed, Sessions, Switch, Taken, Which, chats_given, project_name,
     project_under,
 };
 use brain_index::store;
@@ -111,6 +111,7 @@ impl Store {
             titles,
             withheld: 0,
             agents: false,
+            ..Parsed::default()
         };
         self.s.take_file(Path::new(file), (1, 1), &read).unwrap()
     }
@@ -383,6 +384,7 @@ fn off_or_paused_refuses_every_row() {
         titles: vec![("s1".into(), "Glazes".into(), 1)],
         withheld: 0,
         agents: false,
+        ..Parsed::default()
     };
     // Never asked reads as off.
     assert_eq!(s.settings().unwrap().switch, None);
@@ -3308,4 +3310,52 @@ fn the_session_folder_match_follows_the_gate() {
         brain_index::sessions::under("/Work/Clients/acme", std::path::Path::new("/work/clients")),
         brain_note::floor::floors_enabled()
     );
+}
+
+fn chat_time(data: &Path) -> i64 {
+    count(
+        data,
+        files::BRAIN,
+        "SELECT CAST(value AS INTEGER) FROM session_meta WHERE key = 'chats_given'",
+    )
+}
+
+#[test]
+fn the_earliest_chat_search_is_the_one_kept() {
+    let t = Store::new();
+    let data = t.path();
+    chats_given(&data, at(28)).unwrap();
+    chats_given(&data, at(27)).unwrap();
+    chats_given(&data, at(29)).unwrap();
+    assert_eq!(chat_time(&data), at(27).as_millisecond());
+}
+
+#[test]
+fn a_brain_db_back_from_an_older_copy_keeps_when_chats_were_first_given() {
+    let t = Store::new();
+    let data = t.path();
+    drop(t.s);
+    let day = |n| at(n).to_zoned(TimeZone::UTC).date();
+    assert!(store::copy_today(&data, day(26)).unwrap());
+    chats_given(&data, at(27)).unwrap();
+    for end in ["", "-wal", "-shm"] {
+        let _ = fs::remove_file(data.join(format!("{}{end}", files::BRAIN)));
+    }
+    store::restore(&data, day(28)).unwrap();
+    assert_eq!(chat_time(&data), at(27).as_millisecond());
+}
+
+#[test]
+fn when_a_session_last_spoke_ages_out_with_its_words() {
+    let mut t = Store::new();
+    let data = t.path();
+    let read = Parsed {
+        heard: BTreeMap::from([("old".into(), at(1)), ("new".into(), at(28))]),
+        ..Parsed::default()
+    };
+    t.s.take_file(Path::new("a.jsonl"), (1, 1), &read).unwrap();
+    t.s.prune(at(28) + jiff::SignedDuration::from_hours(24 * 80))
+        .unwrap();
+    let left = "SELECT count(*) FROM session_heard";
+    assert_eq!(count(&data, files::CACHE, left), 1);
 }

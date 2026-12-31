@@ -57,10 +57,16 @@ pub const BRAIN_SESSIONS_MIGRATIONS: &db::Migrations = &db::Migrations {
 /// keeps a session from being read.
 pub const CACHE_SESSIONS_MIGRATIONS: &db::Migrations = &db::Migrations {
     namespace: "sessions_cache",
-    steps: &[(
-        "0001_sessions_cache",
-        include_str!("../migrations/cache_sessions/0001_sessions_cache.sql"),
-    )],
+    steps: &[
+        (
+            "0001_sessions_cache",
+            include_str!("../migrations/cache_sessions/0001_sessions_cache.sql"),
+        ),
+        (
+            "0002_heard",
+            include_str!("../migrations/cache_sessions/0002_heard.sql"),
+        ),
+    ],
 };
 
 /// Days kept when the person has set none, and the least and most they can set.
@@ -107,6 +113,8 @@ pub struct Parsed {
     pub titles: Vec<(String, String, u8)>,
     /// Turns left out for what looks like a key.
     pub withheld: usize,
+    /// When each session last said anything, left out or not.
+    pub heard: BTreeMap<String, Timestamp>,
     /// Whether what agents said was asked for.
     pub agents: bool,
 }
@@ -249,18 +257,25 @@ macro_rules! no_talk_since {
                  SELECT a.session FROM session_seen a JOIN session_exchanges x ON x.id = a.exchange
                  WHERE x.until >= ",
             $at,
+            " UNION ALL SELECT session FROM session_heard WHERE until >= ",
+            $at,
             "))"
         )
     };
 }
 
-/// Records, the first time only, that chat words are about to be given to an AI.
+/// Records that chat words are about to be given to an AI; the earliest time stands, over a
+/// clock that once ran ahead.
 pub fn chats_given(data: &Path, now: Timestamp) -> anyhow::Result<()> {
-    truth(data)?.execute(
-        "INSERT OR IGNORE INTO session_meta(key, value) VALUES (?1, ?2)",
-        params![CHATS_GIVEN, now.as_millisecond().to_string()],
-    )?;
-    Ok(())
+    fenced(data, &truth(data)?, |tx| {
+        tx.execute(
+            "INSERT INTO session_meta(key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value
+             WHERE CAST(excluded.value AS INTEGER) < CAST(value AS INTEGER)",
+            params![CHATS_GIVEN, now.as_millisecond().to_string()],
+        )?;
+        Ok(())
+    })
 }
 
 /// Ranks the top `JUDGED` exchange ids first without carrying full text through the sort, then
@@ -573,6 +588,13 @@ impl Sessions {
                 keep(&tx, exchange)?;
                 stored += 1;
             }
+        }
+        for (session, until) in &read.heard {
+            tx.execute(
+                "INSERT INTO session_heard(session, until) VALUES (?1, ?2)
+                 ON CONFLICT(session) DO UPDATE SET until = max(until, excluded.until)",
+                params![session, until.as_millisecond()],
+            )?;
         }
         for (session, title, rank) in &read.titles {
             if unnamed.contains(session) {
@@ -922,6 +944,7 @@ impl Sessions {
     pub fn prune(&mut self, now: Timestamp) -> anyhow::Result<usize> {
         let oldest = oldest(now, self.settings()?.days)?.as_millisecond();
         let removed = self.removal(|tx| {
+            tx.execute("DELETE FROM session_heard WHERE until < ?1", [oldest])?;
             ids(
                 tx,
                 "SELECT id FROM session_exchanges WHERE at < ?1",
@@ -1251,12 +1274,13 @@ fn taking(
 }
 
 /// The word tables of `cache.db`, each before those that refer to it.
-const WORDS: [&str; 5] = [
+const WORDS: [&str; 6] = [
     "session_exchanges",
     "session_records",
     "session_seen",
     "session_titles",
     "session_reads",
+    "session_heard",
 ];
 
 /// Copies the words of the `cache.db` at `old` into `new`, a cache being built in its place.
@@ -1448,9 +1472,9 @@ pub(crate) const FENCES: [Fence; 10] = [
         table: "session_meta",
         columns: "key, value",
         rows: "(key = 'switch' AND value = 'off') OR (key = 'paused' AND value = '1') \
-               OR (key = 'agents' AND value = '0')",
+               OR (key = 'agents' AND value = '0') OR key = 'chats_given'",
         mirror: Some("fence_meta"),
-        mirrored: Some("key IN ('switch', 'paused', 'agents')"),
+        mirrored: Some("key IN ('switch', 'paused', 'agents', 'chats_given')"),
         clash: "REPLACE",
         of_a_person: false,
     },

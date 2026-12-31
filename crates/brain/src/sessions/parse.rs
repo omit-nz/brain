@@ -243,6 +243,9 @@ impl Reading {
         let Ok(at) = at.parse::<Timestamp>() else {
             return;
         };
+        // Before anything is left out: a session said this whether or not its words are kept.
+        let heard = self.out.heard.entry(session.clone()).or_insert(at);
+        *heard = at.max(*heard);
         let slot = usize::from(agent);
         // Said whether or not the record holds words.
         if let Some(reason) = message.stop_reason.as_deref().filter(|_| !user) {
