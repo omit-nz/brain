@@ -78,8 +78,10 @@ fn the_same_ask_from_a_session_is_one_node_and_one_post() {
 
     let other = rung(&said(&h, "s2", NEXT, &ASK));
     assert_ne!(other, id);
+    let named = [&ASK[..], &["--as", "ana"]].concat();
+    assert_ne!(rung(&said(&h, "s1", NEXT, &named)), id);
     let open = said(&h, "s1", NEXT, &["open", "--owner", "noor"]);
-    assert!(open.starts_with("2 open"), "{open}");
+    assert!(open.starts_with("3 open"), "{open}");
 
     let blank = ["ring", "--to", "noor", "--question", "q", "--waits", " "];
     assert!(refused(&h, NOW, &blank).contains("what waits on it"));
@@ -97,6 +99,8 @@ fn only_the_person_asked_answers_and_the_daemon_closes_the_ring() {
     assert!(other.contains("only noor answers"), "{other}");
     let early = refused(&h, NOW, &["answer", &id, "the blue one", "--as", "noor"]);
     assert!(early.contains("too soon"), "{early}");
+    let empty = refused(&h, NEXT, &["answer", &id, " ", "--as", "noor"]);
+    assert!(empty.contains("says something"), "{empty}");
     assert_eq!(posts(&h, "rings").len(), 1);
 
     said(
@@ -156,6 +160,52 @@ fn a_ring_for_the_owner_says_nobody_was_told() {
     let reply = said(&h, "s1", NOW, &ask);
     assert!(reply.contains("nobody was told"), "{reply}");
     assert!(!said(&h, "s2", NOW, &ASK).contains("nobody was told"));
+}
+
+#[test]
+fn a_quiet_person_is_still_rung_and_a_quiet_asker_answered() {
+    let h = home();
+    for (who, room) in [("ana", "lane-ana"), ("noor", "lane-noor")] {
+        let at = "2026-11-26T05:00:00Z";
+        h.run(&[
+            "--now", at, "room", "post", "--room", room, "--as", who, "up",
+        ]);
+        h.run(&["--now", at, "room", "new", "--room", room, "--as", who]);
+    }
+    let ask = [&ASK[..], &["--as", "ana"]].concat();
+    let reply = said(&h, "s1", NOW, &ask);
+    let id = rung(&reply);
+    assert!(reply.contains("noor has read nothing since"), "{reply}");
+    let answer = said(&h, "s3", NEXT, &["answer", &id, "blue", "--as", "noor"]);
+    assert!(answer.contains("ana has read nothing since"), "{answer}");
+
+    let plain = ["room", "post", "--as", "ana", "For noor: still there?"];
+    let out = h
+        .brain()
+        .args(["--now", NEXT])
+        .args(plain)
+        .output()
+        .unwrap();
+    assert!(!out.status.success(), "{out:?}");
+}
+
+#[test]
+fn a_released_ring_is_not_open_and_the_same_ask_rings_again() {
+    let h = home();
+    let id = rung(&said(&h, "s1", NOW, &ASK));
+    said(&h, "s1", NOW, &["release", &id, "--version", "1"]);
+    let gone = refused(&h, NEXT, &["answer", &id, "late", "--as", "noor"]);
+    assert!(gone.contains("no longer open"), "{gone}");
+    assert_ne!(rung(&said(&h, "s1", NEXT, &ASK)), id);
+}
+
+#[test]
+fn a_wait_with_no_words_rings_nobody() {
+    let h = home();
+    let mut ask = ASK;
+    ask[6] = "?";
+    refused(&h, NOW, &ask);
+    assert!(posts(&h, "rings").is_empty());
 }
 
 #[test]

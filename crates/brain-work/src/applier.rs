@@ -118,13 +118,7 @@ fn lacks(id: &str, node: &Value) -> String {
 
 impl WorkApplier {
     /// Refuses the verb on the node it was called on, `node` before the change and `after` it.
-    fn may(
-        &self,
-        tx: &Transaction,
-        change: &Change,
-        node: &Value,
-        after: &Value,
-    ) -> Result<(), WriteError> {
+    fn may(&self, tx: &Transaction, change: &Change, node: &Value) -> Result<(), WriteError> {
         let id = &change.record;
         let from: &[&str] = match change.verb.as_str() {
             "lock" => &["queued"],
@@ -142,12 +136,6 @@ impl WorkApplier {
                 "{id} is {state}, and {} takes a node that is {}",
                 change.verb,
                 from.join(" or ")
-            )));
-        }
-        // Asked here and not of the table, which holds nodes locked before a wait was.
-        if change.verb == "lock" && !after["waits_on_text"].as_str().is_some_and(says_a_wait) {
-            return Err(WriteError::Refused(format!(
-                "name what {id} waits for, in plain text, to lock it"
             )));
         }
         if let Some(other) = &self.other {
@@ -213,8 +201,18 @@ impl Applier for WorkApplier {
         let id = &change.record;
         let held = |body: &Option<String>| body.as_deref().map_or(Ok(Value::Null), parse);
         let (before, after) = (held(&change.before)?, held(&change.after)?);
+        // Asked of every lock, not only a write's first change, and here and not of the table,
+        // which holds nodes locked before a wait was.
+        if batch.undoes.is_none()
+            && change.verb == "lock"
+            && !after["waits_on_text"].as_str().is_some_and(says_a_wait)
+        {
+            return Err(WriteError::Refused(format!(
+                "name what {id} waits for, in plain text, to lock it"
+            )));
+        }
         if batch.undoes.is_none() && self.left.is_empty() {
-            self.may(tx, change, &before, &after)?;
+            self.may(tx, change, &before)?;
         }
         if before["state"] == "blocked" && after["state"] != "blocked" {
             let post: String = tx.query_row(

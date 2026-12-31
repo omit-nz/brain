@@ -40,9 +40,10 @@ pub struct Ring {
 /// The ring `id`, none when there is no node or it was not rung.
 pub fn find(conn: &Connection, id: &str) -> rusqlite::Result<Option<Ring>> {
     conn.query_row(
-        // A closed ring waits for nothing, so it has no `since`.
+        // A ring is open while its wait stands: closing and releasing both take the wait away.
         "SELECT n.id, n.version, n.owner, n.adapter_ref ->> '$.asker', coalesce(c.since, 0),
-                n.adapter_kind = 'ring posted', n.state NOT IN ('done', 'dropped')
+                n.adapter_kind = 'ring posted',
+                c.node IS NOT NULL
            FROM work_nodes n LEFT JOIN work_clears c ON c.node = n.id
           WHERE n.id = ?1 AND n.adapter_kind IN ('ring', 'ring posted')",
         [id],
@@ -62,7 +63,7 @@ pub fn find(conn: &Connection, id: &str) -> rusqlite::Result<Option<Ring>> {
 }
 
 /// Makes the node of an ask, or gives the open one this session already rang for it: the same
-/// person, question and wait.
+/// person, question, wait and asker.
 pub fn ring(
     conn: &mut Connection,
     writer: Writer,
@@ -96,11 +97,11 @@ pub fn ring(
     let wrote = write(conn, writer, "ring", applier, |tx| {
         already = tx
             .query_row(
-                "SELECT id FROM work_nodes
-                  WHERE state NOT IN ('done', 'dropped') AND owner = ?1 AND title = ?2
-                    AND target = ?3 AND adapter_kind IN ('ring', 'ring posted')
-                    AND adapter_ref ->> '$.session' = ?4",
-                params![person, question, waits, ask.session],
+                "SELECT n.id FROM work_nodes n JOIN work_clears c ON c.node = n.id
+                  WHERE n.owner = ?1 AND n.title = ?2 AND n.target = ?3
+                    AND n.adapter_kind IN ('ring', 'ring posted')
+                    AND n.adapter_ref ->> '$.session' = ?4 AND n.adapter_ref ->> '$.asker' IS ?5",
+                params![person, question, waits, ask.session, asker],
                 |r| r.get::<_, String>(0),
             )
             .optional()?;

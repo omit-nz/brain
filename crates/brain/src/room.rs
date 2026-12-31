@@ -209,6 +209,40 @@ pub fn post(
     kind: Option<Kind>,
     replaces: Option<&str>,
 ) -> anyhow::Result<Posted> {
+    let quiet_refuses = true;
+    deliver(
+        vault,
+        data,
+        guard,
+        room,
+        author,
+        me,
+        now,
+        text,
+        title,
+        kind,
+        replaces,
+        quiet_refuses,
+    )
+}
+
+/// `post`, where a quiet reader the post is for refuses it only when `quiet_refuses`: a ring's
+/// posts wait for their reader.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn deliver(
+    vault: &Vault,
+    data: &Path,
+    guard: &Guard,
+    room: &str,
+    author: &str,
+    me: &str,
+    now: Timestamp,
+    text: &str,
+    title: Option<&str>,
+    kind: Option<Kind>,
+    replaces: Option<&str>,
+    quiet_refuses: bool,
+) -> anyhow::Result<Posted> {
     // A post that could never be written is refused as such, before anyone is looked up.
     check_room(room)?;
     check_author(author, me)?;
@@ -253,7 +287,7 @@ pub fn post(
                 last.strftime("%Y-%m-%dT%H:%M:%SZ"),
                 rooms.join(", ")
             );
-            anyhow::ensure!(*copied, "{quiet}; nobody would see this");
+            anyhow::ensure!(*copied || !quiet_refuses, "{quiet}; nobody would see this");
             said.push(format!("Posted all the same: {quiet}."));
         }
         if !homes.iter().any(|h| h == home) {

@@ -97,6 +97,7 @@ pub(crate) fn answered(
     name: &str,
 ) -> anyhow::Result<String> {
     room::check_name(name)?;
+    anyhow::ensure!(!text.trim().is_empty(), "an answer says something");
     let mut work = Work::open_in(&dirs.data)?;
     let Ring {
         person,
@@ -137,7 +138,7 @@ fn post(
     text: &str,
 ) -> anyhow::Result<String> {
     let vault = Vault::open(&config.vault)?;
-    let posted = room::post(
+    let posted = room::deliver(
         &vault,
         &dirs.data,
         &config.guard,
@@ -149,6 +150,7 @@ fn post(
         None,
         None,
         None,
+        false,
     )?;
     let mut said = String::new();
     for (to, why) in &posted.failed {

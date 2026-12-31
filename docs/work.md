@@ -66,7 +66,7 @@ after a later change by `release` then `lock` (a locked node, which takes `--wai
 
 `ring --to <person> --question "<words>" --waits "<what cannot go on>" --as <your name>` asks a
 question that stays open until it is answered. It makes one locked node owned by that person and
-posts the question in the room `rings`. The same ask from the same session, while it is open, gives
+posts the question in the room `rings`. The same ask under the same name from the same session, while it is open, gives
 the same node and posts nothing again, or posts it if the first post failed. Without `--as` the
 answer is in `rings` only.
 
