@@ -366,6 +366,8 @@ fn a_name_is_found_behind_a_word_written_against_it() {
         // Behind "for" the article loses its first letter.
         ("النور", "فاتورة للنور"),
         ("النور", "عقد والنور"),
+        // A name of the article's two letters beside a symbol keeps both.
+        ("آل+", "آل - a"),
     ] {
         assert_eq!(titled(&[client("k", &[name])], title), HELD, "{title}");
     }

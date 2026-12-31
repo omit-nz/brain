@@ -218,7 +218,8 @@ fn words(folded: &str) -> Option<String> {
         return None;
     }
     let article = words.strip_prefix('\u{627}');
-    let words = article.filter(|rest| rest.starts_with('\u{644}'));
+    // One letter left over would read as a lone letter beside a symbol, which is no word.
+    let words = article.filter(|r| r.starts_with('\u{644}') && r.chars().nth(1).is_some());
     let words = words.unwrap_or(folded.trim());
     let unspaced = |c| written_unspaced(c) || hangul(c);
     let attached = |c| unspaced(c) || prefixing(c);
