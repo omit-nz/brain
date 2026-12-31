@@ -28,6 +28,29 @@ pub fn detach(program: &Path, args: &[&OsStr], unset: &[OsString]) -> io::Result
     }))
 }
 
+/// Whether this process runs as the user who owns `folder`; one that is not there is no one
+/// else's. A debug build takes the user id from `BRAIN_TEST_UID`; release builds never read it.
+#[cfg(unix)]
+pub fn runs_as_owner(folder: &Path) -> io::Result<bool> {
+    use std::os::unix::fs::MetadataExt;
+    let user = std::env::var("BRAIN_TEST_UID")
+        .ok()
+        .filter(|_| cfg!(debug_assertions))
+        .and_then(|uid| uid.parse().ok())
+        .unwrap_or_else(|| rustix::process::geteuid().as_raw());
+    match std::fs::metadata(folder) {
+        Ok(meta) => Ok(meta.uid() == user),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(true),
+        Err(e) => Err(e),
+    }
+}
+
+/// Windows has no user ids, and nothing there asks.
+#[cfg(not(unix))]
+pub fn runs_as_owner(_folder: &Path) -> io::Result<bool> {
+    Ok(true)
+}
+
 /// `text` as one word for a POSIX shell: in single quotes, each `'` closed, escaped and reopened.
 pub fn posix_word(text: &str) -> String {
     format!("'{}'", text.replace('\'', r"'\''"))

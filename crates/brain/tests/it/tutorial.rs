@@ -320,6 +320,22 @@ fn a_withheld_memory_alone_does_not_read_as_still_reading() {
     assert!(said.contains("holds no notes yet"), "{said}");
 }
 
+/// Nor is a room copy, which no pass takes.
+#[test]
+fn a_room_copy_alone_does_not_read_as_still_reading() {
+    let h = Home::new();
+    h.init();
+    h.put(
+        "rooms/studio/20261227T000000Z-copy.md",
+        "---\ncopy_of: ask\n---\nheron\n",
+    );
+    h.run(&["index"]);
+    let held = writing(&h);
+    let said = step(&mut server(&h), Some(1));
+    drop(held);
+    assert!(said.contains("holds no notes yet"), "{said}");
+}
+
 /// Step three offers only what `confirm` will take, so one note it cannot take never stands in
 /// the way of the rest.
 #[test]

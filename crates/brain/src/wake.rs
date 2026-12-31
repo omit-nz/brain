@@ -44,23 +44,16 @@ pub fn due_at(
         _ => {}
     }
     let me = asks::name(reader);
-    let addressed = asks::addressees(&m.body, "").contains(&me);
+    let (to, cc) = asks::address(&m.body);
     if m.kind == Some(Kind::Status) {
+        let addressed = to.contains(&me);
         return addressed.then(|| after(ASK_HOLD)).flatten();
     }
     if asks::first_line(&m.body).is_some_and(|l| l.starts_with("FYI")) {
         return None;
     }
-    let (to, cc) = asks::address(&m.body);
-    let everyone = |n: &String| {
-        matches!(n.as_str(), "all" | "every" | "everyone" | "everybody")
-            || n.starts_with("all ")
-            || n.starts_with("every ")
-    };
-    if to.iter().any(|n| *n == me || everyone(n)) {
+    if to.iter().any(|n| *n == me || asks::everyone(n)) {
         after(batch.window)
-    } else if addressed {
-        after(ASK_HOLD)
     } else if cc.contains(&me) {
         None
     } else if !if to.is_empty() { &cc } else { &to }
@@ -198,11 +191,6 @@ mod tests {
     }
 
     #[test]
-    fn row_7() {
-        assert_eq!(due(None, "For ana, cc carol, bo: x"), hold());
-    }
-
-    #[test]
     fn row_8() {
         assert_eq!(due(None, "For ana, cc bo: x"), NEVER);
         // Even in its own lane room.
@@ -259,6 +247,19 @@ mod tests {
     }
 
     #[test]
+    fn a_name_further_down_the_copy_list_is_not_woken() {
+        for body in [
+            "For ana, cc carol, bo: x",
+            "For ana, copy to carol, bo from ana",
+        ] {
+            for kind in [None, Some(Kind::Status), Some(Kind::Ask)] {
+                let got = due_in("squads", "bo", &post("x", kind, body), &["ana"]);
+                assert_eq!(got, NEVER, "{body}");
+            }
+        }
+    }
+
+    #[test]
     fn every_addressee_is_due_within_the_ask_hold() {
         let kinds = [
             None,
@@ -271,12 +272,10 @@ mod tests {
             "For bo: x",
             "For ana and the bo: x",
             "For ana & bo (cc): x",
-            "For ana, cc carol, bo: x",
-            "For ana, copy to carol, bo from ana",
             "for bo. FYI",
         ] {
             assert!(
-                crate::asks::addressees(body, "").contains(&"bo".into()),
+                crate::asks::asked(body, "").contains(&"bo".into()),
                 "{body}"
             );
             for kind in kinds {

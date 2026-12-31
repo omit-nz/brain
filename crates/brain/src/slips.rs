@@ -85,7 +85,7 @@ pub fn due(
         if m.id.is_empty() || m.copy_of.is_some() {
             continue;
         }
-        for owes in asks::addressees(&m.body, me) {
+        for owes in asks::asked(&m.body, me) {
             // A handoff to the author's own name: its successor reads as the author does, so
             // brain cannot say it was not shown. It is delivered, and never raised.
             if owes == asks::name(&m.author) {
@@ -135,7 +135,7 @@ pub fn due(
                         // Its words were written before the ask it would seem to answer.
                         && p.4.scheduled_id.is_none()
                         && asks::name(&p.4.author) == owes
-                        && to.is_none_or(|t| asks::addressees(&p.4.body, "").iter().any(|n| n == t))
+                        && to.is_none_or(|t| asks::asked(&p.4.body, "").iter().any(|n| n == t))
                 })
             };
             // An answer to the asker read the ask, whatever its seen set holds, wherever it was
@@ -180,7 +180,7 @@ pub(crate) fn asked_of(p: &room::Post, reader: &str) -> Option<((String, String)
     let m = p.read.as_ref().ok()?;
     let owes = asks::name(reader);
     let ask = m.copy_of.as_ref().unwrap_or(&m.id);
-    if ask.is_empty() || !asks::addressees(&m.body, "").contains(&owes) {
+    if ask.is_empty() || !asks::asked(&m.body, "").contains(&owes) {
         return None;
     }
     Some(((ask.clone(), owes), brain_note::posted_at(&p.file)?))

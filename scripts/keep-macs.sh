@@ -17,9 +17,24 @@ ci=repos/$repo/actions/workflows/ci.yml/runs
 err=$(mktemp)
 trap 'rm -f "$err"' EXIT
 
-# Whether the run waits for a Mac and holds none.
-waits='[.jobs[] | select(any(.labels[]; ascii_downcase | startswith("macos")))]
-  | any(.status == "queued")
+# The two macOS tests by the names GitHub gives them: it adds the matrix's value once a job starts, and leaves it
+# out of one that was skipped, or cancelled before it was asked for.
+names='def mac_first: .name | IN("mac-first (macos-15)", "mac-first");
+  def mac_second: .name | IN("mac-second (macos-15)", "mac-second");'
+
+# Whether the run waits for a Mac and holds none. A run whose mac-first never got a runner asks for one again
+# in mac-second, which is not listed until mac-missed has looked. That is asked as "never" in mac-second-try.sh
+# asks it, since its answer starts mac-second. Once mac-second has passed, only meet can wait for a
+# Mac, but a required Linux or Windows job can still be queued or running. A cancel keeps what has ended and stops
+# that job. What would throw the pass away is the later --failed that brings the job back, since it takes mac-first
+# again. So the run keeps its place.
+# shellcheck disable=SC2016  # the filter's own name, not the shell's
+waits="$names"'([.jobs[] | select(mac_second)] == []
+    and any(.jobs[]; mac_first and .status == "completed" and (.conclusion == "cancelled" or .conclusion == "failure")
+      and (.runner_name // "") == "" and (.steps // []) == [])) as $again
+  | any(.jobs[]; mac_second and .conclusion == "success") as $made_good
+  | [.jobs[] | select(any(.labels[]; ascii_downcase | startswith("macos")))]
+  | ($made_good | not) and ($again or any(.status == "queued"))
     and all(.status == "completed" or (.status != "in_progress" and (.runner_name // "") == ""))'
 
 keep() {
@@ -66,10 +81,10 @@ look() {
 # noted run is rerun with the rest; the first attempt keeps its record.
 again() {
   of=$(look "$1" 'select(.event == "pull_request" and .path == ".github/workflows/ci.yml")
-    | "\(if .status != "completed" and .run_attempt > '"$2"' then "again" else .status end) \(.head_sha) \(.head_repository.full_name) \(.head_branch) \(.conclusion)"') || { failed=1; return 1; }
+    | "\(if .status != "completed" and .run_attempt > '"$2"' then "again" else .status end) \(.head_sha) \(.head_repository.full_name) \(.head_branch) \(.conclusion) \(.run_attempt)"') || { failed=1; return 1; }
   # A deleted run, like any other that is not ci's, has nothing to redo.
   [ -n "$of" ] || return 0
-  read -r status sha from branch conclusion <<OF
+  read -r status sha from branch conclusion latest <<OF
 $of
 OF
   # A later attempt that is still going: nothing to wait for. Once it ends, it is judged like any
@@ -86,6 +101,11 @@ OF
   open=$(gh api -X GET "repos/$repo/pulls" -f state=open -f head="${from%/*}:$branch" \
     -q "[.[] | select(.head.sha == \"$sha\" and (.draft | not))] | length") || { failed=1; return 1; }
   [ "$open" != 0 ] || return 0
+  # A run whose mac-second passed can end cancelled with nobody cancelling it, since its mac-first got no runner.
+  # A rerun of its failed jobs would take mac-first again. What else it lost is rerun by hand.
+  made_good=$(gh api "repos/$repo/actions/runs/$1/attempts/$latest/jobs?per_page=100" \
+    -q "$names"'any(.jobs[]; mac_second and .conclusion == "success")') || { failed=1; return 1; }
+  [ "$made_good" != true ] || { echo "run $1 is not rerun: its second macOS test passed"; return 0; }
   gh run rerun "$1" --failed -R "$repo" || { failed=1; return 1; }
   echo "rerun run $1: the queue is empty"
 }

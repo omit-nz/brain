@@ -15,6 +15,8 @@ pub struct Filter {
     /// What the index and the record keep of a note it matches.
     pub name: &'static str,
     pub from: Audience,
+    /// What it does with a note nobody has said anything of, as a person is told it.
+    pub new_note: &'static str,
     /// Whether the note matches, or may: what cannot be told matches.
     matches: fn(&Split<'_>) -> bool,
 }
@@ -22,6 +24,7 @@ pub struct Filter {
 pub const FILTERS: &[Filter] = &[Filter {
     name: "no-ai",
     from: Audience::Model,
+    new_note: "a new note passes unless tagged",
     matches: kept_from_ai,
 }];
 
@@ -35,10 +38,15 @@ pub fn held_from(split: &Split<'_>, audience: Audience) -> bool {
     matching(split).any(|f| f.from == audience)
 }
 
+/// The filter this brain knows by `name`.
+pub fn filter_named(name: &str) -> Option<&'static Filter> {
+    FILTERS.iter().find(|f| f.name == name)
+}
+
 /// `held_from` by the names of the filters kept with a note. One this brain does not know may hold
 /// from anyone.
 pub fn any_held_from(names: &[impl AsRef<str>], audience: Audience) -> bool {
-    names.iter().any(|name| {
-        (FILTERS.iter().find(|f| f.name == name.as_ref())).is_none_or(|f| f.from == audience)
-    })
+    names
+        .iter()
+        .any(|name| filter_named(name.as_ref()).is_none_or(|f| f.from == audience))
 }

@@ -31,14 +31,15 @@ fn body_names_tag(body: &str) -> bool {
     words_name_tag(body, false)
 }
 
-/// Whether a word of `text` names the tag, alone or as a part between slashes: after a `#` on it or
-/// on a part before it, or with none where the text is `marked` as a comment. Dashes and
-/// underscores before a part, and underscores after it, are emphasis or a list's.
+/// Whether a word of `text` names the tag, alone or as a part between slashes or double hyphens,
+/// which are a dash typed with two keys: after a `#` on it or on a part before it, or with none
+/// where the text is `marked` as a comment. Dashes and underscores before a part, and underscores
+/// after it, are emphasis or a list's.
 fn words_name_tag(text: &str, marked: bool) -> bool {
     text.split(|c: char| !(c.is_alphanumeric() || matches!(c, '#' | '-' | '_' | '/')))
         .any(|word| {
             let mut marked = marked;
-            word.split('/').any(|part| {
+            word.split('/').flat_map(|p| p.split("--")).any(|part| {
                 let part = part.trim_start_matches(['-', '_']);
                 marked |= part.starts_with('#');
                 marked && is_tag(part.trim_matches(['#', '_']))

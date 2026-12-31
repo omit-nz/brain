@@ -74,7 +74,6 @@ use crate::share;
 use crate::slips;
 use crate::tutorial;
 use crate::usage;
-use crate::work_cmd;
 
 /// `brain mcp --hand-over`, the Claude Desktop extension's door: the extension's bundled copy hands
 /// the connection to the installed brain, so every door runs the one brain updates replace. The
@@ -539,7 +538,7 @@ fn node_tag(n: &OpenNode, waits_for: &str) -> String {
         add("follow_up", &said);
     }
     if !waits_for.is_empty() {
-        add("waits_for", &work_cmd::one_line(waits_for));
+        add("waits_for", &crate::out::one_line(waits_for));
     }
     if let Some(on) = &n.waits_on {
         add("waits_on", &on.author);
@@ -597,7 +596,7 @@ fn show_reply(view: &NodeView, closed: &[String]) -> String {
     );
     line("due", &view.due.map(second).unwrap_or_default());
     line("done when", &view.done_check);
-    line("waits for", &work_cmd::one_line(&n.waits_on_text));
+    line("waits for", &crate::out::one_line(&n.waits_on_text));
     for said in closed {
         line("closed", said);
     }
@@ -1683,7 +1682,7 @@ impl Server {
                 .unwrap_or_else(|| s.name.as_deref().unwrap_or(&me));
             if let Some(at) = &a.at {
                 let tz = jiff::tz::TimeZone::system();
-                let held = scheduled::schedule(
+                let (held, unreached) = scheduled::schedule(
                     &vault,
                     &s.data,
                     &guard,
@@ -1705,6 +1704,9 @@ impl Server {
                     held.id,
                     scheduled::local(held.at, &tz)
                 );
+                if let Some(line) = unreached {
+                    reply.push_str(&format!("\n{line}"));
+                }
                 if !daemon::running(&s.dirs) {
                     reply.push_str("\nNothing will be posted until brain's daemon is running.");
                 }
@@ -1728,10 +1730,15 @@ impl Server {
                 fence_ref(p.id, &p.rel, &p.title, None)
             );
             for to in &p.copies {
-                reply.push_str(&format!("\nCopied to {to}, the room its addressee reads."));
+                reply.push_str(&format!(
+                    "\nCopied to {to}, the room a name on the post reads."
+                ));
             }
             for (to, why) in &p.failed {
                 reply.push_str(&format!("\nNot copied to {to}: {why}."));
+            }
+            for line in &p.said {
+                reply.push_str(&format!("\n{line}"));
             }
             Ok(reply)
         })

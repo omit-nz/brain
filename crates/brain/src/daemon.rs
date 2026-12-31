@@ -667,10 +667,14 @@ pub fn forget(dirs: &Dirs, r: &Reindexed, now: jiff::Timestamp) {
         }
     };
     let gone = r.gone.iter().map(ToString::to_string);
-    // Done once, purged or spared: the record stops asking, so traces made after it, of a note
-    // that came back or was shared again, stay.
+    // Done once, purged or spared: the record then stops asking, so traces made after it, of a note
+    // that came back or was shared again, stay. One whose scrub is still owed keeps asking.
     if purge(dirs, gone.filter(|id| !archive.names(id)))
-        && let Err(e) = Store::open(&dirs.data).and_then(|s| s.mark_purged(&r.gone))
+        && let Err(e) = Store::open(&dirs.data).and_then(|s| {
+            let mut done = r.gone.clone();
+            done.retain(|id| !r.unscrubbed.contains(id));
+            s.mark_purged(&done)
+        })
     {
         eprintln!(
             "{}",

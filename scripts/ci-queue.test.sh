@@ -30,14 +30,15 @@ grep -qxF '    types: [opened, synchronize, reopened, ready_for_review]' \
   <<<"$(section on pull_request)" \
   || { echo "marking a draft ready does not run ci" >&2; exit 1; }
 # GitHub counts a job skipped by its condition as a passed required check, so the test matrix does not
-# skip on a draft: it leaves the macOS and Windows entries out. Their two required checks then never
-# report, and nothing merges without them.
+# skip on a draft: it leaves the Windows entry out, and the check over the macOS tests takes another name.
+# The two required checks then never report, and nothing merges without them.
 # shellcheck disable=SC2016
-draft_exclude='        exclude: ${{ fromJSON(github.event.pull_request.draft && '"'"'[{"os":"macos-15"},{"os":"windows-2025"}]'"'"' || '"'"'[]'"'"') }}'
+draft_exclude='        exclude: ${{ fromJSON(github.event.pull_request.draft && '"'"'[{"os":"windows-2025"}]'"'"' || '"'"'[]'"'"') }}'
 
-# Job-level conditions sit at four spaces; step-level ones (the title check) are deeper. Five jobs may
-# have one. linux always runs, and three of the others skip on a draft. meet is no required check and otherwise skips on a plain "false".
-# pkg is one, so it skips on a draft alone: it reports how the test matrix ended, and the macOS entry is
+# Job-level conditions sit at four spaces; step-level ones (the title check) are deeper. Nine jobs may
+# have one. linux and mac always run. mac-first, mac-missed and mac-second are no required checks: mac reports
+# for them. gitleaks is below. The other three skip on a draft. meet is no required check and otherwise skips on a plain "false".
+# pkg is one, so it skips on a draft alone: it reports how the test matrix and mac ended, and the macOS test is
 # what builds and installs brain.pkg. meet runs when the changes job fails or gives no answer.
 # gitleaks scans a pull request's or the queue's own commits, so it skips on a push to main alone, where
 # gitleaks-history.yml scans them all.
@@ -60,8 +61,24 @@ holds gitleaks "$gitleaks_if"
 holds test "$draft_exclude"
 # shellcheck disable=SC2016
 holds linux '    if: ${{ always() }}'
-# Every job that names a macOS or Windows runner label, under any key but its steps, which choose no
-# runner, leaves a draft out one of those two ways. The exclude leaves out its own two labels only, from
+# The macOS test has a second try only when the first never got a runner. A cancelled run gets none: a job
+# cancelled while it waited has no runner either.
+# shellcheck disable=SC2016
+holds mac '    if: ${{ always() }}'
+holds mac-first "$windows_if"
+# shellcheck disable=SC2016
+holds mac-missed "    if: \${{ !cancelled() && needs.mac-first.result != 'success' && needs.mac-first.result != 'skipped' }}"
+# shellcheck disable=SC2016
+holds mac-second "    if: \${{ !cancelled() && !github.event.pull_request.draft && needs.mac-missed.outputs.missed == 'true' }}"
+# Both tries run the test job's own steps, written once, so what is asked of those below holds for macOS too.
+for job in mac-first mac-second; do
+  # shellcheck disable=SC2016
+  for line in 'runs-on: ${{ matrix.os }}' 'permissions: *test_permissions' 'defaults: *test_defaults' 'env: *test_env' 'steps: *test_steps'; do
+    grep -qxF "    $line" <<<"$(section jobs "$job")" || { echo "$job does not take the test job's own $line" >&2; exit 1; }
+  done
+done
+# Every job that names a macOS or Windows runner label, under any key but its name and its steps, which choose no
+# runner, leaves a draft out one of those two ways. The exclude leaves out its own label only, from
 # a job that runs on the matrix, and an include would put one back.
 # shellcheck disable=SC2016
 waits=$(awk -v exclude="$draft_exclude" -v on_matrix='    runs-on: ${{ matrix.os }}' '
@@ -75,6 +92,7 @@ waits=$(awk -v exclude="$draft_exclude" -v on_matrix='    runs-on: ${{ matrix.os
   !jobs {next}
   /^    [^ -]/ {steps = /^    steps:/}
   steps {next}
+  /^    name: / {next}
   /^    if: .*!github\.event\.pull_request\.draft/ {skips=1}
   $0 == on_matrix {matrixed=1}
   $0 == exclude {excludes=1; next}
@@ -84,17 +102,17 @@ waits=$(awk -v exclude="$draft_exclude" -v on_matrix='    runs-on: ${{ matrix.os
     while (match(line, /(macos|windows)-([0-9]+|latest)[a-z0-9-]*/)) {
       label = substr(line, RSTART, RLENGTH)
       wants = 1
-      if (label != "macos-15" && label != "windows-2025") other = 1
+      if (label != "windows-2025") other = 1
       line = substr(line, RSTART + RLENGTH)
     }
   }
   /^ *(- )?["\047]?include["\047]? *:/ {other=1}
   END {close_job()}' "$ci" | tr -d '\n')
 [ -z "$waits" ] || { echo "a draft would wait for a macOS or Windows runner: $waits" >&2; exit 1; }
-# A job that needs another is skipped with it, so of the five that carry a condition only pkg, meet and linux
-# may, and the shards linux asks about.
+# A job that needs another is skipped with it, so of the nine that carry a condition only pkg, meet, linux, mac
+# and the two jobs of its second try may, and the shards linux asks about.
 needing=$(awk '/^ ? ?[^ #]/{job=$1} /^    ["\047]?needs["\047]? *:/{print job}' "$ci" | tr -d '\n')
-[ "$needing" = "linux-shard:linux:pkg:meet:" ] || { echo "a job other than the Linux shards, linux, pkg and meet needs another: $needing" >&2; exit 1; }
+[ "$needing" = "linux-shard:linux:mac-missed:mac-second:mac:pkg:meet:" ] || { echo "a job other than the Linux shards, linux, macOS's second try, mac, pkg and meet needs another: $needing" >&2; exit 1; }
 if section jobs pkg | grep -vxF "$pkg_if" | grep -E "^ {4,}(- )?[\"']?if[\"']? *:"; then
   echo "a pkg step has a condition: pkg would pass the queue without asking how the tests ended" >&2
   exit 1
@@ -117,23 +135,63 @@ if grep -qE "$own_ref" <<<"$(section jobs changes)"; then
 fi
 
 # shellcheck disable=SC2016
-for line in '    needs: test' '    runs-on: ubuntu-24.04' '      - run: test "${{ needs.test.result }}" = success'; do
-  grep -qxF "$line" <<<"$(section jobs pkg)" || { echo "pkg does not report the test matrix: $line" >&2; exit 1; }
+for line in '    needs: [test, mac]' '    runs-on: ubuntu-24.04' '      - run: test "${{ needs.test.result }} ${{ needs.mac.result }}" = "success success"'; do
+  grep -qxF "$line" <<<"$(section jobs pkg)" || { echo "pkg does not report the test jobs: $line" >&2; exit 1; }
 done
-# The package is built and installed by the macOS test entry, on every run of it: each of these steps,
+# mac is that job and nothing more: a step with a condition, or another answer, could turn it green alone.
+gate=$(cat <<'JOB'
+    name: ${{ github.event.pull_request.draft && 'no macOS on a draft' || 'test (macos-15)' }}
+    needs: [mac-first, mac-missed, mac-second]
+    if: ${{ always() }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+      - name: The macOS test passed
+        env:
+          DRAFT: ${{ github.event.pull_request.draft }}
+          FIRST: ${{ needs.mac-first.result }}
+          MISSED: ${{ needs.mac-missed.outputs.missed }}
+          SECOND: ${{ needs.mac-second.result }}
+        run: sh scripts/mac-second-try.sh gate
+JOB
+)
+[ "$(section jobs mac | grep -v '^ *$')" = "$gate" ] || { echo "test (macos-15) does not report the macOS test the one way it may" >&2; exit 1; }
+gate=$(cat <<'JOB'
+    needs: mac-first
+    if: ${{ !cancelled() && needs.mac-first.result != 'success' && needs.mac-first.result != 'skipped' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      missed: ${{ steps.missed.outputs.missed }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+      - id: missed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: sh scripts/mac-second-try.sh missed | tee -a "$GITHUB_OUTPUT"
+JOB
+)
+[ "$(section jobs mac-missed | grep -v '^ *$')" = "$gate" ] || { echo "mac-missed does not ask about the first macOS test the one way it may" >&2; exit 1; }
+grep -qxF '    needs: mac-missed' <<<"$(section jobs mac-second)" || { echo "the second macOS test does not wait for the answer about the first" >&2; exit 1; }
+# The package is built and installed by the macOS test, on every run of it: each of these steps,
 # and nothing else about them, is conditioned on that system alone.
 # shellcheck disable=SC2016
 built=$(section jobs test | awk '/^    (  )?- /{on=0} $0 == "      - if: matrix.os == \047macos-15\047"{on=1} on')
-# shellcheck disable=SC2016
+# shellcheck disable=SC2016,SC1003  # the backslash is the workflow line's own
 for line in '        run: cargo build --locked -p brain' \
+  '          scripts/pack-release.sh aarch64-apple-darwin target/debug/brain "$release"' \
   '          scripts/build-pkg.sh "$release" 0.0.1 "$RUNNER_TEMP/brain.pkg"' \
+  '          python3 -I scripts/check-notices.py files \' \
+  '            "$RUNNER_TEMP/pkg/brain-component.pkg/Payload/Library/Application Support/nz.omit.brain/bin/brain-current"' \
   '          if lsbom "$RUNNER_TEMP/expanded/brain-component.pkg/Bom" | grep -q '"'"'/\._'"'"'; then' \
   '          installer -pkg "$RUNNER_TEMP/brain.pkg" -target CurrentUserHomeDirectory' \
   '          grep -q '"'"'added by brain.pkg'"'"' "$HOME/.zprofile"' \
   '          "$HOME/.local/bin/brain" --version' \
   '          test "$("$HOME/.local/bin/brain" install-dir)" = "$HOME/Library/Application Support/nz.omit.brain/bin/brain-current"' \
   '        run: bash scripts/sign-macos.test.sh'; do
-  grep -qxF "$line" <<<"$built" || { echo "the macOS test entry does not run: $line" >&2; exit 1; }
+  grep -qxF "$line" <<<"$built" || { echo "the macOS test does not run: $line" >&2; exit 1; }
 done
 # Team sync's tests leave their own brain in target/, so the build comes before the packaging.
 if ! awk '/run: cargo build --locked -p brain$/{b=1} /scripts\/build-pkg.sh "\$release"/{exit !b}' <<<"$built"; then
@@ -145,8 +203,8 @@ if ! awk '/nextest .*--features team-sync( |$)/{late=late||b; if (!/ --no-run( |
   echo "brain is built for the package before team sync's tests replace it" >&2
   exit 1
 fi
-if { section jobs test; section jobs pkg; } | grep -E "^ +(- )?[\"']?continue-on-error[\"']? *:"; then
-  echo "a failure in test or pkg would not turn its check red" >&2
+if { section jobs test; section jobs mac-first; section jobs mac-second; section jobs pkg; } | grep -E "^ +(- )?[\"']?continue-on-error[\"']? *:"; then
+  echo "a failure in test, the macOS tests or pkg would not turn its check red" >&2
   exit 1
 fi
 # The answer reaches the condition unchanged.
@@ -156,7 +214,7 @@ if ! grep -qxF '      meet: ${{ steps.diff.outputs.meet }}' "$ci" ||
   echo "the changes job does not pass on changed.sh's answer for meet" >&2
   exit 1
 fi
-if [ "$(grep -cE "^    [\"']?if[\"']? *:" "$ci")" != 5 ]; then
+if [ "$(grep -cE "^    [\"']?if[\"']? *:" "$ci")" != 9 ]; then
   echo "a ci job has a job-level condition: skipped on merge_group, its check never reports" >&2
   exit 1
 fi
@@ -305,7 +363,7 @@ for job in test linux-build; do
 done
 steps=$(steps_of test)
 # A reused run may build no brain, so a step that reads one is left out with the tests or comes after a
-# build that runs wherever it does: the package's own build is for the macOS entry alone.
+# build that runs wherever it does: the package's own build is for macOS alone.
 unbuilt=$(awk -v sep="$sep" '
   {cond = substr($0, 1, index($0, sep) - 1); text = substr($0, index($0, sep) + 1)}
   text == "run: cargo build --locked -p brain" {built[cond]=1}
@@ -317,7 +375,11 @@ unbuilt=$(awk -v sep="$sep" '
 expected=$(cat <<'ROWS'
 github.event_name == 'push' => id: queue
 steps.queue.outputs.proved != 'true' || steps.rust.outputs.cache-hit != 'true' => name: cargo-nextest
+runner.os == 'Windows' => id: toolset
+runner.os == 'Windows' => id: ort
 matrix.os != 'LINUX' && steps.queue.outputs.proved != 'true' => name: ONNX Runtime
+runner.os == 'Windows' && steps.queue.outputs.proved == 'true' && steps.ort.outputs.cache-hit != 'true' => run: scripts/fetch-ort.sh x86_64-pc-windows-msvc "$RUNNER_TEMP/ort"
+runner.os == 'Windows' && steps.ort.outputs.cache-hit != 'true' => uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
 matrix.os == 'windows-2025' => name: Temporary files on D
 matrix.os == 'windows-2025' => name: Perl for OpenSSL
 steps.queue.outputs.proved == 'true' && steps.rust.outputs.cache-hit != 'true' && matrix.os != 'ubuntu-24.04' => name: What the compile cache lacks
@@ -332,15 +394,20 @@ matrix.os == 'ubuntu-24.04' && steps.queue.outputs.proved != 'true' => name: Scr
 matrix.os == 'ubuntu-24.04' && steps.queue.outputs.proved != 'true' => cargo nextest run -p brain-platform --locked -E "test(/^screen_/)"
 matrix.os == 'ubuntu-24.04' && steps.queue.outputs.proved != 'true' => name: Screen tests under headless GNOME
 matrix.os == 'ubuntu-24.04' && steps.queue.outputs.proved != 'true' => cargo nextest run -p brain-platform --locked -E "test(/^screen_/)"
+matrix.os == 'ubuntu-24.04' && steps.queue.outputs.proved != 'true' => run: |
+matrix.os == 'ubuntu-24.04' && steps.queue.outputs.proved != 'true' => run="cargo nextest run -p brain-platform --locked --run-ignored only --no-tests fail -E"
+matrix.os == 'ubuntu-24.04' && steps.queue.outputs.proved != 'true' => run: >
+matrix.os == 'ubuntu-24.04' && steps.queue.outputs.proved != 'true' => cargo nextest run -p brain-platform --locked --release --no-tests fail
 matrix.os != 'ubuntu-24.04' && steps.queue.outputs.proved != 'true' => run: cargo nextest run -p brain --locked --features team-sync ${{ github.event_name == 'pull_request' && '-E "test(#sync*)"' || '' }}
 matrix.os == 'ubuntu-24.04' && steps.queue.outputs.proved != 'true' => run: cargo build -p brain --locked --features team-sync
 matrix.os != 'windows-2025' && steps.queue.outputs.proved != 'true' => run: python3 -I scripts/slips-replay.test.py target/debug/brain
 steps.queue.outputs.proved != 'true' => run: cargo test --doc --workspace --locked
 matrix.os == 'ubuntu-24.04' => run: cargo check --locked --manifest-path crates/brain-seal/fuzz/Cargo.toml
-matrix.os == 'windows-2025' && steps.queue.outputs.proved != 'true' => run: |
-matrix.os == 'windows-2025' && steps.queue.outputs.proved != 'true' => python3 -I scripts/windows-runtime.py "$dir"
+matrix.os != 'macos-15' && steps.queue.outputs.proved != 'true' => name: Pack as the release does
+matrix.os != 'macos-15' && steps.queue.outputs.proved != 'true' => scripts/pack-release.sh "$target" "target/debug/$exe" "$RUNNER_TEMP/packed"
 matrix.os == 'macos-15' => run: cargo build --locked -p brain
 matrix.os == 'macos-15' => name: Build, check and install brain.pkg
+matrix.os == 'macos-15' => scripts/pack-release.sh aarch64-apple-darwin target/debug/brain "$release"
 matrix.os == 'macos-15' && steps.queue.outputs.proved != 'true' => name: Install brain.pkg over a running brain
 matrix.os == 'macos-15' => run: bash scripts/sign-macos.test.sh
 ROWS
@@ -350,7 +417,7 @@ expected=${expected/LINUX/ubuntu-24.04}
 found=$(awk -v sep="$sep" '
   /^$/ {first=1; next}
   {conditioned = index($0, sep) > 1; sub(sep, " => ")}
-  (first && conditioned) || /cargo (nextest|test)( |$)|\.test\.(py|sh)|scripts\/windows-runtime\.py/
+  (first && conditioned) || /cargo (nextest|test)( |$)|\.test\.(py|sh)|scripts\/pack-release\.sh/
   {first=0}' <<<"$steps")
 if [ "$found" != "$expected" ]; then
   echo "a test step does not carry its own condition (< expected, > found):" >&2
@@ -378,11 +445,14 @@ builds=$(cat <<'STEP'
 STEP
 )
 [[ "$test_job" == *"$builds"$'\n      - '* ]] || { echo "a reused run does not build what the lint entry's cache lacks" >&2; exit 1; }
-for job in test linux-build linux-shard linux pkg wasm semver scripts repo gitleaks; do
+for job in test linux-build linux-shard linux mac-first mac-missed mac-second mac pkg wasm semver scripts repo gitleaks; do
   [ -n "$(section jobs "$job")" ] || { echo "ci.yml has no job $job" >&2; exit 1; }
 done
 grep -qx '    name: test (ubuntu-24.04)' <<<"$(section jobs linux)" || { echo "no job reports test (ubuntu-24.04)" >&2; exit 1; }
-grep -q 'os: \[macos-15, ubuntu-24.04, windows-2025\]' "$ci" || { echo "the test matrix is not the three required systems" >&2; exit 1; }
+grep -qx '        os: \[ubuntu-24.04, windows-2025\]' <<<"$(section jobs test)" || { echo "the test matrix is not Linux and Windows" >&2; exit 1; }
+for job in mac-first mac-second; do
+  [ "$(section jobs "$job" | grep -cx -e '        os: \[macos-15\]' -e "    name: $job")" = 2 ] || { echo "$job is not the macOS test under its own name" >&2; exit 1; }
+done
 
 # A pull request's macOS and Windows jobs run the team sync pass on the tests the feature adds alone: the
 # rest have just run there without it. Linux and the queue run the whole pass, so does main when the queue
@@ -417,6 +487,27 @@ if grep -E '^[^#]*NEXTEST_(PROFILE|NO_TESTS)' "$ci" >&2; then
   exit 1
 fi
 
+# Stale crate notices must not merge, so a required job asks for them, in steps that cannot be passed over.
+required=$(awk '$0 == "  scripts:" {on=1;next} /^  [a-z-]+:$/{on=0} on' "$ci")
+for step in 'python3 -I scripts/check-notices.py crates' 'scripts/crate-notices.sh check'; do
+  grep -qxF "      - run: $step" <<<"$required" || { echo "the scripts job, a required check, does not run $step" >&2; exit 1; }
+done
+if grep -E '^ +(- )?(if|continue-on-error):' <<<"$required"; then
+  echo "a step of the scripts job can be passed over" >&2
+  exit 1
+fi
+# cargo-about is built from source, which takes over a minute, so the job keeps the built tool under
+# the version crate-notices.sh installs, and restores it before that script looks for it.
+about=$(sed -n 's/^version=//p' scripts/crate-notices.sh)
+# shellcheck disable=SC2016  # the ${{ }} is the workflow's, not the shell's
+kept='      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: target/cargo-about-'$about'
+          key: cargo-about-'$about'-${{ runner.os }}
+      - run: scripts/crate-notices.sh check'
+[[ "$(section jobs scripts | grep -v '^ *$')" == *"$kept"* ]] \
+  || { echo "the scripts job does not keep the built cargo-about under its version" >&2; exit 1; }
+
 # The title check needs a pull request's title, so it is that event's alone.
 grep -q "if: github.event_name == 'pull_request'" "$ci" || { echo "the title check is not held to pull_request" >&2; exit 1; }
 
@@ -429,22 +520,50 @@ if [ -z "${CI_YML:-}${HISTORY_YML:-}" ]; then
   planted=$(mktemp)
   trap 'rm -f "$planted"' EXIT
   # A job's section longer than a pipe holds still passes: no check may stop reading early.
-  awk '{print} /^    steps:$/{for (i = 0; i < 3000; i++) print "      - name: a line that makes the section long"}' "$ci" >"$planted"
+  # mac and mac-missed are held whole, so nothing is added to them.
+  awk '/^  [^ #]/{whole = $1 == "mac:" || $1 == "mac-missed:"} {print} !whole && /^    steps:( &test_steps)?$/{for (i = 0; i < 3000; i++) print "      - name: a line that makes the section long"}' "$ci" >"$planted"
   CI_YML="$planted" bash scripts/ci-queue.test.sh >/dev/null || { echo "a long job section fails the check" >&2; exit 1; }
   awk '{print} /run: bash scripts\/sign-macos.test.sh$/{for (i = 0; i < 3000; i++) print "      - name: a line that makes the section long"}' "$ci" >"$planted"
   CI_YML="$planted" bash scripts/ci-queue.test.sh >/dev/null || { echo "a job section that goes on after the package fails the check" >&2; exit 1; }
   # shellcheck disable=SC2016  # sed programs naming the workflow's own $BASE
-  for skips in 's/^    needs: test$/    needs: wasm/' \
+  for skips in 's/^    needs: \[test, mac\]$/    needs: test/' \
+    's/^    needs: \[test, mac\]$/    needs: mac/' \
+    's/ ${{ needs.mac.result }}" = "success success"/" = "success"/' \
+    's/^    steps: \*test_steps$/    steps: []/' \
+    '/^  mac-second:$/,/^  mac:$/s/^    steps: \*test_steps$/    steps: []/' \
+    '/^  mac-second:$/,/^  mac:$/s/^    env: \*test_env$/    env: {}/' \
+    '/^  mac-second:$/,/^  mac:$/s/os: \[macos-15\]/os: [macos-26]/' \
+    '/^  mac-second:$/,/^  mac:$/s/^    runs-on: ${{ matrix.os }}$/    runs-on: ubuntu-24.04/' \
+    '/^  mac-second:$/,/^  mac:$/s/!cancelled()/always()/' \
+    '/^  mac-second:$/,/^  mac:$/s/ \&\& needs.mac-missed.outputs.missed == .true.//' \
+    '/^  mac-second:$/,/^  mac:$/s/needs: mac-missed/needs: [mac-first, mac-missed]/' \
+    '/^  mac-missed:$/,/^  mac-second:$/s/!cancelled()/always()/' \
+    '/^  mac-missed:$/,/^  mac-second:$/s/steps.missed.outputs.missed/true/' \
+    's/mac-second-try.sh missed | /mac-second-try.sh missed | sed s,false,true, | /' \
+    '/^  mac:$/,/^  pkg:$/s/always()/!cancelled()/' \
+    '/^  mac:$/,/^  pkg:$/s/always()/always() \&\& !github.event.pull_request.draft/' \
+    "/^  mac:\$/,/^  pkg:\$/s/    name: .*test (macos-15).*/    name: test (macos-15)/" \
+    '/^  mac:$/,/^  pkg:$/s/needs.mac-first.result/needs.mac-second.result/' \
+    '/^  mac:$/,/^  pkg:$/s/^      - name: The macOS test passed$/&\
+        if: false/' \
+    '/^  mac:$/,/^  pkg:$/s/^      - name: The macOS test passed$/&\
+        continue-on-error: true/' \
+    's/mac-second-try.sh gate/& || true/' \
+    's/^    name: mac-first$/    name: test (macos-15)/' \
+    '/^  mac-first:$/,/^  mac-missed:$/{/^    if: /d;}' \
+    '/^  mac-first:$/,/^  mac-missed:$/s/^    name: mac-first$/&\
+    continue-on-error: true/' \
+    's/^    needs: \[test, mac\]$/    needs: wasm/' \
     's/^        name: Build, check and install brain.pkg$/&\
         continue-on-error: true/' \
-    's/^    needs: test$/&\
+    's/^    needs: \[test, mac\]$/&\
     continue-on-error: true/' \
     '/^          "$HOME\/.local\/bin\/brain" --version$/d' \
     's/^          test "$("$HOME.*install-dir.*$/          true/' \
-    '/^    needs: test$/,/runs-on/s/runs-on: ubuntu-24.04/runs-on: macos-15/' \
+    '/^    needs: \[test, mac\]$/,/runs-on/s/runs-on: ubuntu-24.04/runs-on: macos-15/' \
     '/run: cargo build --locked -p brain$/d' \
     '/^        run: cargo nextest run -p brain --locked --features team-sync /d' \
-    's/= success$/!= failure/' \
+    '/^  pkg:$/,/^  changes:$/s/= "success success"$/!= "failure failure"/' \
     's/^    name: test (ubuntu-24.04)$/    name: linux/' \
     's/^    if: ${{ always() }}$/    if: ${{ !cancelled() }}/' \
     '/scripts\/build-pkg.sh/d' \
@@ -455,6 +574,20 @@ if [ -z "${CI_YML:-}${HISTORY_YML:-}" ]; then
 &/' \
     '/^        run: cargo build --locked -p brain$/d; s/^        run: bash scripts\/sign-macos.test.sh$/&\
         run: cargo build --locked -p brain/' \
+    's/^      - run: python3 -I scripts\/check-notices.py crates$/  notices:\
+&/' \
+    's/^      - run: scripts\/crate-notices.sh check$/&\
+        continue-on-error: true/' \
+    's/^      - run: scripts\/crate-notices.sh check$/&\
+        if: false/' \
+    's/^      - run: scripts\/crate-notices.sh check$/& || true/' \
+    's/^          path: target\/cargo-about-.*/          path: target/' \
+    's/^          key: cargo-about-.*/          key: cargo-about-${{ runner.os }}/' \
+    '/^          scripts\/pack-release.sh "\$target" /d' \
+    '/^          scripts\/pack-release.sh aarch64-apple-darwin /d' \
+    '/^          python3 -I scripts\/check-notices.py files /d' \
+    '/^        run: scripts\/fetch-ort.sh x86_64-pc-windows-msvc /d' \
+    "s/proved == 'true' \&\& steps.ort.outputs.cache-hit/proved != 'true' \&\& steps.ort.outputs.cache-hit/" \
     's/^        run: bash scripts\/sign-macos.test.sh$/&\
       - run: cargo nextest run -p brain --locked --features team-sync/' \
     "/^      - if: matrix.os != 'ubuntu-24.04' && steps.queue.outputs.proved != 'true'\$/{N;/--features team-sync /{h;d;};}; /^        run: bash scripts\/sign-macos.test.sh\$/{p;x;}" \
@@ -485,7 +618,6 @@ if [ -z "${CI_YML:-}${HISTORY_YML:-}" ]; then
     '/^  changes:$/,/^  meet:$/{/fetch-depth: 0/d;}' \
     's/, ready_for_review\]/]/' \
     '/^        exclude: /d' \
-    's/{"os":"macos-15"},//' \
     's/{"os":"windows-2025"}/{"os":"ubuntu-24.04"}/' \
     "s/github.event.pull_request.draft \&\& '/github.event.pull_request.merged \&\& '/" \
     's/!github.event.pull_request.draft \&\& needs.changes.outputs.meet/needs.changes.outputs.meet/' \
@@ -498,7 +630,8 @@ if [ -z "${CI_YML:-}${HISTORY_YML:-}" ]; then
     's/^  wasm:$/  extra_2:\
     runs-on: "macos-latest"\
   wasm:/' \
-    's/^        os: \[macos-15, ubuntu-24.04, windows-2025\]$/        os: [macos-15, ubuntu-24.04, windows-2025, macos-26]/' \
+    's/^        os: \[ubuntu-24.04, windows-2025\]$/        os: [ubuntu-24.04, windows-2025, macos-26]/' \
+    's/^        os: \[ubuntu-24.04, windows-2025\]$/        os: [macos-15, ubuntu-24.04, windows-2025]/' \
     's/^        exclude: .*/&\
         include: [{os: macos-15}]/' \
     's/^        exclude: .*/&\
@@ -548,7 +681,8 @@ if [ -z "${CI_YML:-}${HISTORY_YML:-}" ]; then
     "s/^        run: bash scripts\/sign-macos.test.sh\$/&\\
       - if: matrix.os == 'windows-2025'\\
         run: target\\\\debug\\\\brain.exe --version/" \
-    "s/if: matrix.os == 'windows-2025' \&\& steps.queue.outputs.proved != 'true'/if: matrix.os == 'windows-2025'/" \
+    "s/if: matrix.os != 'macos-15' \&\& steps.queue.outputs.proved != 'true'/if: matrix.os != 'macos-15'/" \
+    "s/if: matrix.os != 'macos-15' \&\& steps.queue.outputs.proved != 'true'/if: matrix.os == 'windows-2025'/" \
     "s/proved == 'true' \&\& steps.rust.outputs.cache-hit != 'true'/proved == 'true' \&\& false/" \
     's/^      - run: cargo fmt --all --check$/      - "id": queue\
         run: |\

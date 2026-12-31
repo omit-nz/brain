@@ -40,7 +40,7 @@ use std::time::Duration;
 use brain_note::Kind;
 use rusqlite::{Connection, OptionalExtension};
 
-pub use caller_view::file_held;
+pub use caller_view::{KeptBack, Unjudged, file_held, record_refusal};
 pub use embed::{Embedded, HashEmbedder, TokenCount};
 pub use recent::{Named, overtakers};
 pub use reindex::Reindexed;
@@ -161,6 +161,13 @@ impl Index {
         self.floors = on;
         views(&self.conn, on)?;
         self.load_floored()?;
+        Ok(self)
+    }
+
+    /// How long this index waits on a lock, for a test that holds one. Debug builds only.
+    #[cfg(debug_assertions)]
+    pub fn with_busy_wait(self, wait: Duration) -> anyhow::Result<Index> {
+        self.conn.busy_timeout(wait)?;
         Ok(self)
     }
 

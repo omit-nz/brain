@@ -601,7 +601,7 @@ pub enum PlainTarget {
 /// as `open_copy` waits, then handed back as it is, since one that holds nothing to take out is
 /// no failure.
 pub fn open_plain_for_scrub(path: &Path) -> anyhow::Result<PlainTarget> {
-    let target = open_plain_waiting(path, COPY_FLAGS)?;
+    let target = open_plain_waiting(path, COPY_FLAGS, open_plain)?;
     if let PlainTarget::Open(conn) = &target {
         let set = conn.execute_batch(COPY_PRAGMAS);
         named(conn, path, "setting the pragmas of", set)?;
@@ -613,8 +613,21 @@ pub fn open_plain_for_scrub(path: &Path) -> anyhow::Result<PlainTarget> {
 /// so one that opens read only is waited for as a scrub waits. It leaves a log beside it where it
 /// is.
 pub(crate) fn open_plain_to_read(path: &Path) -> anyhow::Result<PlainTarget> {
+    open_to_read(path, open_plain)
+}
+
+/// `open_plain_to_read` for a file this process may have open: SQLite alone opens it, since
+/// closing any other handle on a file drops every POSIX lock the process holds on it. So no
+/// header is read, and what is no database fails at its first query.
+pub(crate) fn open_held_to_read(path: &Path) -> anyhow::Result<PlainTarget> {
+    open_to_read(path, open_through_sqlite)
+}
+
+type PlainOpen = fn(&Path, OpenFlags) -> anyhow::Result<PlainTarget>;
+
+fn open_to_read(path: &Path, open: PlainOpen) -> anyhow::Result<PlainTarget> {
     let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-    let target = open_plain_waiting(path, flags)?;
+    let target = open_plain_waiting(path, flags, open)?;
     if let PlainTarget::Open(conn) = &target {
         let set = conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true);
         named(conn, path, "setting up", set.map(drop))?;
@@ -622,16 +635,20 @@ pub(crate) fn open_plain_to_read(path: &Path) -> anyhow::Result<PlainTarget> {
     Ok(target)
 }
 
-/// `open_plain`, one that opens read only asked again for `BUSY`, then handed back as it is.
-fn open_plain_waiting(path: &Path, flags: OpenFlags) -> anyhow::Result<PlainTarget> {
+/// `open`, one that opens read only asked again for `BUSY`, then handed back as it is.
+fn open_plain_waiting(
+    path: &Path,
+    flags: OpenFlags,
+    open: PlainOpen,
+) -> anyhow::Result<PlainTarget> {
     let waited = asked_again(BUSY, || {
-        let target = open_plain(path, flags)?;
+        let target = open(path, flags)?;
         let read_only = matches!(&target, PlainTarget::Open(conn) if conn.is_readonly("main")?);
         anyhow::Ok((!read_only).then_some(target))
     })?;
     match waited {
         Some(target) => Ok(target),
-        None => open_plain(path, flags),
+        None => open(path, flags),
     }
 }
 
@@ -651,6 +668,10 @@ fn open_plain(path: &Path, flags: OpenFlags) -> anyhow::Result<PlainTarget> {
         Ok(Some(head)) if head != b"SQLite format 3\0" => return Ok(PlainTarget::InvalidHeader),
         Ok(Some(_)) => {}
     }
+    open_through_sqlite(path, flags)
+}
+
+fn open_through_sqlite(path: &Path, flags: OpenFlags) -> anyhow::Result<PlainTarget> {
     wait_at_gate(GATE);
     match open_file(path, flags) {
         Err(e) if gone(&e.error, path) => Ok(PlainTarget::Skip),
@@ -780,6 +801,12 @@ fn use_wal(conn: &Connection, path: &Path) -> anyhow::Result<()> {
         }
     }
     bail!("this database stayed locked for {BUSY_MS} ms while switching to WAL")
+}
+
+/// Refuses, as `Newer`, a database holding a step of `migrations`' namespace this brain does not
+/// know.
+pub(crate) fn check_known(conn: &Connection, migrations: &Migrations) -> anyhow::Result<()> {
+    Applied::read(conn, "main", migrations).map(drop)
 }
 
 /// Which of a namespace's steps have run in a database, as one reading of it.

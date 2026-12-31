@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -495,9 +496,13 @@ fn nextest_builds(step: &Yaml) -> bool {
         .any(|call| !runs_an_archive(call))
 }
 
+/// The two tries of the macOS test.
+const MAC_TESTS: [&str; 2] = ["mac-first", "mac-second"];
+
 /// Each ci job that compiles Rust restores the compile cache before it does, and only a push to
 /// main saves it: a branch's copy would evict main's, the one every pull request and the queue can
 /// read. A cancelled job saves nothing, so a later push to main does not cancel an earlier one.
+/// The test job and the two macOS jobs run the same steps and name one cache between them.
 fn compiles_from_the_cache(workflow: &str) -> Result<(), String> {
     let docs = YamlLoader::load_from_str(workflow).map_err(|e| e.to_string())?;
     let ci = &docs[0];
@@ -525,11 +530,19 @@ fn compiles_from_the_cache(workflow: &str) -> Result<(), String> {
                 if at.len() != 40 || !at.bytes().all(|b| b.is_ascii_hexdigit()) {
                     return Err(format!("{name} takes the cache action at a moving ref"));
                 }
-                let with = step["with"].as_hash().filter(|with| with.len() == 1);
+                let shares = name == "test" || MAC_TESTS.contains(&name);
+                let with = step["with"]
+                    .as_hash()
+                    .filter(|with| with.len() == 1 + usize::from(shares));
                 if with.is_none() || step["with"]["save-if"].as_str() != Some(SAVE_FROM_MAIN) {
                     return Err(format!("{name} may set save-if to main and nothing else"));
                 }
-                if !step["if"].is_badvalue() || !job["if"].is_badvalue() {
+                if shares && step["with"]["shared-key"].as_str() != Some("test") {
+                    return Err(format!("{name} does not share the test job's cache"));
+                }
+                // scripts/ci-queue.test.sh holds the conditions of the two macOS jobs. On main the first always runs.
+                let may_wait = MAC_TESTS.contains(&name) || job["if"].is_badvalue();
+                if !step["if"].is_badvalue() || !may_wait {
                     return Err(format!("{name} may skip its cache on main"));
                 }
                 cached = true;
@@ -602,6 +615,8 @@ fn ci_compiles_from_a_cache_only_main_writes() {
         ("no cache", cache, "uses: someone/else@"),
         ("a branch saves", save, "save-if: true\n"),
         ("another input", save, "save-if: ${{ github.ref == 'refs/heads/main' }}\n          lookup-only: true\n"),
+        ("a cache for each macOS job", "          shared-key: test\n", ""),
+        ("another job's cache", "shared-key: test\n", "shared-key: linux-build\n"),
         ("a skipped step", cache, "if: false\n        uses: Swatinem/rust-cache@"),
         ("a skipped step in wasm", wasm_cache, "- if: false\n        uses: Swatinem/rust-cache@"),
         ("a skipped job", "  wasm:\n", "  wasm:\n    if: github.event_name == 'pull_request'\n"),
@@ -1318,32 +1333,41 @@ fn a_reused_linux_run_is_proved_by_every_linux_job() {
     }
 }
 
-/// Both scripts leave the check that waits for the shards out by its name and its step's. With another
-/// name on either, that check counts as a real failure, and a lost shard is never rerun or put back.
-fn reruns_know_the_waiting_check(workflow: &str, script: &str) -> Result<(), String> {
+/// Both scripts leave the checks that wait for the shards and for the macOS test out by their names and their
+/// last steps'. With another name on either, that check counts as a real failure, and a lost job is never
+/// rerun or put back.
+fn reruns_know_the_waiting_checks(workflow: &str, script: &str) -> Result<(), String> {
     let docs = YamlLoader::load_from_str(workflow).map_err(|e| e.to_string())?;
-    let check = &docs[0]["jobs"]["linux"];
-    let name = check["name"]
-        .as_str()
-        .ok_or("the waiting check has no name")?;
-    let step = check["steps"][0]["name"]
-        .as_str()
-        .ok_or("the waiting check's step has no name")?;
-    for wanted in [format!("\"{name}\""), format!("index(\"{step}\")")] {
-        if !script.contains(&wanted) {
-            return Err(format!("the script does not look for `{wanted}`"));
+    for (job, required) in [("linux", "test (ubuntu-24.04)"), ("mac", "test (macos-15)")] {
+        let check = &docs[0]["jobs"][job];
+        // The macOS check takes another name on a draft, and the required one otherwise.
+        let named = check["name"].as_str().is_some_and(|name| {
+            name == required || name.ends_with(&format!(" || '{required}' }}}}"))
+        });
+        if !named {
+            return Err(format!("{job} does not report {required}"));
+        }
+        let step = check["steps"]
+            .as_vec()
+            .and_then(|steps| steps.last())
+            .and_then(|step| step["name"].as_str())
+            .ok_or(format!("{job}'s last step has no name"))?;
+        for wanted in [format!("\"{required}\""), format!("index(\"{step}\")")] {
+            if !script.contains(&wanted) {
+                return Err(format!("the script does not look for `{wanted}`"));
+            }
         }
     }
     Ok(())
 }
 
 #[test]
-fn reruns_find_the_waiting_check_by_its_step() {
+fn reruns_find_the_waiting_checks_by_their_steps() {
     let workflow = fs::read_to_string(root().join(".github/workflows/ci.yml")).unwrap();
     for file in ["rerun-unacquired.sh", "requeue-unacquired.sh"] {
         let script = fs::read_to_string(root().join("scripts").join(file)).unwrap();
         assert_eq!(
-            reruns_know_the_waiting_check(&workflow, &script),
+            reruns_know_the_waiting_checks(&workflow, &script),
             Ok(()),
             "{file}"
         );
@@ -1358,19 +1382,177 @@ fn reruns_find_the_waiting_check_by_its_step() {
                 "\"test (ubuntu-24.04)\"",
                 "    name: tests",
             ),
+            (
+                "The macOS test passed",
+                "The macOS test passed",
+                "macOS passed",
+            ),
+            ("|| 'test (macos-15)'", "\"test (macos-15)\"", "|| 'mac'"),
         ] {
             let in_ci = planted(&workflow, in_ci, to);
             let in_script = planted(&script, in_script, to);
             assert!(
-                reruns_know_the_waiting_check(&in_ci, &script).is_err(),
+                reruns_know_the_waiting_checks(&in_ci, &script).is_err(),
                 "{file}: {to}"
             );
             assert!(
-                reruns_know_the_waiting_check(&workflow, &in_script).is_err(),
+                reruns_know_the_waiting_checks(&workflow, &in_script).is_err(),
                 "{file}: {to}"
             );
         }
     }
+}
+
+/// The scripts that hold the two macOS tests' names, each with what stands before and after its copy of the
+/// rule that says mac-first never got a runner, if it holds one. queue-proved.sh asks of any job whether it
+/// had a runner, in words of its own.
+const MAC_NAME_COPIES: [(&str, Option<(&str, &str)>); 5] = [
+    (
+        "rerun-unacquired.sh",
+        Some((
+            "mac_first and .status == \"completed\" and ",
+            "))] | length",
+        )),
+    ),
+    (
+        "keep-macs.sh",
+        Some((
+            "mac_first and .status == \"completed\" and ",
+            ")) as $again",
+        )),
+    ),
+    (
+        "mac-second-try.sh",
+        Some((
+            "or .[0].status != \"completed\" then \"unsure\" else .[0] | ",
+            " end'",
+        )),
+    ),
+    ("requeue-unacquired.sh", None),
+    ("queue-proved.sh", None),
+];
+
+/// What stands between the one `before` in `text` and the next `after`.
+fn between<'a>(text: &'a str, before: &str, after: &str) -> Result<&'a str, String> {
+    let mut parts = text.split(before).skip(1);
+    match (parts.next(), parts.next()) {
+        (Some(rest), None) => rest
+            .split_once(after)
+            .map(|(copy, _)| copy)
+            .ok_or(format!("no `{after}` after `{before}`")),
+        _ => Err(format!("not one `{before}`")),
+    }
+}
+
+/// Each script asks GitHub by itself, so each holds its own copy of the names GitHub gives the two macOS tests
+/// and of the rule for a first one that got no runner. A copy that differs has two scripts disagree about one
+/// run. `scripts` is every script that is no test, by its file name.
+fn the_mac_copies_agree(scripts: &BTreeMap<String, String>) -> Result<(), String> {
+    let mut names: BTreeMap<(&str, String), &str> = BTreeMap::new();
+    let mut rules: BTreeMap<String, &str> = BTreeMap::new();
+    for (file, script) in scripts {
+        // A copy may break its lines where it likes.
+        let code: Vec<&str> = script
+            .lines()
+            .filter(|line| !line.trim_start().starts_with('#'))
+            .flat_map(str::split_whitespace)
+            .collect();
+        let code = code.join(" ");
+        let known = MAC_NAME_COPIES.iter().find(|(name, _)| name == file);
+        let mut held = false;
+        for job in MAC_TESTS {
+            // A filter's list, IN("mac-first (macos-15)", "mac-first"), or queue-proved.sh's, a|b.
+            let lists = code
+                .split("IN(\"")
+                .skip(1)
+                .filter_map(|rest| rest.split_once("\")"))
+                .map(|(list, _)| list.replace("\", \"", "|"));
+            let lines = code
+                .split('\'')
+                .filter(|quoted| quoted.contains('|') && quoted.starts_with("mac-"))
+                .map(str::to_owned);
+            for list in lists.chain(lines) {
+                let of_job: Vec<&str> = list.split('|').filter(|n| n.starts_with(job)).collect();
+                if !of_job.is_empty() {
+                    held = true;
+                    names.insert((job, of_job.join("|")), file);
+                }
+            }
+        }
+        match known {
+            None if held || code.contains("mac_first") => {
+                return Err(format!("{file} holds a copy and is not in the list"));
+            }
+            Some(_) if !held => return Err(format!("{file} holds no copy of the names")),
+            Some((_, Some((before, after)))) => {
+                let rule = between(&code, before, after).map_err(|e| format!("{file}: {e}"))?;
+                rules.insert(rule.to_owned(), file);
+            }
+            _ => {}
+        }
+    }
+    if let Some((gone, _)) = MAC_NAME_COPIES
+        .iter()
+        .find(|(name, _)| !scripts.contains_key(*name))
+    {
+        return Err(format!("no {gone}"));
+    }
+    if names.len() != MAC_TESTS.len() {
+        return Err(format!("the copies of the names differ: {names:?}"));
+    }
+    if rules.len() != 1 {
+        return Err(format!("the copies of the rule differ: {rules:?}"));
+    }
+    Ok(())
+}
+
+#[test]
+fn the_copies_of_the_mac_names_and_of_the_lost_first_try_agree() {
+    let scripts: BTreeMap<String, String> = fs::read_dir(root().join("scripts"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter_map(|path| {
+            let name = path.file_name()?.to_str()?.to_owned();
+            (name.ends_with(".sh") && !name.ends_with(".test.sh"))
+                .then(|| (name, fs::read_to_string(&path).unwrap()))
+        })
+        .collect();
+    assert_eq!(the_mac_copies_agree(&scripts), Ok(()));
+    let differs = |file: &str, from: &str, to: &str| {
+        let mut changed = scripts.clone();
+        changed.insert(file.into(), planted(&scripts[file], from, to));
+        assert!(
+            the_mac_copies_agree(&changed).is_err(),
+            "{file}: {from} to {to}"
+        );
+    };
+    for (file, rule) in MAC_NAME_COPIES {
+        for job in MAC_TESTS {
+            // mac-second-try.sh asks about the first alone.
+            if scripts[file].contains(&format!("{job} (macos-15)")) {
+                differs(
+                    file,
+                    &format!("{job} (macos-15)"),
+                    &format!("{job} (macos-26)"),
+                );
+            }
+        }
+        if rule.is_some() {
+            for (from, to) in [
+                (
+                    ".conclusion == \"failure\")",
+                    ".conclusion == \"timed_out\")",
+                ),
+                (" and (.steps // []) == []", ""),
+                ("(.runner_name // \"\") == \"\" and (.steps", "(.steps"),
+            ] {
+                differs(file, from, to);
+            }
+        }
+    }
+    let mut one_more = scripts.clone();
+    one_more.insert("new.sh".into(), scripts["requeue-unacquired.sh"].clone());
+    assert!(the_mac_copies_agree(&one_more).is_err());
 }
 
 /// A release is built from nothing: no cache a branch or an earlier run wrote reaches what ships.
@@ -2379,13 +2561,18 @@ fn only_main_rs_names_cargo_bin() {
     assert_eq!(names(&stray), ["crates/brain/tests/it/x.rs"]);
 }
 
-/// No test runs the tools of whoever runs it, or opens a window on their screen: the helper that
-/// starts brain points each at a name that is not there, and sets no window to stand in.
+/// No test and no live check runs the tools of whoever runs it, opens a window on their screen or
+/// reads their clients' folders: what starts brain for either points each at a name that is not
+/// there, sets no window to stand in, and names the one folder brain may run in.
 #[test]
-fn confined_isolates_external_binaries() {
+fn both_harnesses_isolate_external_binaries() {
     let main = fs::read_to_string(root().join("crates/brain/tests/it/main.rs")).unwrap();
     let confined = main.split("fn confined").nth(1).expect("fn confined");
     let body = confined.split("\n}\n").next().unwrap();
+    assert!(body.contains("throwaway::MARK"));
+    let script = fs::read_to_string(root().join("scripts/throwaway.py")).unwrap();
+    let mark = format!("\nMARK = \"{}\"\n", brain_platform::throwaway::MARK);
+    assert!(script.contains(&mark), "{mark}");
     for var in [
         "BRAIN_LAUNCHCTL",
         "BRAIN_OPEN",
@@ -2394,9 +2581,41 @@ fn confined_isolates_external_binaries() {
         "BRAIN_APPLICATIONS",
         "BRAIN_TEST_DIALOG",
         "BRAIN_OSASCRIPT",
+        "CODEX_HOME",
+        "CLAUDE_CONFIG_DIR",
     ] {
-        assert!(body.contains(&format!("\"{var}\"")), "{var}");
+        let named = format!("\"{var}\"");
+        assert!(body.contains(&named), "confined: {var}");
+        assert!(script.contains(&named), "throwaway.py: {var}");
     }
+}
+
+/// No live check but through `throwaway.py` names a home for brain, so none makes one the guard has
+/// not checked. A released brain has no guard of its own, and a debug one asks only when told. It
+/// reads text, so a name built at run time is not seen. Tests of the scripts are not read.
+#[test]
+fn no_script_but_throwaway_py_sets_brain_home() {
+    let sets = |text: &str| {
+        let text = text.replace('\'', "\"");
+        ["BRAIN_HOME=", "BRAIN_HOME\":", "BRAIN_HOME\"] ="]
+            .iter()
+            .any(|set| text.contains(set))
+    };
+    let found: Vec<_> = fs::read_dir(root().join("scripts"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| {
+            let name = path.to_string_lossy();
+            (name.ends_with(".py") || name.ends_with(".sh")) && !name.contains(".test.")
+        })
+        .filter(|path| sets(&fs::read_to_string(path).unwrap()))
+        .map(|path| path.file_name().unwrap().to_string_lossy().to_string())
+        .collect();
+    assert_eq!(found, ["throwaway.py"]);
+    for text in ["BRAIN_HOME=\"$work\" brain", "env['BRAIN_HOME'] = home"] {
+        assert!(sets(text), "{text}");
+    }
+    assert!(!sets("os.environ.get(\"BRAIN_HOME\")"));
 }
 
 /// The pages under `root` beyond the crates' sources: every Markdown file under `docs` at any
@@ -2961,7 +3180,8 @@ const PINNED_FILES: &str =
     "-${{ hashFiles('scripts/fetch-models.sh', 'crates/brain-index/build.rs') }}";
 
 /// The test job builds into `.model-cache` and alone saves it. Every other job that builds brain,
-/// or runs its tests or a release of it, first restores that copy. Only a run on main saves a cache a tag or
+/// or runs its tests or a release of it, first restores that copy. The two macOS jobs are the test job's own
+/// steps, which `scripts/ci-queue.test.sh` holds. Only a run on main saves a cache a tag or
 /// another branch can read, and release.yml never runs there; a job that saved under that key would
 /// leave bge-small out.
 fn takes_the_saved_models(ci: &str, release: &str) -> Result<(), String> {
@@ -2994,7 +3214,7 @@ fn takes_the_saved_models(ci: &str, release: &str) -> Result<(), String> {
     for (file, docs) in [("ci", &ci), ("release", &release)] {
         for (name, job) in docs[0]["jobs"].as_hash().ok_or("no jobs")? {
             let name = name.as_str().unwrap_or_default();
-            if (file, name) == ("ci", "test") {
+            if file == "ci" && (name == "test" || MAC_TESTS.contains(&name)) {
                 continue;
             }
             let steps = steps(job);
@@ -3067,9 +3287,14 @@ fn a_job_that_builds_or_runs_brain_takes_the_saved_models() {
     assert!(takes_the_saved_models(&fixed(&ci), &fixed(&release)).is_err());
     let dir = "LL_MODEL_CACHE_DIR: ${{ github.workspace }}/.model-cache\n    steps:";
     // Each `nth` is one job's copy of the line, so every job is planted on by itself.
+    // The runtime's cache holds no model, so nothing is planted on the step that restores it.
     let planted_nth = |workflow: &str, from: &str, to: &str, nth: usize| {
         let (at, _) = workflow
             .match_indices(from)
+            .filter(|&(at, _)| {
+                let under = workflow[at..].lines().nth(2);
+                under.is_none_or(|line| line.trim() != "path: .ort-built")
+            })
             .nth(nth)
             .unwrap_or_else(|| panic!("nothing to plant on: {from} {nth}"));
         format!("{}{to}{}", &workflow[..at], &workflow[at + from.len()..])
@@ -3312,6 +3537,313 @@ fn a_release_that_skips_the_shipped_step_check_is_found() {
     assert!(checks_every_shipped_step(&workflow, &renamed).is_err());
 }
 
+/// A release is verified only when every archive holds the folder the installers look for, every
+/// crate built in and every asset a person gets has passed the notice check, and the Windows archive
+/// the check of what it loads, in a step that cannot be passed over.
+fn ships_what_it_may(workflow: &str) -> Result<(), String> {
+    let docs = YamlLoader::load_from_str(workflow).map_err(|e| e.to_string())?;
+    let job = &docs[0]["jobs"]["verify"];
+    let runs: Vec<&str> = job["steps"]
+        .as_vec()
+        .into_iter()
+        .flatten()
+        .filter(|s| s["if"].is_badvalue() && s["continue-on-error"].is_badvalue())
+        .filter_map(|s| s["run"].as_str())
+        .collect();
+    if !(job["if"].is_badvalue() && job["continue-on-error"].is_badvalue()) {
+        return Err("the verify job can be passed over".into());
+    }
+    for check in [
+        "for archive in *.tar.gz; do\n  ../target/release/brain release-verify \"$archive\"\n  tar -tzf \"$archive\" | grep -Fx \"brain-$version/NOTICE\" >/dev/null\ndone\n",
+        "python3 -I ../scripts/check-notices.py crates\n",
+        "python3 -I ../scripts/check-notices.py files ./*.tar.gz ./*.mcpb \\\n  \"pkg/brain-component.pkg/Payload/Library/Application Support/nz.omit.brain/bin/brain-current\"\n",
+        "tar -xzf \"brain-$version-x86_64-pc-windows-msvc.tar.gz\" -C windows\npython3 -I ../scripts/windows-runtime.py \"windows/brain-$version\"\n",
+    ] {
+        // At the start of a line, so one behind a `#` or another command is not taken for it.
+        if !runs
+            .iter()
+            .any(|run| format!("\n{run}").contains(&format!("\n{check}")))
+        {
+            return Err(format!("verify does not run {check}"));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_release_ships_what_it_may() {
+    let workflow = fs::read_to_string(root().join(".github/workflows/release.yml")).unwrap();
+    assert_eq!(ships_what_it_may(&workflow), Ok(()));
+}
+
+#[test]
+fn a_release_that_skips_a_check_of_what_ships_is_found() {
+    let workflow = fs::read_to_string(root().join(".github/workflows/release.yml")).unwrap();
+    for (from, to) in [
+        (
+            "brain-$version/NOTICE\" >/dev/null\n",
+            "brain-$version/NOTICE\" >/dev/null || true\n",
+        ),
+        ("brain-$version/NOTICE\"", "NOTICE\""),
+        (
+            "for archive in *.tar.gz; do",
+            "for archive in *-darwin.tar.gz; do",
+        ),
+        (
+            "check-notices.py crates\n",
+            "check-notices.py crates || true\n",
+        ),
+        ("files ./*.tar.gz ./*.mcpb", "files ./*.tar.gz"),
+        ("bin/brain-current\"\n", "bin/brain-current\" || true\n"),
+        (
+            "windows-runtime.py \"windows/brain-$version\"\n",
+            "windows-runtime.py \"windows/brain-$version\" || true\n",
+        ),
+        ("brain-$version-x86_64-pc-windows-msvc.tar.gz", "old.tar.gz"),
+        ("  verify:\n", "  verify:\n    if: false\n"),
+        ("  verify:\n", "  verify:\n    continue-on-error: true\n"),
+        (
+            "python3 -I ../scripts/check-notices.py crates\n",
+            "# python3 -I ../scripts/check-notices.py crates\n",
+        ),
+        (
+            "python3 -I ../scripts/check-notices.py files",
+            "true || python3 -I ../scripts/check-notices.py files",
+        ),
+        (
+            "tar -xzf \"brain-$version-x86_64-pc-windows-msvc.tar.gz\"",
+            "# tar -xzf \"brain-$version-x86_64-pc-windows-msvc.tar.gz\"",
+        ),
+    ] {
+        assert!(workflow.contains(from), "nothing to plant on: {from}");
+        let planted = workflow.replace(from, to);
+        assert!(ships_what_it_may(&planted).is_err(), "{to} passed");
+    }
+}
+
+/// ci.yml packs a brain with the features that ship. Its tests build others over the same path, so
+/// the last thing cargo is asked before one is packed is the build release.yml makes, in the same
+/// step or in the one before it.
+fn packs_what_ships(workflow: &str) -> Result<(), String> {
+    const BUILD: &str = "cargo build --locked -p brain";
+    let docs = YamlLoader::load_from_str(workflow).map_err(|e| e.to_string())?;
+    let jobs = docs[0]["jobs"].as_hash().ok_or("no jobs")?;
+    let mut packed = 0;
+    for (name, job) in jobs {
+        let mut before = "";
+        for step in job["steps"].as_vec().into_iter().flatten() {
+            let run = step["run"].as_str().unwrap_or("");
+            let mut built = before == BUILD;
+            for line in run.lines().map(str::trim).filter(|l| !l.starts_with('#')) {
+                if line.contains("scripts/pack-release.sh ") {
+                    packed += 1;
+                    if !built {
+                        return Err(format!("{name:?} packs what something else built"));
+                    }
+                }
+                if line.contains("cargo ") {
+                    built = line == BUILD;
+                }
+            }
+            before = run.trim();
+        }
+    }
+    if packed == 0 {
+        return Err("no step packs a release".into());
+    }
+    Ok(())
+}
+
+#[test]
+fn ci_packs_what_ships() {
+    let workflow = fs::read_to_string(root().join(".github/workflows/ci.yml")).unwrap();
+    assert_eq!(packs_what_ships(&workflow), Ok(()));
+}
+
+#[test]
+fn a_packed_brain_of_other_features_is_found() {
+    let workflow = fs::read_to_string(root().join(".github/workflows/ci.yml")).unwrap();
+    for (from, to) in [
+        ("          cargo build --locked -p brain\n", ""),
+        ("        run: cargo build --locked -p brain\n", ""),
+        (
+            "          cargo build --locked -p brain\n",
+            "          cargo build --locked -p brain --features team-sync\n",
+        ),
+        (
+            "          cargo build --locked -p brain\n",
+            "          cargo build --locked -p brain\n          cargo build --locked -p brain --features team-sync\n",
+        ),
+        (
+            "          cargo build --locked -p brain\n",
+            "          cargo build --locked -p brain\n          cargo test -p brain --features team-sync\n",
+        ),
+        ("scripts/pack-release.sh ", "scripts/other.sh "),
+    ] {
+        assert!(workflow.contains(from), "nothing to plant on: {from}");
+        let planted = workflow.replace(from, to);
+        assert!(packs_what_ships(&planted).is_err(), "{to:?} passed");
+    }
+}
+
+/// A release signs the ONNX Runtime it built itself: nothing checks what a cache holds, so the
+/// models, which the build checks by hash, are the only thing release.yml takes from one.
+fn builds_its_own_runtime(workflow: &str) -> Result<(), String> {
+    if workflow.contains("ORT_BUILT") {
+        return Err("a kept ONNX Runtime can be packed".into());
+    }
+    let docs = YamlLoader::load_from_str(workflow).map_err(|e| e.to_string())?;
+    let jobs = docs[0]["jobs"].as_hash().ok_or("no jobs")?;
+    for step in jobs
+        .values()
+        .filter_map(|job| job["steps"].as_vec())
+        .flatten()
+    {
+        let uses = step["uses"].as_str().unwrap_or("");
+        if uses.contains("cache") && step["with"]["path"].as_str() != Some(".model-cache") {
+            return Err(format!("{uses} keeps more than the models"));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_release_builds_its_own_runtime() {
+    let workflow = fs::read_to_string(root().join(".github/workflows/release.yml")).unwrap();
+    assert_eq!(builds_its_own_runtime(&workflow), Ok(()));
+}
+
+#[test]
+fn a_release_that_takes_its_runtime_from_a_cache_is_found() {
+    let workflow = fs::read_to_string(root().join(".github/workflows/release.yml")).unwrap();
+    let models = "path: .model-cache\n";
+    for (from, to) in [
+        (models, "path: .ort-built\n"),
+        (
+            models,
+            "path: |\n            .model-cache\n            .ort-built\n",
+        ),
+        ("    env:\n", "    env:\n      ORT_BUILT: kept\n"),
+    ] {
+        assert!(workflow.contains(from), "nothing to plant on: {from}");
+        let planted = workflow.replacen(from, to, 1);
+        assert!(builds_its_own_runtime(&planted).is_err(), "{to} passed");
+    }
+}
+
+/// CI keeps the ONNX Runtime that build-ort.sh builds for Windows. The version it builds is in
+/// fetch-ort.sh, and a cache is saved under a name once, so a name that leaves either script out
+/// brings back a build that is not used and builds it again on every run. One that leaves out the
+/// runner or its toolset keeps CI green with a build the release can no longer make.
+fn keeps_the_runtime_by_both_scripts(workflow: &str) -> Result<(), String> {
+    let docs = YamlLoader::load_from_str(workflow).map_err(|e| e.to_string())?;
+    let keys: Vec<&str> = docs[0]["jobs"]["test"]["steps"]
+        .as_vec()
+        .into_iter()
+        .flatten()
+        .filter(|s| s["with"]["path"].as_str() == Some(".ort-built"))
+        .filter_map(|s| s["with"]["key"].as_str())
+        .collect();
+    let [restored, saved] = keys[..] else {
+        return Err(format!("{} steps keep the runtime, not two", keys.len()));
+    };
+    if restored != saved {
+        return Err(format!(
+            "it is saved as {saved} and looked for as {restored}"
+        ));
+    }
+    for part in [
+        "'scripts/build-ort.sh'",
+        "'scripts/fetch-ort.sh'",
+        "${{ matrix.os }}",
+        "${{ steps.toolset.outputs.version }}",
+    ] {
+        if !restored.contains(part) {
+            return Err(format!("{restored} leaves out {part}"));
+        }
+    }
+    // An output no step wrote is empty, so the step is asked for whole, and before the key is used.
+    let names_it = |s: &Yaml| {
+        s["id"].as_str() == Some("toolset")
+            && s["if"].as_str() == Some("runner.os == 'Windows'")
+            && s["continue-on-error"].is_badvalue()
+            && s["run"].as_str().map(str::trim_end)
+                == Some(
+                    "version=$(scripts/build-ort.sh toolset)\n\
+                     echo \"version=$version\" >>\"$GITHUB_OUTPUT\"",
+                )
+    };
+    let named = docs[0]["jobs"]["test"]["steps"]
+        .as_vec()
+        .into_iter()
+        .flatten()
+        .take_while(|s| s["with"]["path"].as_str() != Some(".ort-built"))
+        .any(names_it);
+    if !named {
+        return Err("no step names the toolset before its use, or it can fail unseen".into());
+    }
+    Ok(())
+}
+
+#[test]
+fn ci_keeps_the_runtime_by_both_scripts() {
+    let workflow = fs::read_to_string(root().join(".github/workflows/ci.yml")).unwrap();
+    assert_eq!(keeps_the_runtime_by_both_scripts(&workflow), Ok(()));
+}
+
+#[test]
+fn a_kept_runtime_named_by_one_script_is_found() {
+    let workflow = fs::read_to_string(root().join(".github/workflows/ci.yml")).unwrap();
+    let both = "'scripts/build-ort.sh', 'scripts/fetch-ort.sh'";
+    assert!(workflow.contains(both), "nothing to plant on");
+    for one in ["'scripts/build-ort.sh'", "'scripts/fetch-ort.sh'"] {
+        let planted = workflow.replace(both, one);
+        assert!(keeps_the_runtime_by_both_scripts(&planted).is_err());
+        let planted = workflow.replacen(both, one, 1);
+        assert!(keeps_the_runtime_by_both_scripts(&planted).is_err());
+    }
+    for (from, to) in [
+        ("ort-${{ matrix.os }}-", "ort-windows-"),
+        ("-${{ steps.toolset.outputs.version }}-", "-"),
+        ("$(scripts/build-ort.sh toolset)", "14.44"),
+        (
+            "        id: toolset\n",
+            "        id: toolset\n        continue-on-error: true\n",
+        ),
+        (
+            "      - if: runner.os == 'Windows'\n        id: toolset\n",
+            "      - if: false\n        id: toolset\n",
+        ),
+        (
+            "          echo \"version=$version\" >>\"$GITHUB_OUTPUT\"\n",
+            "",
+        ),
+        (
+            "echo \"version=$version\" >>\"$GITHUB_OUTPUT\"",
+            "echo \"version=\" >>\"$GITHUB_OUTPUT\"",
+        ),
+    ] {
+        assert!(workflow.contains(from), "nothing to plant on: {from}");
+        let planted = workflow.replace(from, to);
+        assert!(
+            keeps_the_runtime_by_both_scripts(&planted).is_err(),
+            "{to:?} passed"
+        );
+    }
+    let step = "      - if: runner.os == 'Windows'\n        id: toolset\n        run: |\n          \
+                version=$(scripts/build-ort.sh toolset)\n          \
+                echo \"version=$version\" >>\"$GITHUB_OUTPUT\"\n";
+    let after = "      - name: Temporary files on D\n";
+    assert!(workflow.contains(step) && workflow.contains(after));
+    let planted = workflow
+        .replace(step, "")
+        .replace(after, &format!("{step}{after}"));
+    assert!(
+        keeps_the_runtime_by_both_scripts(&planted).is_err(),
+        "a toolset named after its use passed"
+    );
+}
+
 #[test]
 fn a_release_is_drafted_with_notes() {
     let workflow = fs::read_to_string(root().join(".github/workflows/release.yml")).unwrap();
@@ -3430,12 +3962,14 @@ fn the_release_checks_what_an_update_checks() {
 }
 
 /// SQLCipher's licence asks a binary release to carry its notice, so what a release packs brain
-/// into takes it: the archive, which the package is built from, and the `.mcpb`.
-fn packs_the_notice(workflow: &str) -> Result<(), String> {
-    for copy in [
-        r#"cp NOTICE LICENSE "$dir/""#,
-        r#"cp NOTICE LICENSE "$ext/""#,
-    ] {
+/// into takes every one: the archive, which the package is built from, and the `.mcpb`.
+const PACKS_THE_NOTICES: [&str; 2] = [
+    r#"scripts/pack-release.sh "$TARGET" "target/release/$EXE" "$RUNNER_TEMP/pack/brain-$VERSION""#,
+    r#"(cd "$RUNNER_TEMP/unpack/brain-$version" && cp NOTICE LICENSE THIRD-PARTY-CRATES.txt COPYRIGHT-library.html "$ext/")"#,
+];
+
+fn packs_the_notices(workflow: &str) -> Result<(), String> {
+    for copy in PACKS_THE_NOTICES {
         if !workflow.lines().any(|l| l.trim() == copy) {
             return Err(format!("no line reads {copy}"));
         }
@@ -3444,12 +3978,14 @@ fn packs_the_notice(workflow: &str) -> Result<(), String> {
 }
 
 #[test]
-fn a_release_carries_the_notice() {
+fn a_release_carries_the_notices() {
     let workflow = fs::read_to_string(root().join(".github/workflows/release.yml")).unwrap();
-    assert_eq!(packs_the_notice(&workflow), Ok(()));
-    for into in ["$dir/", "$ext/"] {
-        let planted = workflow.replace(&format!("cp NOTICE LICENSE \"{into}\""), "true");
-        assert!(packs_the_notice(&planted).is_err(), "{into} passed");
+    assert_eq!(packs_the_notices(&workflow), Ok(()));
+    for copy in PACKS_THE_NOTICES {
+        assert!(
+            packs_the_notices(&workflow.replace(copy, "true")).is_err(),
+            "without {copy} it passed"
+        );
     }
 }
 
@@ -3590,7 +4126,7 @@ fn the_help_command_text_names_at_most_one_command() {
 
 /// The key rule as of `RULES`: what `rule_pin` read when the two were last looked at together.
 const RULE_PIN: (u32, &str) = (
-    16,
+    17,
     "0fd5c27308e2680db1ed68523962877043b3bf70215647c396b903766cc76ec8",
 );
 

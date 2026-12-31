@@ -17,6 +17,7 @@ mod open;
 // Extensions in the tests are shell scripts.
 #[cfg(unix)]
 mod extension;
+mod filters;
 mod follow;
 mod gaps;
 mod hook;
@@ -35,6 +36,7 @@ mod memory_trim;
 mod misses;
 mod money;
 mod names;
+mod newer_record;
 mod no_ai_door;
 mod offer;
 mod people_cli;
@@ -60,6 +62,7 @@ mod sync_log;
 // launchd and `lsof`, so macOS alone.
 #[cfg(target_os = "macos")]
 mod take_over;
+mod throwaway;
 mod tls;
 mod tutorial;
 mod update;
@@ -119,6 +122,16 @@ pub(crate) fn built() -> PathBuf {
 pub(crate) fn confined(program: &Path, user: &Path) -> std::process::Command {
     let mut c = std::process::Command::new(program);
     c.env("HOME", user)
+        // The one folder brain may run in.
+        .env(
+            brain_platform::throwaway::MARK,
+            brain_platform::throwaway::temp(),
+        )
+        // Where the store is on Linux when a test takes BRAIN_HOME away.
+        .env_remove("XDG_DATA_HOME")
+        .env_remove("XDG_CONFIG_HOME")
+        // The tests' own runtime folder, from .cargo/config.toml, is not one an install has.
+        .env_remove("LL_ORT_DIR")
         // Codex's own folder wins over HOME, so a developer's would take the block a connect writes.
         .env_remove("CODEX_HOME")
         // Nor the seat of a Claude Code that is running the tests: an id is tied to its folder.
@@ -982,4 +995,40 @@ fn index_with_no_runtime_downloads_none() {
     assert!(out.status.success(), "{said}");
     assert!(!said.contains("Downloading"), "{said}");
     assert!(!staged.exists(), "it made a folder for a runtime: {said}");
+}
+
+/// A pass whose scrub of the copies fails leaves the purge of a gone note owed.
+#[cfg(unix)]
+#[test]
+fn a_gone_note_is_not_marked_purged_while_a_copy_refuses_its_scrub() {
+    let home = Home::new();
+    home.init();
+    let note = home.vault.path().join("a.md");
+    std::fs::write(&note, "a note\n").unwrap();
+    home.run(&["index"]);
+    let copies = home
+        .home
+        .path()
+        .join("data")
+        .join(brain_index::files::BRAIN_COPIES);
+    std::fs::create_dir_all(&copies).unwrap();
+    let link = copies.join("1.2026-01-01.db");
+    std::os::unix::fs::symlink(&note, &link).unwrap();
+    std::fs::remove_file(&note).unwrap();
+    home.run(&["index"]);
+    home.run(&["index"]);
+    let owed = || -> i64 {
+        rusqlite::Connection::open(home.store_db())
+            .unwrap()
+            .query_row(
+                "SELECT count(*) FROM notes WHERE purge_owed_at IS NOT NULL",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap()
+    };
+    assert_eq!(owed(), 1);
+    std::fs::remove_file(&link).unwrap();
+    home.run(&["index"]);
+    assert_eq!(owed(), 0);
 }

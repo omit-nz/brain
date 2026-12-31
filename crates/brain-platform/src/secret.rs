@@ -1,124 +1,62 @@
-//! Secrets live in the system's own store, through this one interface: the login keychain on
-//! macOS, the Credential Manager on Windows and the Secret Service on Linux. A release build never
-//! falls back to a file: with no store, `store` and `load` refuse.
+//! Secrets live in the system's own store, through this one interface: the Keychain on macOS, the
+//! Credential Manager on Windows and the Secret Service on Linux. A release build never falls back
+//! to a file: with no store, every call refuses.
 
-use std::collections::HashMap;
 use std::io;
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
 
-use keyring_core::{CredentialStore, Entry, Error};
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
 use crate::dirs::Dirs;
 
-/// The service sync's items are kept under. The account name carries a hash of the data folder, so
-/// a scratch `BRAIN_HOME` never reads the real seed.
+#[cfg(any(target_os = "linux", test))]
+mod deadline;
+#[cfg(any(windows, target_os = "linux", target_os = "macos", test))]
+mod entry;
+#[cfg(debug_assertions)]
+mod file;
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(windows)]
+mod windows;
+
+#[cfg(target_os = "linux")]
+use linux as system;
+#[cfg(target_os = "macos")]
+use macos as system;
+#[cfg(windows)]
+use windows as system;
+
+/// The service of the items `store`, `load` and `forget` keep, and of team sync's. The account name
+/// carries a hash of the data folder, so a scratch `BRAIN_HOME` never reads the real one.
 pub const SERVICE: &str = "nz.omit.brain.sync";
 
-/// The service a feed's keys are kept under, apart from sync's, so neither can read or replace
+/// The service a feed's keys are kept under, apart from the others, so neither can read or replace
 /// the other's item, even under the same name.
 pub const FEED_SERVICE: &str = "nz.omit.brain.feed";
 
-/// Which of brain's services an item lives under.
+/// Which items these are, which settles everything a lookup goes by: the service, the account, on
+/// macOS the keychain and on Linux whether the bytes are kept as hex.
+///
+/// `Feed` is the form brain 0.14 wrote, and `Sync`, what `store`, `load` and `forget` use, is that
+/// same form under its own service. Neither changes, so a key kept by one build is found by the
+/// next with nothing moved. `Team` is team sync's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Service {
     Sync,
     Feed,
+    Team,
 }
 
 impl Service {
     pub fn name(self) -> &'static str {
         match self {
-            Service::Sync => SERVICE,
+            Service::Sync | Service::Team => SERVICE,
             Service::Feed => FEED_SERVICE,
         }
-    }
-}
-
-/// This system's store, or why there is none.
-fn system_store() -> io::Result<Arc<CredentialStore>> {
-    #[cfg(target_os = "macos")]
-    let made =
-        apple_native_keyring_store::keychain::Store::new().map(|s| s as Arc<CredentialStore>);
-    #[cfg(windows)]
-    let made = windows_native_keyring_store::Store::new().map(|s| s as Arc<CredentialStore>);
-    #[cfg(target_os = "linux")]
-    let made = zbus_secret_service_keyring_store::Store::new().map(|s| s as Arc<CredentialStore>);
-    #[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
-    let made: keyring_core::Result<Arc<CredentialStore>> = Err(Error::NotSupportedByStore(
-        "no secret store on this system".into(),
-    ));
-    made.map_err(refused)
-}
-
-/// A store error as an `io::Error` a person can read. A secret's bytes are never in one.
-fn refused(e: Error) -> io::Error {
-    let kind = match e {
-        Error::NoEntry => io::ErrorKind::NotFound,
-        Error::NoStorageAccess(_) => io::ErrorKind::PermissionDenied,
-        Error::NotSupportedByStore(_) => io::ErrorKind::Unsupported,
-        _ => io::ErrorKind::Other,
-    };
-    let why = match &e {
-        Error::BadEncoding(_) | Error::BadDataFormat(..) => "an item it could not read".into(),
-        other => other.to_string(),
-    };
-    io::Error::new(kind, format!("the system's secret store: {why}"))
-}
-
-/// What brain asks of an item when it writes one, on top of the store crate's defaults.
-type Modifiers = HashMap<&'static str, &'static str>;
-
-/// The item `name` of this data folder under `service`, in `store`, made with `modifiers`.
-fn entry(
-    store: &Arc<CredentialStore>,
-    service: Service,
-    dirs: &Dirs,
-    name: &str,
-    modifiers: &Modifiers,
-) -> io::Result<Entry> {
-    let folder: String = Sha256::digest(dirs.data.to_string_lossy().as_bytes())[..8]
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
-    let user = format!("{name}.{folder}");
-    // A store that takes no modifiers, such as the tests' mock, refuses even an empty set.
-    let made = if modifiers.is_empty() {
-        Entry::new_in_store(store, service.name(), &user)
-    } else {
-        Entry::new_in_store_with_modifiers(store, service.name(), &user, modifiers)
-    };
-    made.map_err(refused)
-}
-
-/// The item `name` in this system's store. Windows keeps an item as the store crate's default,
-/// Enterprise, which can roam with a domain profile to other computers; these are this computer's
-/// secrets, so Local. It is set when an item is written, and only for the system's own store.
-fn system_entry(service: Service, dirs: &Dirs, name: &str) -> io::Result<Entry> {
-    #[cfg(windows)]
-    let modifiers = Modifiers::from([("persistence", "Local")]);
-    #[cfg(not(windows))]
-    let modifiers = Modifiers::new();
-    entry(&system_store()?, service, dirs, name, &modifiers)
-}
-
-fn set(e: &Entry, secret: &[u8]) -> io::Result<()> {
-    e.set_secret(secret).map_err(refused)
-}
-
-fn get(e: &Entry) -> io::Result<Option<Zeroizing<Vec<u8>>>> {
-    match e.get_secret() {
-        Ok(bytes) => Ok(Some(Zeroizing::new(bytes))),
-        Err(Error::NoEntry) => Ok(None),
-        Err(e) => Err(refused(e)),
-    }
-}
-
-fn delete(e: &Entry) -> io::Result<()> {
-    match e.delete_credential() {
-        Ok(()) | Err(Error::NoEntry) => Ok(()),
-        Err(e) => Err(refused(e)),
     }
 }
 
@@ -134,8 +72,14 @@ pub fn forget(dirs: &Dirs, name: &str) -> io::Result<()> {
     forget_in(Service::Sync, dirs, name)
 }
 
+/// On Linux a store or forget that was given up on can still take effect, once the window it
+/// waited on is answered.
 pub fn store_in(service: Service, dirs: &Dirs, name: &str, secret: &[u8]) -> io::Result<()> {
-    set(&system_entry(service, dirs, name)?, secret)
+    #[cfg(debug_assertions)]
+    if file::asked() {
+        return file::store(service, dirs, name, secret);
+    }
+    system::store(service, &account(service, dirs, name), secret)
 }
 
 pub fn load_in(
@@ -143,80 +87,179 @@ pub fn load_in(
     dirs: &Dirs,
     name: &str,
 ) -> io::Result<Option<Zeroizing<Vec<u8>>>> {
-    get(&system_entry(service, dirs, name)?)
+    #[cfg(debug_assertions)]
+    if file::asked() {
+        return file::load(service, dirs, name);
+    }
+    system::load(service, &account(service, dirs, name))
 }
 
 pub fn forget_in(service: Service, dirs: &Dirs, name: &str) -> io::Result<()> {
-    delete(&system_entry(service, dirs, name)?)
+    #[cfg(debug_assertions)]
+    if file::asked() {
+        return file::forget(service, dirs, name);
+    }
+    system::forget(service, &account(service, dirs, name))
 }
 
 /// A hash of this machine's id. A seed whose stored hash is not this one was copied here.
 pub fn machine_hash() -> [u8; 32] {
-    todo!("Task 9")
+    system::machine_hash()
+}
+
+/// The item's name and the data folder's hash. Team sync's folder is resolved, so every spelling
+/// of it names the same items. The released form hashes the folder as spelled.
+fn account(service: Service, dirs: &Dirs, name: &str) -> String {
+    let hex = |bytes: &[u8]| -> String { bytes.iter().map(|b| format!("{b:02x}")).collect() };
+    match service {
+        Service::Sync | Service::Feed => {
+            let folder = Sha256::digest(dirs.data.to_string_lossy().as_bytes());
+            format!("{name}.{}", hex(&folder[..8]))
+        }
+        Service::Team => {
+            let data = resolved(&dirs.data);
+            let folder = Sha256::digest(data.as_os_str().as_encoded_bytes());
+            format!("{}/{name}", hex(&folder[..16]))
+        }
+    }
+}
+
+/// The hash of the first of these that reads as an id, or nothing where none does.
+#[cfg(any(windows, target_os = "linux", test))]
+fn hash_of_id(read: impl IntoIterator<Item = io::Result<String>>) -> Option<[u8; 32]> {
+    read.into_iter().flatten().find_map(|text| {
+        let id = text.trim();
+        // A GUID or 32 hex digits. All zeros is an id nothing has set.
+        let is_id = id.len() >= 32
+            && id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')
+            && id.bytes().any(|b| !matches!(b, b'0' | b'-'));
+        is_id.then(|| Sha256::digest(id).into())
+    })
+}
+
+/// `path` with what there is of it resolved, so it reads the same before and after it is made.
+fn resolved(path: &Path) -> PathBuf {
+    path.canonicalize()
+        .unwrap_or_else(|_| match (path.parent(), path.file_name()) {
+            (Some(parent), Some(name)) => resolved(parent).join(name),
+            _ => path.to_path_buf(),
+        })
+}
+
+/// brain knows no secret store on any other system.
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+mod system {
+    use std::io;
+
+    use zeroize::Zeroizing;
+
+    use super::Service;
+
+    fn refused() -> io::Error {
+        io::Error::new(
+            io::ErrorKind::Unsupported,
+            "brain has no secret store on this system",
+        )
+    }
+
+    pub(super) fn store(_service: Service, _account: &str, _secret: &[u8]) -> io::Result<()> {
+        Err(refused())
+    }
+
+    pub(super) fn load(
+        _service: Service,
+        _account: &str,
+    ) -> io::Result<Option<Zeroizing<Vec<u8>>>> {
+        Err(refused())
+    }
+
+    pub(super) fn forget(_service: Service, _account: &str) -> io::Result<()> {
+        Err(refused())
+    }
+
+    pub(super) fn machine_hash() -> [u8; 32] {
+        panic!("brain has no machine id on this system")
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use sha2::{Digest, Sha256};
 
-    fn dirs() -> Dirs {
-        Dirs::from_home(std::path::Path::new("/nowhere/brain-home"))
+    use super::{Service, account, hash_of_id};
+    use crate::dirs::Dirs;
+
+    /// A constant in place of a missing id would let a seed copied between two machines that
+    /// have none pass as one that never moved.
+    #[test]
+    fn a_missing_id_is_no_hash() {
+        let guid = "6f9619ff-8b86-d011-b42d-00c04fc964ff";
+        let bare = "0123456789abcdef0123456789abcdef";
+        let read = |texts: &[&str]| hash_of_id(texts.iter().map(|t| Ok(t.to_string())));
+        for none in [
+            "",
+            "\n",
+            "uninitialized\n",
+            "00000000000000000000000000000000",
+            "00000000-0000-0000-0000-000000000000",
+            "0123456789abcdef",
+            "not an id, though it is long enough",
+        ] {
+            assert_eq!(read(&[none]), None, "{none:?}");
+        }
+        let missing = || Err(std::io::Error::other("no such file"));
+        assert_eq!(hash_of_id([missing()]), None);
+        let hash = |id: &str| Some(<[u8; 32]>::from(Sha256::digest(id)));
+        assert_eq!(read(&[guid]), hash(guid));
+        assert_eq!(read(&[&format!("{bare}\n")]), hash(bare));
+        assert_eq!(read(&["uninitialized", bare]), hash(bare));
+        assert_eq!(hash_of_id([missing(), Ok(bare.into())]), hash(bare));
+        assert_eq!(read(&[guid, bare]), hash(guid), "the first id is the one");
     }
 
     #[test]
-    fn feed_and_sync_never_read_each_other() {
-        let store: Arc<CredentialStore> = keyring_core::mock::Store::new().unwrap();
-        let d = dirs();
-        let at = |service| entry(&store, service, &d, "same-name", &Modifiers::new()).unwrap();
-        set(&at(Service::Feed), b"feed secret").unwrap();
+    fn a_released_account_is_the_folder_as_spelled() {
+        let of = |data: &str| {
+            let mut dirs = Dirs::from_home(std::path::Path::new("/"));
+            dirs.data = data.into();
+            account(Service::Feed, &dirs, "key")
+        };
         assert_eq!(
-            get(&at(Service::Sync)).unwrap(),
-            None,
-            "sync read the feed's item"
+            of("/brain-released-form-test"),
+            "key.ad74d218f4c311f5",
+            "the form 0.14 wrote"
         );
-        set(&at(Service::Sync), b"sync secret").unwrap();
-        assert_eq!(
-            get(&at(Service::Feed)).unwrap().unwrap().as_slice(),
-            b"feed secret"
+        assert_ne!(
+            of("/brain-released-form-test/"),
+            of("/brain-released-form-test")
         );
-        delete(&at(Service::Sync)).unwrap();
-        assert_eq!(
-            get(&at(Service::Feed)).unwrap().unwrap().as_slice(),
-            b"feed secret"
-        );
-        assert_ne!(Service::Feed.name(), Service::Sync.name());
-        assert_eq!(Service::Sync.name(), SERVICE);
     }
 
-    /// Against the real Credential Manager: an item brain writes stays on this computer.
-    #[cfg(windows)]
+    /// An item stored before the data folder is made is found once it is there. A Mac's temporary
+    /// folder is under a link and Windows spells a resolved path its own way, so both tell.
     #[test]
-    fn a_windows_item_stays_on_this_computer() {
+    fn an_account_is_the_same_before_and_after_its_folder_is_made() {
         let home = tempfile::tempdir().unwrap();
-        let d = Dirs::from_home(home.path());
-        let e = system_entry(Service::Feed, &d, "persistence-test").unwrap();
-        set(&e, b"not a real key").unwrap();
-        let persistence = e.get_attributes().map(|a| a.get("persistence").cloned());
-        delete(&e).unwrap();
-        assert_eq!(persistence.unwrap().as_deref(), Some("Local"));
+        let dirs = Dirs::from_home(home.path());
+        let before = account(Service::Team, &dirs, "seed");
+        crate::fs::create_dir_private(&dirs.data).unwrap();
+        assert_eq!(account(Service::Team, &dirs, "seed"), before);
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
-    fn each_brain_home_has_its_own_item() {
-        let store: Arc<CredentialStore> = keyring_core::mock::Store::new().unwrap();
-        let real = dirs();
-        let scratch = Dirs::from_home(std::path::Path::new("/nowhere/scratch-home"));
-        let none = Modifiers::new();
-        set(
-            &entry(&store, Service::Feed, &real, "k", &none).unwrap(),
-            b"real",
-        )
-        .unwrap();
-        let other = entry(&store, Service::Feed, &scratch, "k", &none).unwrap();
-        assert_eq!(
-            get(&other).unwrap(),
-            None,
-            "a scratch home read the real home's item"
-        );
+    fn one_folder_has_one_account_however_it_is_spelled() {
+        use std::path::{Path, PathBuf};
+
+        let of = |data: &str| {
+            let mut dirs = Dirs::from_home(Path::new("/"));
+            dirs.data = PathBuf::from(data);
+            account(Service::Team, &dirs, "seed")
+        };
+        let plain = of("/private/tmp");
+        for spelled in ["/tmp", "/private//tmp", "/private/./tmp", "/private/tmp/"] {
+            assert_eq!(of(spelled), plain, "{spelled}");
+        }
+        assert_ne!(of("/private/var"), plain);
     }
 }
