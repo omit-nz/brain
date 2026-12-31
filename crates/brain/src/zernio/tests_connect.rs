@@ -443,7 +443,7 @@ fn a_store_brain_cannot_use_is_said_before_the_key_is_asked_for() {
             io::ErrorKind::PermissionDenied,
             "Unlock your keychain or keyring, let brain use it, and connect again",
         ),
-        (io::ErrorKind::Other, "it may not keep one. Try again"),
+        (io::ErrorKind::Other, "delete the nz.omit.brain.feed item"),
     ] {
         let (_dir, dirs) = home();
         let t = fake();

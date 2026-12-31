@@ -146,7 +146,9 @@ pub(crate) fn connect(
         Err(e) if e.kind() == io::ErrorKind::InvalidData => Before::Unreadable(e.to_string()),
         Err(e) => anyhow::bail!(
             "{e}. No key was asked for: brain could not read this computer's secret store, so it \
-             may not keep one. Try again"
+             may not keep one. Try again. If this keeps happening, delete the {} item in this \
+             computer's keychain or keyring and connect again",
+            brain_platform::secret::FEED_SERVICE
         ),
     };
     writeln!(

@@ -450,6 +450,12 @@ STEP
 # The Secret Service tests are ignored ones, so only the names handed to nextest run them, each in a
 # keyring of its own. The whole step is held, so no run can go and each name keeps its keyring.
 keyring=$(cat <<'STEP'
+          throwaway() {
+            scratch=$(mktemp -d)
+            env CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}" \
+              HOME="$scratch" XDG_DATA_HOME="$scratch" XDG_RUNTIME_DIR="$scratch" \
+              BRAIN_TEST_THROWAWAY_KEYRING=1 dbus-run-session -- bash -ec "$1"
+          }
           run="cargo nextest run -p brain-platform --locked --run-ignored only --no-tests fail -E"
           throwaway "printf scratch | gnome-keyring-daemon --unlock --components=secrets >/dev/null
             $run 'test(a_secret_service_keeps_secrets_and_a_locked_one_is_refused)'"
