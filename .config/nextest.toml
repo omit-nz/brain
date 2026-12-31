@@ -25,3 +25,13 @@ test(=daemon::a_delete_under_way_is_not_given_the_mark_back)
 | test(=daemon::the_watcher_does_not_walk_a_linked_folder)
 '''
 threads-required = "num-test-threads"
+
+# The tests of the Windows secret store run one at a time: they share the user's one store, and some
+# reach it other than through brain's calls. A new test that does so belongs in this group.
+[test-groups]
+windows-secret-store = { max-threads = 1 }
+
+[[profile.default.overrides]]
+platform = 'cfg(windows)'
+filter = 'package(=brain-platform) & test(/^secret(_windows)?::/)'
+test-group = 'windows-secret-store'
