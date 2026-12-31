@@ -164,6 +164,13 @@ impl Index {
         Ok(self)
     }
 
+    /// How long this index waits on a lock, for a test that holds one. Debug builds only.
+    #[cfg(debug_assertions)]
+    pub fn with_busy_wait(self, wait: Duration) -> anyhow::Result<Index> {
+        self.conn.busy_timeout(wait)?;
+        Ok(self)
+    }
+
     /// The notices `door` has not said, each with its kind.
     pub fn notices(&self, door: store::Door) -> anyhow::Result<Vec<(&'static str, String)>> {
         let mut unsaid = Vec::new();
