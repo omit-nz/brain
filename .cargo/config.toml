@@ -1,0 +1,5 @@
+# Where a test that loads a model in its own process keeps it. ll-core's own default is a folder in
+# the home of whoever runs the tests. One already set, as CI sets the models folder, is kept.
+[env]
+LL_MODELS_DIR = { value = "target/test-models", relative = true }
+LL_ORT_DIR = { value = "target/test-ort", relative = true }

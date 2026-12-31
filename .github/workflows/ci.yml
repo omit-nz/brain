@@ -180,6 +180,8 @@ jobs:
           run="cargo nextest run -p brain-platform --locked --run-ignored only --no-tests fail -E"
           throwaway "printf scratch | gnome-keyring-daemon --unlock --components=secrets >/dev/null
             $run 'test(a_secret_service_keeps_secrets_and_a_locked_one_is_refused)'"
+          throwaway "printf scratch | gnome-keyring-daemon --unlock --components=secrets >/dev/null
+            $run 'test(a_same_user_program_reads_the_key_on_windows_and_linux)'"
           throwaway "$run 'test(a_secret_service_with_no_default_keyring_is_refused)'"
       # A release build has no file that stands in for the store, asked for or not.
       - if: matrix.os == 'ubuntu-24.04' && steps.queue.outputs.proved != 'true'
@@ -612,6 +614,15 @@ jobs:
     runs-on: windows-2025
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      # Refused before it touches anything. Let through, it would edit the PATH of this runner alone.
+      - name: The install test refuses a machine that is not CI
+        shell: pwsh
+        run: |
+          foreach ($ci in '', 'false', '0', 'no') {
+            $env:CI = $ci
+            $said = try { & ./scripts/install.test.ps1 *>&1 | Out-String } catch { "$_" }
+            if ($said -notmatch 'refusing to start') { throw "CI='$ci' was let through: $said" }
+          }
       - run: pwsh scripts/install.test.ps1
       - run: powershell -NoProfile -File scripts/install.test.ps1
       - run: pwsh scripts/chatgpt-tunnel.test.ps1
@@ -630,6 +641,8 @@ jobs:
       - run: sh scripts/postinstall.test.sh
       - run: bash scripts/fetch-ort.test.sh
       - run: bash scripts/fetch-models.test.sh
+      - run: python3 -I scripts/throwaway.test.py
+      - run: python3 -I scripts/push-wake.test.py
       - run: python3 -I scripts/windows-runtime.test.py
       - run: bash scripts/ci-queue.test.sh
       - run: node --test scripts/web-views.test.mjs

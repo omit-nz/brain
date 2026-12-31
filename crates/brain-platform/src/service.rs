@@ -420,14 +420,17 @@ pub fn account_home() -> Option<PathBuf> {
     user_database_home()
 }
 
-#[cfg(target_os = "macos")]
-fn user_database_home() -> Option<PathBuf> {
+/// The account's own home folder, asked of the system and of no variable.
+#[cfg(unix)]
+pub(crate) fn user_database_home() -> Option<PathBuf> {
     use nix::unistd::{Uid, User};
     Some(User::from_uid(Uid::current()).ok()??.dir)
 }
 
-#[cfg(not(target_os = "macos"))]
-fn user_database_home() -> Option<PathBuf> {
+/// Not asked for on Windows: the system names the profile's folders by `USERPROFILE`, and gives none
+/// under the made-up one a test sets.
+#[cfg(windows)]
+pub(crate) fn user_database_home() -> Option<PathBuf> {
     None
 }
 

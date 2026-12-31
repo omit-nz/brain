@@ -7,9 +7,9 @@ set -euo pipefail
 
 old=${1:?usage: upgrade-check.sh <released brain> <candidate brain>}
 new=${2:?usage: upgrade-check.sh <released brain> <candidate brain>}
-work=$(mktemp -d)
+work=$(mktemp -d "${TMPDIR:-/tmp}/brain-upgrade.XXXXXX")
 trap 'rm -rf "$work"' EXIT
-mkdir -p "$work/brain/config" "$work/vault" "$work/home"
+mkdir -p "$work/brain/config" "$work/vault"
 printf 'vault = "%s"\nme = "ci"\n' "$work/vault" >"$work/brain/config/config.toml"
 printf -- '---\ndate: 2026-01-01\n---\nThe spare key is under the blue pot.\n' >"$work/vault/spare-key.md"
 
@@ -19,7 +19,12 @@ if [ -d "${LL_MODELS_DIR:-}" ]; then
   cp -R "$LL_MODELS_DIR/." "$work/brain/data/models"
 fi
 
-run() { HOME="$work/home" BRAIN_HOME="$work/brain" "$@"; }
+here=$(cd "$(dirname "$0")" && pwd)
+# throwaway.py drops the caller's ONNX Runtime, and a build with no lib folder beside it has no other.
+run() {
+  python3 -I "$here/throwaway.py" "$work/brain" "$work/home" \
+    ${ORT_DYLIB_PATH:+env "ORT_DYLIB_PATH=$ORT_DYLIB_PATH"} "$@"
+}
 
 fail() {
   echo "$*" >&2

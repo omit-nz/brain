@@ -13,11 +13,11 @@ use brain_screen::{Keys, Kind, MIGRATIONS, Never, NewSegment, Store};
 use rusqlite::Connection;
 use zeroize::Zeroizing;
 
-const NOTES: &str = "com.example.notes";
+pub(crate) const NOTES: &str = "com.example.notes";
 
 /// A key store a test holds: a key, or none yet, or one that cannot be read.
 #[derive(Default)]
-struct TestKeys {
+pub(crate) struct TestKeys {
     key: Mutex<Option<Vec<u8>>>,
     unreadable: bool,
     refuses_store: bool,
@@ -31,7 +31,7 @@ impl TestKeys {
         }
     }
 
-    fn key(&self) -> Option<Vec<u8>> {
+    pub(crate) fn key(&self) -> Option<Vec<u8>> {
         self.key.lock().unwrap().clone()
     }
 }
@@ -53,14 +53,14 @@ impl Keys for TestKeys {
     }
 }
 
-struct Opened {
-    _home: tempfile::TempDir,
-    dirs: Dirs,
-    keys: TestKeys,
-    store: Store,
+pub(crate) struct Opened {
+    pub(crate) _home: tempfile::TempDir,
+    pub(crate) dirs: Dirs,
+    pub(crate) keys: TestKeys,
+    pub(crate) store: Store,
 }
 
-fn open() -> Opened {
+pub(crate) fn open() -> Opened {
     let home = tempfile::tempdir().unwrap();
     let dirs = Dirs::from_home(home.path());
     let keys = TestKeys::default();
@@ -73,15 +73,15 @@ fn open() -> Opened {
     }
 }
 
-fn file(dirs: &Dirs) -> PathBuf {
+pub(crate) fn file(dirs: &Dirs) -> PathBuf {
     dirs.data.join(files::SCREEN)
 }
 
-fn raw(o: &Opened) -> Connection {
+pub(crate) fn raw(o: &Opened) -> Connection {
     db::open_keyed(&file(&o.dirs), MIGRATIONS, &o.keys.key().unwrap()).unwrap()
 }
 
-fn segment(title: &str, url: &str, at: i64) -> NewSegment {
+pub(crate) fn segment(title: &str, url: &str, at: i64) -> NewSegment {
     NewSegment {
         bundle_id: NOTES.into(),
         title: title.into(),
@@ -284,6 +284,7 @@ fn set_never_rejects_a_key_that_names_nothing() {
         "192.168.1.0x14",
         "192.168.0x1",
         "10.0.0.0xff",
+        "10.0x",
     ] {
         let row = Never {
             kind: Kind::Site,

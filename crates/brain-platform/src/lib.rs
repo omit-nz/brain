@@ -18,6 +18,7 @@ pub mod screen;
 pub mod secret;
 pub mod service;
 pub mod shared_memory;
+pub mod throwaway;
 pub mod web;
 
 /// Whether this computer's GPU can run the cross-encoder on Core ML: a Mac with Apple silicon.
