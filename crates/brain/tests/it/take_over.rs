@@ -486,6 +486,89 @@ fn a_daemon_waiting_for_setup_gives_way_to_a_new_one() {
     assert_ne!(b.the_one_new_daemon(), old.pid());
 }
 
+/// The old daemon ends by a signal, so nothing of it stops its chat reader: that one leaves when
+/// its input closes, and holds no daemon's lock while it runs.
+#[test]
+fn a_take_over_leaves_one_daemon_and_one_chat_reader() {
+    let b = Brain::new();
+    let said = b.pipe("reader");
+    // Open for both, so no open of it waits and it has no end between two readers.
+    let pipe = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&said)
+        .unwrap();
+    executable(
+        &b.exe().with_file_name("brain-whatsapp"),
+        format!(
+            "{}exec 3>'{}'\necho \"up $$\" >&3\nwhile read line; do :; done\nexec 9>&-\necho \"gone $$\" >&3\n",
+            b.script(),
+            said.display()
+        )
+        .as_bytes(),
+    );
+    brain_chats::Store::open(&b.data())
+        .unwrap()
+        .ask(Some(brain_chats::Request::Pair))
+        .unwrap();
+    let old = b.daemon();
+    let mut lines = BufReader::new(pipe).lines().map(Result::unwrap);
+    let first = lines.next().unwrap();
+    let first = first.strip_prefix("up ").expect("the reader starts");
+
+    restarted(&b.take_over());
+    let mut after = [lines.next().unwrap(), lines.next().unwrap()];
+    after.sort();
+    assert_eq!(after[0], format!("gone {first}"), "{after:?}");
+    let second = after[1].strip_prefix("up ").expect("a new reader starts");
+    assert_eq!(open_by(&b.alive()), [second.parse::<u32>().unwrap()]);
+    assert_ne!(b.the_one_new_daemon(), old.pid());
+}
+
+/// A daemon started through a link, as `~/.local/bin/brain` is, finds the reader beside the
+/// file the link points to.
+#[test]
+fn a_daemon_started_through_a_link_runs_the_reader_beside_the_real_file() {
+    let b = Brain::new();
+    let link = b.stub.path().join("brain-link");
+    std::os::unix::fs::symlink(b.exe(), &link).unwrap();
+    let started = b.stub.path().join("reader-started");
+    executable(
+        &b.exe().with_file_name("brain-whatsapp"),
+        format!(
+            "{}: >'{}'\nwhile read line; do :; done\n",
+            b.script(),
+            started.display()
+        )
+        .as_bytes(),
+    );
+    brain_chats::Store::open(&b.data())
+        .unwrap()
+        .ask(Some(brain_chats::Request::Pair))
+        .unwrap();
+    let _daemon = Reaped(
+        b.command(&link)
+            .arg("daemon")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let state = || {
+        brain_chats::Store::open(&b.data())
+            .unwrap()
+            .link()
+            .unwrap()
+            .state
+    };
+    super::daemon::until(
+        "the reader to be run or missed",
+        || started.exists() || state() == "no-reader",
+        state,
+    );
+    assert!(started.exists(), "{}", state());
+}
+
 #[test]
 fn a_stopped_daemon_stays_stopped() {
     let b = Brain::new();

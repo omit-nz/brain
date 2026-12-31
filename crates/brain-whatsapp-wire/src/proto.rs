@@ -2,6 +2,14 @@
 //! depends on `whatsapp-rust`.
 
 use serde::{Deserialize, Serialize};
+use std::time::Duration;
+
+/// How long the helper waits for WhatsApp to take an unlink.
+pub const UNLINK_WAIT: Duration = Duration::from_secs(25);
+/// How long the helper, leaving, waits for the client to say goodbye to WhatsApp.
+pub const DISCONNECT_WAIT: Duration = Duration::from_secs(10);
+/// How long it then waits for what still runs before it deletes an ended session anyway.
+pub const LEAVE_WAIT: Duration = Duration::from_secs(5);
 
 /// One event, numbered by the helper's spool.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]

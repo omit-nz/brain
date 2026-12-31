@@ -1033,6 +1033,22 @@ impl Drop for Control {
     }
 }
 
+/// Runs the chat reader beside brain, when one is installed there. A failure to start its thread
+/// is said and costs the daemon nothing else.
+fn chats(dirs: &Dirs) -> Option<brain_chats::supervise::Supervisor> {
+    // macOS names the link brain was started through, and the reader is beside the real file.
+    std::env::current_exe()
+        .and_then(std::fs::canonicalize)
+        .and_then(|exe| {
+            let name = format!("brain-whatsapp{}", std::env::consts::EXE_SUFFIX);
+            // The reader is another process, so it is given the folder whole.
+            let data = std::path::absolute(&dirs.data)?;
+            brain_chats::supervise::Supervisor::spawn(data, exe.with_file_name(name))
+        })
+        .inspect_err(|e| eprintln!("brain: the chat reader could not be run: {e}"))
+        .ok()
+}
+
 /// The daemon's work, holding the writer lock and the vault watcher, which it lets go of when it
 /// returns: with the version it installed, or with nothing when the config names another vault.
 fn serve(
@@ -1041,6 +1057,8 @@ fn serve(
     from_dir: Option<&Path>,
 ) -> anyhow::Result<Option<String>> {
     let _lock = wait_for(&writer_lock(dirs))?;
+    // Held until this returns, before the daemon's lock goes, so no two daemons run a reader.
+    let _chats = chats(dirs);
     // A vault on a disk not yet mounted at login is waited for, not exited on, so launchd never
     // restarts the daemon into the same failure every few seconds.
     let root = Config::load(dirs)?.vault;
