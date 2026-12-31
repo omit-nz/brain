@@ -1,6 +1,6 @@
 [package]
 name = "brain-screen"
-description = "The screen store: what brain keeps of what was on screen, encrypted under a key in the system's secret store. and the never clients a title is held against. Nothing here reads a window's text or pixels."
+description = "The screen store: what brain keeps of what was on screen, encrypted under a key in the system's secret store. Also the never clients a title is held against. Nothing here reads a window's text or pixels."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

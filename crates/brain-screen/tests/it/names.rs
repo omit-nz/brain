@@ -1,10 +1,11 @@
 //! What a title is held against: the names, domains and contacts of the never clients.
 
-use brain_screen::{Gated, Unreadable};
+use brain_screen::{Gated, Kind, Rules, Unreadable};
 use unicode_general_category::{GeneralCategory, get_general_category};
 use unicode_normalization::UnicodeNormalization;
 
 use crate::rows::{client, directory, load, rules, titled};
+use crate::store::{open, raw};
 
 const HELD: Option<Gated> = Some(Gated::Client);
 
@@ -248,4 +249,153 @@ fn a_korean_name_is_not_found_inside_another_word() {
     let row = [client("k", &["기아"])];
     assert_eq!(titled(&row, "기안서 - Editor"), None);
     assert_eq!(titled(&row, "기아 - Editor"), HELD);
+}
+
+/// The title as it is typed gates by itself, and so does the reading with its signs as spaces.
+#[test]
+fn a_name_is_read_as_typed_and_with_its_signs_as_spaces() {
+    let held = rules(&[client("a", &["Acme"])]);
+    for title in [
+        "ＡＣＭＥ",
+        "ＡＣＭＥ™",
+        "Acme\u{1f3fd}",
+        "Acme\u{20e3}",
+        "Ac\u{ad}me",
+        "Ac\u{3164}me",
+    ] {
+        assert_eq!(held.title(title), HELD, "{title}");
+    }
+}
+
+#[test]
+fn a_korean_name_is_found_however_it_is_spaced() {
+    for (name, title) in [
+        ("키위건설", "키위 건설 견적"),
+        ("키위건설", "주식회사키위건설 견적"),
+        ("키위 종합 건설", "키위종합 건설 견적"),
+        ("Kea 키위건설", "Kea 키위 건설"),
+        ("Kea Joinery", "Kea Joinery의 견적"),
+    ] {
+        assert_eq!(
+            titled(&[client("k", &[name])], title),
+            HELD,
+            "{name}: {title}"
+        );
+    }
+}
+
+#[test]
+fn an_ampersand_is_still_the_word_and_beside_a_sign() {
+    for (name, title) in [
+        ("Kea & Moa™", "Kea and Moa - a"),
+        ("Kea and Moa", "Kea & Moa™ - a"),
+        ("Kea and Moa", "Kea \u{ff06} Moa\u{2464} - a"),
+    ] {
+        assert_eq!(
+            titled(&[client("k", &[name])], title),
+            HELD,
+            "{name}: {title}"
+        );
+    }
+}
+
+#[test]
+fn an_address_inside_a_longer_entry_is_held_by_itself() {
+    for (entry, title) in [
+        (
+            "Jo Moa <jo@tuiglass.example>",
+            "Draft - jo@tuiglass.example",
+        ),
+        ("Jo Moa <jo@tuiglass.example>", "Jo Moa - a"),
+        ("mailto:jo@tuiglass.example", "Draft - jo@tuiglass.example"),
+        ("tuiglass.example?x=1", "Invoices - tuiglass.example"),
+        ("ftp://tuiglass.example", "Invoices - tuiglass.example"),
+        (
+            "tuiglass.example, moa.example",
+            "Invoices - tuiglass.example",
+        ),
+    ] {
+        assert_eq!(titled(&[client("k", &[entry])], title), HELD, "{entry}");
+    }
+    // An email's domain may be shared by many, and a name with a dot is no domain.
+    let mail = [client("k", &["jo@tuiglass.example"])];
+    assert_eq!(titled(&mail, "Invoices - tuiglass.example"), None);
+    let dotted = [client("k", &["Dr. Kea/Moa"])];
+    assert_eq!(titled(&dotted, "dr kea notes"), None);
+}
+
+#[test]
+fn a_never_clients_project_word_gates() {
+    let held = rules(&[client("tui", &[])]);
+    assert_eq!(held.title("Harbour Refit - plan.md"), HELD);
+    // Neither word of it alone, and no one word sign, which may be an ordinary word.
+    for title in ["Harbour - plan.md", "Refit - plan.md", "Roofing - plan.md"] {
+        assert_eq!(held.title(title), None, "{title}");
+    }
+}
+
+/// Each sign might need another reading, so two different ones gate whatever they name.
+#[test]
+fn a_title_with_two_different_signs_is_gated_while_a_client_is_listed() {
+    let row = [client("s", &["Studio 5"])];
+    for title in ["Studio \u{2464}\u{2122}", "Plan\u{2122} m\u{b2}"] {
+        assert_eq!(titled(&row, title), HELD, "{title}");
+        assert_eq!(titled(&[], title), None, "{title}");
+    }
+    // One sign repeated, and signs that stand for no letter or digit, can be read.
+    for title in [
+        "Moa\u{2122} and Tui\u{2122}",
+        "\u{1f3e0} Plan\u{ae} \u{2122}",
+    ] {
+        assert_eq!(titled(&row, title), None, "{title}");
+    }
+}
+
+#[test]
+fn a_single_letter_or_symbol_name_is_found_as_it_shows() {
+    for (name, title) in [
+        // A letter of a script written without spaces is a word by itself.
+        ("王+", "王 - Files"),
+        ("\u{260e}\u{fe0f}", "\u{260e} - Files"),
+        ("xn--rr-guab.example", "rūrū.example - Files"),
+    ] {
+        assert_eq!(titled(&[client("k", &[name])], title), HELD, "{name}");
+    }
+}
+
+#[test]
+fn a_lao_letter_that_decomposes_stays_in_its_word() {
+    let row = [client("l", &["ໜອງ"])];
+    assert_eq!(titled(&row, "ໜອງ - Editor"), HELD);
+    assert_eq!(titled(&row, "ຂອງ - Editor"), None);
+}
+
+#[test]
+fn the_directory_gives_a_clients_domain_and_contact() {
+    let held = rules(&[client("tui", &[])]);
+    for title in ["tuiglass.example - Files", "accounts@tuiglass.example"] {
+        assert_eq!(held.title(title), HELD, "{title}");
+    }
+}
+
+#[test]
+fn a_row_of_another_kind_names_no_client() {
+    let mut app = client("tui", &[]);
+    app.kind = Kind::App;
+    assert_eq!(titled(&[app], "Tui Glassworks - Files"), None);
+}
+
+#[test]
+fn an_unreadable_never_list_gives_no_rules() {
+    let o = open();
+    let bad = "INSERT INTO never (kind, key, names) VALUES ('client', 'x', 'not json')";
+    raw(&o).execute(bad, []).unwrap();
+    let read = Rules::load(&o.store, &Ok(directory()));
+    assert_eq!(read.err(), Some(Unreadable { what: "never" }));
+}
+
+#[test]
+fn the_rules_print_no_name() {
+    let said = format!("{:?}", rules(&[client("tui", &["Moa Signs"])]));
+    assert_eq!(said, "Rules { .. }");
 }

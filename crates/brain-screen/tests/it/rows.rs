@@ -1,6 +1,6 @@
 //! Made-up never rows and clients, and what a title is held as by them.
 
-use brain_hours::{Directory, DirectoryClient};
+use brain_hours::{Directory, DirectoryClient, Project, Sign, SignKind};
 use brain_screen::{Gated, Kind, Never, Rules, Unreadable};
 
 use crate::store::{Opened, open, raw};
@@ -29,7 +29,22 @@ pub fn directory() -> Directory {
                 "office@keajoinery.example",
             ),
         ],
-        projects: Vec::new(),
+        projects: vec![Project {
+            id: "refit".into(),
+            client_id: "tui".into(),
+            name: "Refit".into(),
+            active: false,
+            signs: vec![
+                Sign {
+                    kind: SignKind::Word,
+                    value: "harbour refit".into(),
+                },
+                Sign {
+                    kind: SignKind::Word,
+                    value: "roofing".into(),
+                },
+            ],
+        }],
     }
 }
 

@@ -1,4 +1,4 @@
-//! What a name is found beside, held as it was before the word rules moved.
+//! A sign typed beside a name, as client matching reads it.
 
 use brain_hours::{AppType, Directory, Rule, Signals, classify};
 
