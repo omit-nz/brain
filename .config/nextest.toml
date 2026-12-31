@@ -30,3 +30,13 @@ threads-required = "num-test-threads"
 [[profile.default.overrides]]
 filter = 'test(=loop_work::no_turn_of_the_loop_grows_at_full_size)'
 slow-timeout = { period = "60s", terminate-after = 20 }
+
+# The tests of the Windows secret store run one at a time: they share the user's one store, and some
+# reach it other than through brain's calls. A new test that does so belongs in this group.
+[test-groups]
+windows-secret-store = { max-threads = 1 }
+
+[[profile.default.overrides]]
+platform = 'cfg(windows)'
+filter = 'package(=brain-platform) & test(/^secret(_windows)?::/)'
+test-group = 'windows-secret-store'
