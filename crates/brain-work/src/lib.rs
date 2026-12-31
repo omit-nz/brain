@@ -5,6 +5,7 @@
 mod applier;
 pub mod clears;
 pub mod open;
+pub mod ring;
 mod store;
 pub mod verbs;
 

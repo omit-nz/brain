@@ -292,6 +292,7 @@ fn the_server_lists_the_twenty_two_tools() {
             "hours",
             "report_miss",
             "report_slip",
+            "ring",
             "room_join",
             "room_leave",
             "room_list",
@@ -2548,6 +2549,19 @@ fn no_tool_can_flood_a_session() {
         ("work", json!({"action": "show", "node": node})),
         ("work", json!({"action": "show", "node": huge})),
         ("work", json!({"action": huge})),
+        (
+            "ring",
+            json!({"action": "ring", "person": "noor", "question": huge, "waits": huge, "as": huge}),
+        ),
+        (
+            "ring",
+            json!({"action": "ring", "person": "noor", "question": huge, "waits": huge}),
+        ),
+        (
+            "ring",
+            json!({"action": "answer", "node": huge, "text": huge, "as": huge}),
+        ),
+        ("ring", json!({"action": huge})),
     ];
     let listed = m.request("tools/list", json!({}));
     for tool in listed["result"]["tools"].as_array().unwrap() {
@@ -2596,7 +2610,7 @@ pub(crate) const NOT_SET_UP: &str =
 pub(crate) const SET_UP: &str = "brain is set up. To change a choice, run `brain setup --guided`.";
 
 /// A call of each tool, with `word` wherever the tool takes words.
-fn each_tool(word: &str) -> [(&'static str, Value); 19] {
+fn each_tool(word: &str) -> [(&'static str, Value); 20] {
     [
         ("search_my_brain", json!({"query": word})),
         ("search_company", json!({"query": word})),
@@ -2623,6 +2637,10 @@ fn each_tool(word: &str) -> [(&'static str, Value); 19] {
             json!({"room": "squads", "post": word, "owes": word}),
         ),
         ("work", json!({"action": "open", "owner": word})),
+        (
+            "ring",
+            json!({"action": "ring", "person": word, "question": word, "waits": word}),
+        ),
     ]
 }
 

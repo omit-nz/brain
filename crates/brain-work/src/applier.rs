@@ -20,6 +20,8 @@ pub(crate) struct WorkApplier {
     pub other: Option<String>,
     /// What closed the node a `done` was called on.
     pub evidence: String,
+    /// The session and asker of the ring this write makes, if it makes one.
+    pub ring: Option<String>,
     /// Each node written and the version it was left at, none if it was removed, in write order.
     pub left: Vec<(String, Option<i64>)>,
     /// The held post of each node taken out of `blocked`.
@@ -248,13 +250,15 @@ impl Applier for WorkApplier {
             (None, body) => tx.execute(
                 "INSERT INTO work_nodes(id, title, tier, state, owner, target, target_date, due,
                                         done_check, waits_on, blocker_class, blocker_ref,
-                                        follow_up_at, version, created_at)
+                                        follow_up_at, version, created_at, adapter_kind,
+                                        adapter_ref)
                  VALUES (?1, ?2 ->> 'title', ?2 ->> 'tier', ?2 ->> 'state', ?2 ->> 'owner',
                          ?2 ->> 'target', ?2 ->> 'target_date', ?2 ->> 'due',
                          ?2 ->> 'done_check', ?2 ->> 'waits_on_text',
                          ?2 ->> 'blocker_class', ?2 ->> 'blocker_ref',
-                         ?2 ->> 'follow_up_at', ?3, ?2 ->> 'created_at')",
-                params![id, body, version],
+                         ?2 ->> 'follow_up_at', ?3, ?2 ->> 'created_at',
+                         iif(?4 IS NULL, '', 'ring'), coalesce(?4, ''))",
+                params![id, body, version, self.ring],
             ),
             // A held post outlives any change that leaves the node blocked, and no other.
             (Some(_), Some(body)) => tx.execute(
@@ -433,6 +437,16 @@ pub fn set_follow_up_post(
         });
     }
     Ok(())
+}
+
+/// Records that the question of the ring `id` is posted. Like a held post, it is no change to
+/// the node.
+pub fn set_ring_posted(conn: &Connection, id: &str) -> rusqlite::Result<()> {
+    conn.execute(
+        "UPDATE work_nodes SET adapter_kind = 'ring posted' WHERE id = ?1 AND adapter_kind = 'ring'",
+        [id],
+    )
+    .map(|_| ())
 }
 
 #[cfg(test)]

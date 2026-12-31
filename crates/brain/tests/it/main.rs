@@ -42,6 +42,7 @@ mod provider_import;
 mod record;
 mod remote;
 mod resolve;
+mod ring;
 mod room;
 mod room_guard;
 mod room_watch;

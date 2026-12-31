@@ -1146,6 +1146,31 @@ struct WorkArgs {
     node: Option<String>,
 }
 
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct RingArgs {
+    /// ring or answer.
+    action: String,
+    /// For ring: the person asked.
+    #[serde(serialize_with = "calls::counted_if_given")]
+    person: Option<String>,
+    /// For ring: the question.
+    #[serde(serialize_with = "calls::counted_if_given")]
+    question: Option<String>,
+    /// For ring: what cannot go on until it is answered.
+    #[serde(serialize_with = "calls::counted_if_given")]
+    waits: Option<String>,
+    /// For answer: the ring's id.
+    node: Option<String>,
+    /// For answer: what they said.
+    #[serde(serialize_with = "calls::counted_if_given")]
+    text: Option<String>,
+    /// For ring: your own name, so the answer reaches you. For answer: the person's name, which
+    /// a session cannot post under when it is this computer's owner.
+    #[serde(rename = "as")]
+    name: Option<String>,
+}
+
 // An argument it does not take is refused, so no agent believes brain kept it.
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -2156,6 +2181,35 @@ impl Server {
     async fn money(&self, Parameters(a): Parameters<MoneyArgs>) -> Result<String, String> {
         self.blocking("money", a, |s, a| {
             crate::money_cmd::tool(&s.dirs, a.from.as_deref(), a.to.as_deref())
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Ask a person a question that must not be lost: it stays open in their work graph and is posted in the rings room until they answer. ring: give person, question, waits and your own name as as. answer: give node, text and as, the answerer's own name; never answer for someone else. There is no take back: `brain work drop` ends a ring."
+    )]
+    async fn ring(&self, Parameters(a): Parameters<RingArgs>) -> Result<String, String> {
+        self.blocking("ring", a, |s, a| {
+            let now = s.clock.now();
+            match a.action.as_str() {
+                "ring" => crate::ring::rang(
+                    &s.dirs,
+                    now,
+                    crate::work_cmd::writer(),
+                    &a.person.context("ring needs person")?,
+                    &a.question.context("ring needs question")?,
+                    &a.waits.context("ring needs waits")?,
+                    a.name.as_deref(),
+                ),
+                "answer" => crate::ring::answered(
+                    &s.dirs,
+                    now,
+                    &a.node.context("answer needs node")?,
+                    &a.text.context("answer needs text")?,
+                    &a.name.context("answer needs as")?,
+                ),
+                other => anyhow::bail!("{other} is not an action: ring or answer"),
+            }
         })
         .await
     }

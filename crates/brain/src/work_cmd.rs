@@ -15,7 +15,7 @@ use rusqlite::Connection;
 
 use crate::config::Config;
 use crate::out::{one_line, terminal};
-use crate::{callers, push, room, scheduled};
+use crate::{callers, push, ring, room, scheduled};
 
 /// The author of the posts that nudge.
 const AUTHOR: &str = "brain work";
@@ -88,6 +88,26 @@ pub(crate) enum Action {
         #[arg(long)]
         author: String,
     },
+    /// Ask a person a question that stays open until they answer it.
+    Ring {
+        #[arg(long)]
+        to: String,
+        #[arg(long)]
+        question: String,
+        /// What cannot go on until it is answered.
+        #[arg(long)]
+        waits: String,
+        /// Who asks, so the answer reaches them.
+        #[arg(long = "as")]
+        asker: Option<String>,
+    },
+    /// Answer a ring, as the person it asks.
+    Answer {
+        node: String,
+        text: String,
+        #[arg(long = "as")]
+        name: String,
+    },
     /// Close a node.
     Done {
         #[command(flatten)]
@@ -151,7 +171,7 @@ fn date(at: Option<&str>, tz: &TimeZone) -> anyhow::Result<Option<i64>> {
         .transpose()
 }
 
-fn writer() -> Writer {
+pub(crate) fn writer() -> Writer {
     match push::session() {
         Some(session) => Writer::Agent(Some(session)),
         None if callers::at_terminal() => Writer::Person,
@@ -180,6 +200,31 @@ pub(crate) fn run(dirs: &Dirs, now: Timestamp, action: Action) -> anyhow::Result
         }
         Action::Open { owner, all: _ } => {
             return print_open(conn, owner.as_deref(), now_ms, &tz);
+        }
+        Action::Ring {
+            to,
+            question,
+            waits,
+            asker,
+        } => {
+            let said = ring::rang(
+                dirs,
+                now,
+                writer(),
+                &to,
+                &question,
+                &waits,
+                asker.as_deref(),
+            )?;
+            println!("{}", terminal(&said));
+            return Ok(());
+        }
+        Action::Answer { node, text, name } => {
+            println!(
+                "{}",
+                terminal(&ring::answered(dirs, now, &node, &text, &name)?)
+            );
+            return Ok(());
         }
         Action::Add {
             title,

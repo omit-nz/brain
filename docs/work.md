@@ -62,6 +62,23 @@ beginning with it, closes the node. A wrong room or author is taken back by undo
 after a later change by `release` then `lock` (a locked node, which takes `--waits-for` again) or
 `block` then `unblock` (an active one), and then `await` again.
 
+## Ringing
+
+`ring --to <person> --question "<words>" --waits "<what cannot go on>" --as <your name>` asks a
+question that stays open until it is answered. It makes one locked node owned by that person and
+posts the question in the room `rings`. The same ask from the same session, while it is open, gives
+the same node and posts nothing again, or posts it if the first post failed. Without `--as` the
+answer is in `rings` only.
+
+`answer <node> "<words>" --as <person>` posts `answered work:<node>` in `rings`, and in the room the
+asker reads. Answered means exactly that: a post in `rings`, at least a second after the ring, under
+the owner's name, with a line beginning `answered work:<node>`. The daemon closes the node on it. A
+post under any other name does not. Names are not proof of who typed.
+
+A post for your own name is copied to no room, so look in `rings` or `open --owner <you>`. A session
+cannot post under this computer's owner name: answer from a terminal. `drop` ends a ring unanswered.
+The `ring` tool does the same two things.
+
 ## Who closed it
 
 No command proves who you are, so nothing says a node was closed by you: it was an agent session, a

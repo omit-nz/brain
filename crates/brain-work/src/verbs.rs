@@ -416,14 +416,14 @@ impl Claim<'_> {
     }
 }
 
-fn at(now_ms: i64) -> WorkApplier {
+pub(crate) fn at(now_ms: i64) -> WorkApplier {
     WorkApplier {
         now_ms,
         ..WorkApplier::default()
     }
 }
 
-fn write(
+pub(crate) fn write(
     conn: &mut Connection,
     writer: Writer,
     verb: &str,
@@ -511,7 +511,7 @@ fn join(from: &str, kind: &str, to: &str, ends: [&mut Value; 2]) {
 }
 
 /// `from` is the node and its version before the change, none for a new one.
-fn change(verb: &str, id: &str, from: Option<(i64, &Value)>, after: &Value) -> Change {
+pub(crate) fn change(verb: &str, id: &str, from: Option<(i64, &Value)>, after: &Value) -> Change {
     Change {
         record_kind: KIND.into(),
         record: id.into(),
