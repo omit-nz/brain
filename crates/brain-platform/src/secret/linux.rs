@@ -49,10 +49,9 @@ fn unlocked(service: Service, account: &str) -> io::Result<()> {
         io::Error::new(kind, format!("the Secret Service refused: {what}{e}"))
     };
     let refused = |e| why(io::ErrorKind::Other, "", e);
-    // With no service or no keyring there is no store brain can use, which a caller tells apart
-    // from one it may not use now.
-    let absent = |e| why(io::ErrorKind::Unsupported, "", e);
-    let secrets = SecretService::connect(EncryptionType::Dh).map_err(absent)?;
+    // No secret is read over this connection, so its session needs no key exchange.
+    let secrets =
+        SecretService::connect(EncryptionType::Plain).map_err(|e| why(no_connection(&e), "", e))?;
     let keyring = secrets
         .get_default_collection()
         .map_err(|e| match no_keyring(&e) {
@@ -75,6 +74,32 @@ fn unlocked(service: Service, account: &str) -> io::Result<()> {
         ));
     }
     Ok(())
+}
+
+/// With no session bus, or no Secret Service on it, there is no store brain can use, which a
+/// caller tells apart from one that is there and failed.
+fn no_connection(e: &secret_service::Error) -> io::ErrorKind {
+    let absent = match e {
+        // The bus's address says there is none.
+        secret_service::Error::Unavailable => true,
+        // No socket at the address, or one nothing listens on.
+        secret_service::Error::Zbus(zbus::Error::Connection(e, _)) => matches!(
+            e.kind(),
+            io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
+        ),
+        // The bus has no Secret Service, and none it can start.
+        secret_service::Error::Zbus(zbus::Error::MethodError(name, ..)) => matches!(
+            name.as_str(),
+            "org.freedesktop.DBus.Error.ServiceUnknown"
+                | "org.freedesktop.DBus.Error.NameHasNoOwner"
+        ),
+        _ => false,
+    };
+    if absent {
+        io::ErrorKind::Unsupported
+    } else {
+        io::ErrorKind::Other
+    }
 }
 
 /// Only the service's own "no such keyring" is a store that is not there. A bus that fails on the

@@ -2,9 +2,10 @@
 //! it, so they are ignored, and CI's Linux job runs them in throwaway ones.
 
 use std::collections::HashMap;
-use std::io::Read;
+use std::io::{ErrorKind, Read};
 use std::os::unix::net::UnixListener;
 use std::process::Command;
+use std::sync::mpsc::{self, Sender};
 use std::time::{Duration, Instant};
 
 use brain_platform::dirs::Dirs;
@@ -12,6 +13,121 @@ use brain_platform::secret::{self, SERVICE, Service};
 use secret_service::EncryptionType;
 use secret_service::blocking::SecretService;
 use sha2::{Digest, Sha256};
+use zbus::blocking::connection::Builder;
+use zbus::fdo;
+use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
+
+/// The bus itself, which greets a new connection.
+struct Bus;
+
+#[zbus::interface(name = "org.freedesktop.DBus")]
+impl Bus {
+    fn hello(&self) -> String {
+        ":1.1".into()
+    }
+}
+
+/// What a bus says to the first call to the Secret Service, and the session that call asked for.
+struct Secrets {
+    answer: fdo::Error,
+    asked: Sender<String>,
+}
+
+#[zbus::interface(name = "org.freedesktop.Secret.Service")]
+impl Secrets {
+    fn open_session(
+        &self,
+        algorithm: &str,
+        _input: Value<'_>,
+    ) -> fdo::Result<(OwnedValue, OwnedObjectPath)> {
+        self.asked.send(algorithm.into()).unwrap();
+        Err(self.answer.clone())
+    }
+}
+
+const KIND: &str = "BRAIN_TEST_SECRET_KIND";
+
+/// Asks for an item in a process of its own, whose session bus is at `address`.
+fn is_refused_as(address: &str, kind: ErrorKind) {
+    let out = Command::new(std::env::current_exe().unwrap())
+        .args(["secret_linux::asks_a_bus", "--exact", "--ignored"])
+        .env_remove("BRAIN_TEST_SECRETS")
+        .env("DBUS_SESSION_BUS_ADDRESS", address)
+        .env(KIND, format!("{kind:?}"))
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success() && said.contains("1 passed"),
+        "{address}: {said}"
+    );
+}
+
+#[test]
+#[ignore = "run by the tests of what a bus that fails reads as"]
+fn asks_a_bus() {
+    let home = tempfile::tempdir().unwrap();
+    let err = secret::load_in(Service::Team, &Dirs::from_home(home.path()), "seed").unwrap_err();
+    assert_eq!(
+        format!("{:?}", err.kind()),
+        std::env::var(KIND).unwrap(),
+        "{err}"
+    );
+}
+
+/// A caller says there is no store for `Unsupported`, so only no session bus may read as that.
+#[test]
+fn only_a_missing_session_bus_is_no_store() {
+    let dir = tempfile::tempdir().unwrap();
+    let at = |name: &str| format!("unix:path={}", dir.path().join(name).display());
+    // A socket nothing listens on, as a session that has ended leaves.
+    drop(UnixListener::bind(dir.path().join("left")).unwrap());
+    let dropping = UnixListener::bind(dir.path().join("dropping")).unwrap();
+    std::thread::spawn(move || dropping.incoming().for_each(drop));
+
+    is_refused_as("disabled:", ErrorKind::Unsupported);
+    is_refused_as(&at("nothing"), ErrorKind::Unsupported);
+    is_refused_as(&at("left"), ErrorKind::Unsupported);
+    is_refused_as(&at("dropping"), ErrorKind::Other);
+}
+
+/// As `only_a_missing_session_bus_is_no_store`, for the service on a bus. No secret is read over
+/// the connection that asks, so it asks for no key exchange.
+#[test]
+#[allow(deprecated)] // `unix_stream`, as in `screen_linux`
+fn only_a_missing_secret_service_is_no_store() {
+    let none = || String::from("made up");
+    for (n, (answer, kind)) in [
+        (fdo::Error::ServiceUnknown(none()), ErrorKind::Unsupported),
+        (fdo::Error::NameHasNoOwner(none()), ErrorKind::Unsupported),
+        (fdo::Error::AccessDenied(none()), ErrorKind::Other),
+        (fdo::Error::SpawnExecFailed(none()), ErrorKind::Other),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("bus");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let (asked, session) = mpsc::channel();
+        // The connection is the thread's answer, so it lasts as long as the handle.
+        let _bus = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            Builder::unix_stream(stream)
+                .server(zbus::Guid::generate())
+                .unwrap()
+                .p2p()
+                .serve_at("/org/freedesktop/DBus", Bus)
+                .unwrap()
+                .serve_at("/org/freedesktop/secrets", Secrets { answer, asked })
+                .unwrap()
+                .build()
+                .unwrap()
+        });
+        is_refused_as(&format!("unix:path={}", socket.display()), kind);
+        assert_eq!(session.try_recv().as_deref(), Ok("plain"), "answer {n}");
+    }
+}
 
 #[test]
 fn the_machine_hash_is_this_machines_and_holds_still() {
