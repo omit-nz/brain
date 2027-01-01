@@ -2,7 +2,7 @@
 
 ## Inputs
 
-The brain crates it builds on, as its `Cargo.toml` names them: `brain-index`, `brain-platform`.
+The brain crates it builds on, as its `Cargo.toml` names them: `brain-index`, `brain-platform`. Its tests also take `brain-note` as a dev-dependency.
 
 ## Process
 

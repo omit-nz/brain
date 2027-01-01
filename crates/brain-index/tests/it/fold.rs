@@ -8,7 +8,7 @@ use std::time::Duration;
 use brain_index::fold::{self, Held, Legacy};
 use brain_index::people::{Name, Scope, Verdict, acknowledge_loss, may_record};
 use brain_index::store::Store;
-use brain_index::{Index, activity, copies, db, files, scrub, sessions, store, upgrade};
+use brain_index::{Index, activity, copies, db, files, look, scrub, sessions, store, upgrade};
 use rusqlite::Connection;
 use rusqlite::config::DbConfig;
 
@@ -30,7 +30,7 @@ pub(crate) const BRAIN_HOURS: &db::Migrations = &db::Migrations {
         include_str!("../../../brain-hours/migrations/brain_hours/0001_hours_truth.sql"),
     )],
 };
-const HOURS: Legacy<'static> = Legacy {
+pub(crate) const HOURS: Legacy<'static> = Legacy {
     file: files::HOURS,
     steps: LEGACY_HOURS,
     copies: Some(files::HOURS_COPIES),
@@ -929,10 +929,6 @@ fn a_06_folder_keeps_its_store_and_activity() {
     let notes = dump(&brain_db(&f), "SELECT * FROM notes");
     assert_eq!(notes.len(), 2);
 
-    let held = run(&f);
-
-    let read: Vec<&str> = held.read.iter().map(|r| r.file.as_str()).collect();
-    assert_eq!(read, ["activity.db"]);
     let brain = brain_db(&f);
     assert_eq!(column(&brain, "SELECT query FROM gaps"), ["why"]);
     assert_eq!(
@@ -950,6 +946,32 @@ fn a_06_folder_keeps_its_store_and_activity() {
     let copy = open(&f.data.path().join(&kept[0]));
     assert_eq!(dump(&copy, "SELECT * FROM notes"), notes);
     assert_eq!(dump(&copy, "SELECT * FROM gaps"), Vec::<String>::new());
+}
+
+/// A folder from before the store has its `brain.db` made from the index, then its other records
+/// folded in: a run cut between the two leaves the rest to the next, which drops none of it.
+#[test]
+fn a_06_folder_cut_once_its_store_is_made_is_finished_by_the_next_run() {
+    let f = Fixture::new();
+    crate::upgrade::old_brain(&f, &[("a.md", "alpha\n"), ("b.md", "beta\n")]);
+    drop(old(&f, "activity.db", 2));
+    crate::upgrade::cut(&f, "store-renamed");
+    let there = |name: &str| f.data.path().join(name).exists();
+    assert!(there(files::BRAIN) && there(files::OLD_INDEX));
+    assert!(!there(files::BRAIN_MADE), "a door may write before the end");
+    let notes = dump(&brain_db(&f), "SELECT id, path FROM notes");
+    assert_eq!(notes.len(), 2);
+    assert!(column(&brain_db(&f), "SELECT query FROM gaps").is_empty());
+
+    upgrade::ready(f.data.path(), &f.vault(), now()).unwrap();
+
+    let brain = brain_db(&f);
+    assert_eq!(column(&brain, "SELECT query FROM gaps"), ["why"]);
+    assert_eq!(dump(&brain, "SELECT id, path FROM notes"), notes);
+    assert_eq!(folded(&f), ALL_FOLDED);
+    assert_eq!(f.count("SELECT count(*) FROM vectors"), 2);
+    assert!(is_stub(&f.data.path().join("activity.db")));
+    assert!(there(files::BRAIN_MADE) && !there(files::OLD_INDEX));
 }
 
 #[test]
@@ -1047,9 +1069,9 @@ fn a_file_an_old_release_makes_for_an_absent_name_is_not_folded() {
     assert_eq!(folded(&f), ALL_FOLDED);
 }
 
-/// A name that cannot be read when `brain.db` is made may hold records, so it is not marked.
+/// A name that cannot be read may hold records, so no `brain.db` is made beside it.
 #[test]
-fn a_fresh_record_beside_an_unreadable_file_marks_nothing_folded() {
+fn a_fresh_record_is_not_made_beside_an_unreadable_file() {
     let f = Fixture::new();
     f.put("a.md", "alpha\n");
     fs::write(
@@ -1057,8 +1079,9 @@ fn a_fresh_record_beside_an_unreadable_file_marks_nothing_folded() {
         "not a database ".repeat(400),
     )
     .unwrap();
-    upgrade::ready(f.data.path(), &f.vault(), now()).unwrap();
-    assert_eq!(folded(&f), Vec::<String>::new());
+    let err = upgrade::ready(f.data.path(), &f.vault(), now()).unwrap_err();
+    assert!(err.downcast_ref::<look::Refused>().is_some(), "{err:#}");
+    assert!(!f.data.path().join(files::BRAIN).exists());
 }
 
 #[test]
@@ -1210,7 +1233,7 @@ pub(crate) fn break_table(path: &Path, table: &str) {
 }
 
 /// Gives the database at `path` a table no fold reads and then breaks it.
-fn break_a_page(path: &Path) {
+pub(crate) fn break_a_page(path: &Path) {
     open(path)
         .execute_batch("CREATE TABLE bulk(x); INSERT INTO bulk VALUES (zeroblob(20000));")
         .unwrap();
@@ -2511,6 +2534,7 @@ fn stage_b(data: &Path, vault: &brain_note::Vault) -> anyhow::Result<()> {
             legacy: Some(VERDICTS),
         }],
     )
+    .map(drop)
 }
 
 fn retired(data: &Path) -> anyhow::Result<bool> {
@@ -2622,7 +2646,7 @@ fn everything(path: &Path) -> Vec<String> {
     out
 }
 
-fn is_stub(path: &Path) -> bool {
+pub(crate) fn is_stub(path: &Path) -> bool {
     let Ok(c) = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
     else {
         return false;
