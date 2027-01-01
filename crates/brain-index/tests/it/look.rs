@@ -60,7 +60,7 @@ type Plant = fn(&Fixture);
 
 #[test]
 fn a_folder_with_a_fault_is_refused_by_name_and_left_as_it_was() {
-    let cases: [(&str, &str, Plant); 11] = [
+    let cases: [(&str, &str, Plant); 14] = [
         ("junk", "not-a-database in store.db", |f| {
             put(f, files::STORE, &b"not a database ".repeat(400));
         }),
@@ -114,6 +114,35 @@ fn a_folder_with_a_fault_is_refused_by_name_and_left_as_it_was() {
                 "CREATE TABLE work_nodes(id); INSERT INTO work_nodes VALUES (1);",
             );
         }),
+        (
+            "junk work copy",
+            "not-a-database in work-copies/2.2026-12-02.db",
+            |f| {
+                put(f, "work-copies/1.2026-12-01.db", b"");
+                let junk = b"not a database ".repeat(400);
+                put(f, "work-copies/2.2026-12-02.db", &junk);
+            },
+        ),
+        (
+            "damaged work copy, empty graph",
+            "file-damaged in work-copies/1.2026-12-01.db",
+            |f| {
+                put(f, "work.db", b"");
+                fs::create_dir(f.data.path().join("work-copies")).unwrap();
+                let copy = "work-copies/1.2026-12-01.db";
+                sql(f, copy, "CREATE TABLE work_nodes(id);");
+                break_a_page(&f.data.path().join(copy));
+            },
+        ),
+        (
+            "junk work copy beside a set aside graph",
+            "not-a-database in work-copies/1.2026-12-01.db",
+            |f| {
+                put(f, "work.db.unreadable-1", b"junk");
+                let junk = b"not a database ".repeat(400);
+                put(f, "work-copies/1.2026-12-01.db", &junk);
+            },
+        ),
         ("work aside", "work-not-folded in work.db", |f| {
             put(f, "work.db.unreadable-1", b"junk");
         }),
@@ -268,7 +297,14 @@ fn a_store_of_any_mode_is_made_private_and_folded() {
 
 #[test]
 fn a_healthy_folder_of_an_earlier_release_is_folded() {
-    let cases: [(&str, Plant); 5] = [
+    let cases: [(&str, Plant); 6] = [
+        ("what is no work copy", |f| {
+            released(f, &fold::STORE);
+            put(f, "work-copies/1.2026-12-01.db", b"");
+            for name in [".DS_Store", "2.2026-12-02.db.tmp.1", "1.2026-12-01.db-wal"] {
+                put(f, &format!("work-copies/{name}"), b"cut short");
+            }
+        }),
         ("every record", |f| {
             for record in &RECORDS {
                 released(f, record);

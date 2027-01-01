@@ -171,18 +171,27 @@ fn gone(data: &Path, record: &Legacy<'_>) -> anyhow::Result<Option<Fault>> {
 }
 
 /// The work graph holds a record once it has a node, in its file or, with no graph there to read,
-/// in what stands in for it.
-fn of_work(data: &Path) -> anyhow::Result<Option<Fault>> {
+/// in what stands in for it. A copy that cannot be read may hold one, so it is a fault of its own.
+fn of_work(data: &Path) -> anyhow::Result<Vec<Fault>> {
+    let mut found = Vec::new();
     let (rows, place) = match read_any(data, WORK)? {
-        Held::Faulty(fault) => return Ok(Some(fault)),
+        Held::Faulty(fault) => return Ok(vec![fault]),
         Held::Records { conn, .. } => (nodes(&conn, WORK)?, WORK.to_string()),
-        Held::Stub => return Ok(None),
+        Held::Stub => return Ok(found),
         Held::Nothing => {
             let mut rows = 0;
             for copy in entries(&data.join(WORK_COPIES))? {
                 let name = format!("{WORK_COPIES}/{copy}");
-                if let Held::Records { conn, .. } = read_any(data, &name)? {
-                    rows += nodes(&conn, &name)?;
+                match read_any(data, &name)? {
+                    Held::Records { conn, .. } => rows += nodes(&conn, &name)?,
+                    // Another name is no copy: a log, or one a cut run left half made.
+                    Held::Faulty(fault) if copy.ends_with(".db") => {
+                        found.push(Fault {
+                            file: name,
+                            ..fault
+                        });
+                    }
+                    Held::Faulty(_) | Held::Nothing | Held::Stub => {}
                 }
             }
             let aside = work_aside();
@@ -192,15 +201,17 @@ fn of_work(data: &Path) -> anyhow::Result<Option<Fault>> {
                 .count();
             if aside > 0 {
                 let evidence = format!("no graph, {aside} set aside, {rows} nodes in copies");
-                return Ok(Some(Fault::new("work-not-folded", WORK, evidence)));
+                found.push(Fault::new("work-not-folded", WORK, evidence));
+                return Ok(found);
             }
             (rows, WORK_COPIES.to_string())
         }
     };
-    Ok((rows > 0).then(|| {
+    if rows > 0 {
         let evidence = format!("{rows} nodes, which this release cannot take yet");
-        Fault::new("work-not-folded", &place, evidence)
-    }))
+        found.push(Fault::new("work-not-folded", &place, evidence));
+    }
+    Ok(found)
 }
 
 fn nodes(conn: &Connection, file: &str) -> anyhow::Result<i64> {
