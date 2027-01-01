@@ -122,13 +122,13 @@ none
 
 **Interfaces:**
 - Produces: `pub struct ScriptNote { pub id: String, pub path: String, pub title: String, pub lines: Vec<String>, pub hash: String }`
-- Produces: `pub fn notes(dirs: &Dirs, config: &Config, vault: &Vault, folder: &str) -> anyhow::Result<Vec<ScriptNote>>`
+- Produces: `pub fn notes(dirs: &Dirs, config: &Config, vault: &Vault, folder: &str, asking: Option<&str>) -> anyhow::Result<Vec<ScriptNote>>`; `asking` is the tool's caller id, so the floors that hold it hold the script (Task 4: `run` passes it to `plugin-host`). Unit tests are in `notes.rs`, since no command reaches it before Task 4.
 
-- [ ] **Step 1:** Write failing tests: `a_no_ai_note_never_reaches_a_script`, `a_left_out_note_never_reaches_a_script`, `a_folder_lists_its_notes_and_no_others`.
-- [ ] **Step 2:** Run them; expect FAIL.
-- [ ] **Step 3:** Move the `read_out` closure of `cli::show` into a function both call, and read every file through it with the model audience. `show` keeps its behaviour, pinned by its existing tests. Notes are resolved through the index as `show` resolves them, so folder floors apply once switched on.
-- [ ] **Step 4:** Run `scripts/test.sh -p brain`; expect PASS.
-- [ ] **Step 5:** Commit `feat(plugins): a plugin reads notes by the door show uses`.
+- [x] **Step 1:** Write failing tests: `a_no_ai_note_never_reaches_a_script`, `a_left_out_note_never_reaches_a_script`, `a_folder_lists_its_notes_and_no_others`.
+- [x] **Step 2:** Run them; expect FAIL.
+- [x] **Step 3:** Move the `read_out` closure of `cli::show` into a function both call, and read every file through it with the model audience. `show` keeps its behaviour, pinned by its existing tests. Notes are resolved through the index as `show` resolves them, so folder floors apply once switched on.
+- [x] **Step 4:** Run `scripts/test.sh -p brain`; expect PASS.
+- [x] **Step 5:** Commit `feat(plugins): a plugin reads notes by the door show uses`.
 
 ### Task 4: The run
 

@@ -2374,27 +2374,29 @@ fn due(
     Ok(())
 }
 
+/// The words of the file at `path`, or none where the asker may not have them: for anyone but the
+/// person that is also a file brain cannot read out, since saying why names it. The bytes read out
+/// are what is judged, so what the index has not seen is met here.
+pub(crate) fn read_out(vault: &Vault, person: bool, path: &str) -> anyhow::Result<Option<String>> {
+    let rel = Path::new(path);
+    match vault.read(rel) {
+        Ok(text) => {
+            let may = person
+                || !held_from(&Split::parse(&text), Audience::Model)
+                    && vault.left_out(rel, &text).is_none();
+            Ok(may.then_some(text))
+        }
+        Err(why) if person => anyhow::bail!("cannot show {path}: {why:?}"),
+        Err(_) => Ok(None),
+    }
+}
+
 fn show(dirs: &Dirs, clock: &dyn Clock, target: &str, asking: Option<&str>) -> anyhow::Result<()> {
     let config = Config::load(dirs)?;
     let vault = Vault::open(&config.vault)?;
     let asker = callers::resolve(&dirs.data, asking, callers::at_terminal());
     let person = matches!(asker, callers::Asker::Person);
-    // The words of the file at `path`, or none where the asker may not have them: for anyone but
-    // the person that is also a file brain cannot read out, since saying why names it. The bytes
-    // read out are what is judged, so what the index has not seen is met here.
-    let read_out = |path: &str| -> anyhow::Result<Option<String>> {
-        let rel = Path::new(path);
-        match vault.read(rel) {
-            Ok(text) => {
-                let may = person
-                    || !held_from(&Split::parse(&text), Audience::Model)
-                        && vault.left_out(rel, &text).is_none();
-                Ok(may.then_some(text))
-            }
-            Err(why) if person => anyhow::bail!("cannot show {path}: {why:?}"),
-            Err(_) => Ok(None),
-        }
-    };
+    let read_out = |path: &str| read_out(&vault, person, path);
     // Why the person's note cannot be read is the answer, and no other file is looked for.
     let found = reader(dirs, &config, asking).and_then(|idx| {
         let (_, read) =

@@ -16,6 +16,9 @@ use serde::{Deserialize, Serialize};
 use crate::{daemon, extension, share};
 
 mod manifest;
+// Nothing calls it until the run is in.
+#[allow(dead_code)]
+mod notes;
 
 pub use manifest::Loaded;
 
