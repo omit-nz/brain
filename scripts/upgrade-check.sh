@@ -5,10 +5,10 @@
 #   upgrade-check.sh v0.14.1 <candidate brain>
 # The second form downloads that release for Linux and checks it against the SHA-256 pinned here.
 #
-# The release indexes two notes, loses one, is given a client and is told to read no past session.
-# The candidate must keep all four over two passes. Of a release from before brain.db two more things
-# are asked: the copies the candidate keeps of its files open in it again, and a folder with one
-# damaged file is refused and left as it was, byte for byte.
+# The release indexes two notes, loses one, is given a client and a work node, and is told to read no
+# past session. The candidate must keep all of it over two passes. Of a release from before brain.db
+# two more things are asked: the copies the candidate keeps of its files open in it again, and a
+# folder with one damaged file is refused and left as it was, byte for byte.
 # Writes only under a temporary folder. It writes the config itself, so no login item is made.
 # Needs python3, and curl for the second form.
 set -euo pipefail
@@ -99,11 +99,13 @@ PY
 
 # kept <home> <brain> <which brain, and when>: everything the release was told is there.
 kept() {
-  local id clients said
+  local id clients nodes said
   id=$(note_id "$1" "$2" "spare key") || fail "$3 does not find the note the release indexed"
   [ "$id" = "$before" ] || fail "$3 did not keep the release's record"
   clients=$(run "$1" "$2" clients) || fail "$3 cannot list the clients"
   grep -q '^kiln  *Kiln Works$' <<<"$clients" || fail "$3 lost the client"
+  nodes=$(run "$1" "$2" work open --all) || fail "$3 cannot list the work graph"
+  grep -q 'Mend the fence' <<<"$nodes" || fail "$3 lost the work node"
   said=$(run "$1" "$2" transcripts status) || fail "$3 cannot say whether past sessions are read"
   grep -q '^reading: off' <<<"$said" || fail "$3 reads past sessions, which were turned off"
   said=$(told "$1") || fail "$3 left a record that cannot be read"
@@ -127,6 +129,7 @@ before=$(note_id brain "$old" "spare key") || fail "the release does not find th
 deleted=$(note_id brain "$old" "old ladder") || fail "the release does not find the note to delete"
 [ "$before" != "$deleted" ] || fail "the release finds one note for both"
 run brain "$old" clients add kiln "Kiln Works"
+run brain "$old" work add "Mend the fence"
 run brain "$old" transcripts off
 rm "$work/vault/ladder.md"
 # A note missed once may be back: the second pass is what says it is gone.
@@ -155,7 +158,7 @@ kept brain "$new" "the candidate, after a second pass,"
 if [ -n "$before_brain_db" ]; then
   # Going back: the newest copy of each file under its old name, in a folder of its own.
   new_home back
-  for file in store.db hours.db transcripts.db activity.db; do
+  for file in store.db hours.db transcripts.db activity.db work.db; do
     # No folder at all is no copy, which the next line says.
     number=$(find "$work/brain/data/legacy-pre-brain-db" -name "$file.*" 2>/dev/null |
       sed -n 's/.*\.\([0-9][0-9]*\)$/\1/p' | sort -n | tail -n1) || true

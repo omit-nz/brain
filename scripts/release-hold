@@ -1,4 +1,3 @@
-work graph fold: work.db from 0.14.1 is carried into brain.db
 the daemon stays up when its start on an older folder fails
 brain doctor
 port from 0.14: brain uninstall

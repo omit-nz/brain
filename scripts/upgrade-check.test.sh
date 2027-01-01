@@ -24,6 +24,7 @@ OLD = {
     "hours.db": "CREATE TABLE clients(id, name)",
     "transcripts.db": "CREATE TABLE meta(key, value)",
     "activity.db": "CREATE TABLE gaps(asked)",
+    "work.db": "CREATE TABLE work_nodes(title)",
 }
 
 
@@ -62,9 +63,10 @@ def upgrade():
         elif fault == "crashes_on_damage":
             sys.exit(139)
         sys.exit(f"{damaged[0]} is damaged")
-    make("brain.db", OLD["store.db"], OLD["hours.db"], "CREATE TABLE session_meta(key, value)")
+    make("brain.db", OLD["store.db"], OLD["hours.db"], OLD["work.db"], "CREATE TABLE session_meta(key, value)")
     for file, table, to in [("store.db", "notes", "notes"), ("hours.db", "clients", "clients"),
-                            ("transcripts.db", "meta", "session_meta")]:
+                            ("transcripts.db", "meta", "session_meta"),
+                            ("work.db", "work_nodes", "work_nodes")]:
         if file not in damaged:
             for row in sql(file, f"SELECT * FROM {table}"):
                 sql("brain.db", f"INSERT INTO {to} VALUES ({', '.join('?' * len(row))})", *row)
@@ -81,6 +83,7 @@ def upgrade():
         "drops_record": "DELETE FROM notes WHERE here = 0",
         "brings_back": "UPDATE notes SET here = 1, gone_at = NULL",
         "gone_anew": "UPDATE notes SET gone_at = 'later' WHERE here = 0",
+        "loses_work": "DELETE FROM work_nodes",
     }
     if fault in once:
         sql("brain.db", once[fault])
@@ -106,7 +109,8 @@ def index():
                 make(file, table)
     elif kind == "since":
         if not (data / "brain.db").exists():
-            make("brain.db", OLD["store.db"], OLD["hours.db"], "CREATE TABLE session_meta(key, value)")
+            make("brain.db", OLD["store.db"], OLD["hours.db"], OLD["work.db"],
+                 "CREATE TABLE session_meta(key, value)")
     elif (data / "store.db").exists():
         upgrade()
     elif fault == "starts_once":
@@ -153,6 +157,11 @@ elif args == ["transcripts", "off"]:
 elif args == ["transcripts", "status"]:
     said = sql(sessions, f"SELECT value FROM {meta} WHERE key = 'switch'")
     print(f"reading: {said[0][0] if said else 'off'}, from a folder")
+elif args[:2] == ["work", "add"]:
+    sql("work.db" if kind == "release" else "brain.db", "INSERT INTO work_nodes VALUES (?)", args[2])
+elif args == ["work", "open", "--all"]:
+    for (title,) in sql("work.db" if kind == "release" else "brain.db", "SELECT title FROM work_nodes"):
+        print(title)
 elif args[0] == "gaps":
     sql("activity.db", "SELECT * FROM gaps")
 elif args[0] == "status" and fault == "no_status":
@@ -201,6 +210,7 @@ expect "a candidate that cannot embed fails" released unembedded "the candidate 
 expect "a candidate that loses the note fails" released forgets "does not find the note"
 expect "a candidate that reads the folder anew fails" released anew "did not keep the release's record"
 expect "a candidate that loses the client fails" released loses_client "the candidate lost the client"
+expect "a candidate that loses the work graph fails" released loses_work "the candidate lost the work node"
 expect "a candidate that reads past sessions fails" released reads_sessions "the candidate reads past sessions"
 expect "a candidate that drops the switch, though off is what it says, fails" released forgets_switch "past sessions: never told"
 expect "a candidate that drops the deleted note's record fails" released drops_record "the deleted note: no record"
@@ -213,6 +223,7 @@ expect "a store copy the release cannot open fails" released bad_copy_store.db "
 expect "a clients copy the release cannot open fails" released bad_copy_hours.db "cannot list the clients"
 expect "a sessions copy the release cannot open fails" released bad_copy_transcripts.db "cannot say whether past sessions are read"
 expect "an activity copy the release cannot open fails" released bad_copy_activity.db "does not open the copy of activity.db"
+expect "a work copy the release cannot open fails" released bad_copy_work.db "cannot list the work graph"
 expect "a candidate that takes a damaged folder fails" released takes_damage "does not refuse a folder with a damaged file"
 expect "a candidate that sets the damaged file aside fails" released sets_aside "changed the folder it refused"
 expect "a candidate that leaves a file behind fails" released leaves_a_file "changed the folder it refused"
