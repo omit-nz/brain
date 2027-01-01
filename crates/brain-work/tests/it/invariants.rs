@@ -34,7 +34,7 @@ struct Graph {
 fn graph() -> Graph {
     let data = crate::data();
     Graph {
-        work: Work::open_in(data.path()).unwrap(),
+        work: crate::open(data.path()).unwrap(),
         data,
     }
 }
@@ -555,7 +555,7 @@ fn show_reads_one_moment() {
     g.plant("menu", "queued");
     g.plant("opening", "queued");
     g.edge("menu", "serves", "opening");
-    let other = Work::open_in(g.data.path()).unwrap();
+    let other = crate::open(g.data.path()).unwrap();
     let other = std::sync::Mutex::new(other);
     let conn = g.conn();
     conn.create_scalar_function("meanwhile", 0, FunctionFlags::SQLITE_UTF8, move |_| {
@@ -602,7 +602,7 @@ fn a_failed_show_leaves_no_transaction_open() {
 fn show_reads_inside_a_callers_transaction() {
     let mut g = graph();
     g.plant("n", "queued");
-    let tx = g.work.conn().transaction().unwrap();
+    let tx = g.work.conn().unchecked_transaction().unwrap();
     tx.execute("UPDATE work_nodes SET title = 'mine'", [])
         .unwrap();
     assert_eq!(show(&tx, "n", NOW).unwrap().unwrap().node.title, "mine");
@@ -797,7 +797,7 @@ fn open_marks_a_blocked_node_with_no_post_or_a_past_follow_up() {
 #[test]
 fn the_work_store_is_never_made_by_opening_it() {
     let data = TempDir::new().unwrap();
-    let err = Work::open_in(data.path()).err().expect("no store, no work");
+    let err = crate::open(data.path()).err().expect("no store, no work");
     assert!(err.downcast_ref::<Updating>().is_some(), "{err:#}");
     assert!(!data.path().join(files::BRAIN).exists());
 }
@@ -1068,9 +1068,9 @@ fn a_release_logged_before_the_upgrade_is_undone_after_it() {
                      FROM work_nodes WHERE id = 'n')"#,
     );
     drop(db::open(&path, BRAIN_WORK_MIGRATIONS, Durability::Full).unwrap());
-    let mut work = Work::open_in(data.path()).unwrap();
+    let mut work = crate::open(data.path()).unwrap();
     let writer = Writer::Agent(Some("s1".into()));
-    brain_work::verbs::undo(work.conn(), writer, 2, &BatchId("b".into())).unwrap();
+    brain_work::verbs::undo(&mut work, writer, 2, &BatchId("b".into())).unwrap();
     let sql = "SELECT state || ':' || waits_on FROM work_nodes";
     assert_eq!(strings(work.conn(), sql), ["locked:"]);
 }

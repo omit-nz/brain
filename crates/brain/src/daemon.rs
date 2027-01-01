@@ -49,6 +49,7 @@ use crate::import::{self, Archive, Followed, Written};
 use crate::memory_trim::Trimmer;
 use crate::names_seen;
 use crate::out::terminal;
+use crate::room_guard::Guard;
 use crate::sessions;
 use crate::setup::resolved;
 use crate::share;
@@ -1975,9 +1976,10 @@ fn close_answered(
         vault: &vault,
         unread: RefCell::default(),
     };
-    let mut work = Work::open_in(&dirs.data)?;
+    let guard = Guard::load(&dirs.config, &dirs.data);
+    let mut work = Work::open_in(&dirs.data, Box::new(guard))?;
     let now_ms = clock.now().as_millisecond();
-    let swept = sweep(work.conn(), &rooms, now_ms)?;
+    let swept = sweep(&mut work, &rooms, now_ms)?;
     for (node, close) in swept.closes {
         match close {
             Ok(done) => {

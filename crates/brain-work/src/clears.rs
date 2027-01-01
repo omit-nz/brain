@@ -2,8 +2,8 @@
 //! read.
 
 use brain_index::records::{WriteError, Writer};
-use rusqlite::Connection;
 
+use crate::store::Work;
 use crate::verbs::{self, Outcome, answer_line};
 
 pub trait RoomPosts {
@@ -40,8 +40,9 @@ struct Waiting {
 
 /// Closes each node whose answer is posted, with the earliest that is. What waits is read before
 /// any room is, so a node changed while a room is read is stale and stays as it is.
-pub fn sweep(conn: &mut Connection, rooms: &dyn RoomPosts, now_ms: i64) -> anyhow::Result<Sweep> {
-    let waiting = conn
+pub fn sweep(work: &mut Work, rooms: &dyn RoomPosts, now_ms: i64) -> anyhow::Result<Sweep> {
+    let waiting = work
+        .conn
         .prepare(
             "SELECT c.node, n.version, c.room, c.author, c.since
                FROM work_clears c JOIN work_nodes n ON n.id = c.node
@@ -84,7 +85,7 @@ pub fn sweep(conn: &mut Connection, rooms: &dyn RoomPosts, now_ms: i64) -> anyho
             };
             // Search leaves copies out, so a copy is named by its original.
             let evidence = format!("room:{}", answer.copy_of.as_ref().unwrap_or(&answer.uuid));
-            let close = verbs::done(conn, Writer::Daemon, now_ms, &w.node, w.version, &evidence);
+            let close = verbs::done(work, Writer::Daemon, now_ms, &w.node, w.version, &evidence);
             swept.closes.push((w.node.clone(), close));
         }
     }

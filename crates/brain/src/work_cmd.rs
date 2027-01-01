@@ -15,10 +15,11 @@ use rusqlite::Connection;
 
 use crate::config::Config;
 use crate::out::{one_line, terminal};
+use crate::room_guard::Guard;
 use crate::{callers, push, room, scheduled};
 
 /// The author of the posts that nudge.
-const AUTHOR: &str = "brain work";
+pub(crate) const AUTHOR: &str = "brain work";
 
 #[derive(Subcommand)]
 pub(crate) enum Action {
@@ -170,16 +171,16 @@ fn by_hand() -> String {
 pub(crate) fn run(dirs: &Dirs, now: Timestamp, action: Action) -> anyhow::Result<()> {
     let tz = TimeZone::system();
     let now_ms = now.as_millisecond();
-    let mut work = Work::open_in(&dirs.data)?;
-    let conn = work.conn();
+    let guard = Guard::load(&dirs.config, &dirs.data);
+    let mut work = Work::open_in(&dirs.data, Box::new(guard))?;
     let outcome = match action {
         Action::Show { node } => {
-            let view = show(conn, &node, now_ms)?;
+            let view = show(work.conn(), &node, now_ms)?;
             let view = view.with_context(|| format!("there is no node {node}"))?;
-            return print_node(conn, &view, &tz);
+            return print_node(work.conn(), &view, &tz);
         }
         Action::Open { owner, all: _ } => {
-            return print_open(conn, owner.as_deref(), now_ms, &tz);
+            return print_open(work.conn(), owner.as_deref(), now_ms, &tz);
         }
         Action::Add {
             title,
@@ -187,7 +188,7 @@ pub(crate) fn run(dirs: &Dirs, now: Timestamp, action: Action) -> anyhow::Result
             due,
             claim,
         } => verbs::add(
-            conn,
+            &mut work,
             writer(),
             now_ms,
             &title,
@@ -200,7 +201,7 @@ pub(crate) fn run(dirs: &Dirs, now: Timestamp, action: Action) -> anyhow::Result
             claim,
             waits_for,
         } => verbs::lock(
-            conn,
+            &mut work,
             writer(),
             now_ms,
             &on.node,
@@ -208,9 +209,9 @@ pub(crate) fn run(dirs: &Dirs, now: Timestamp, action: Action) -> anyhow::Result
             claim.claim(&tz)?,
             &waits_for,
         )?,
-        Action::Release(on) => verbs::release(conn, writer(), now_ms, &on.node, on.version)?,
+        Action::Release(on) => verbs::release(&mut work, writer(), now_ms, &on.node, on.version)?,
         Action::Start { on, claim } => verbs::start(
-            conn,
+            &mut work,
             writer(),
             now_ms,
             &on.node,
@@ -226,9 +227,9 @@ pub(crate) fn run(dirs: &Dirs, now: Timestamp, action: Action) -> anyhow::Result
         } => {
             // Both are checked before the write, so what cannot be held blocks nothing.
             let at = scheduled::parse_at(&follow_up, now, &tz)?;
-            room::check_room(&follow_up_room)?;
+            check_room(&follow_up_room)?;
             verbs::block(
-                conn,
+                &mut work,
                 writer(),
                 now_ms,
                 &on.node,
@@ -243,12 +244,19 @@ pub(crate) fn run(dirs: &Dirs, now: Timestamp, action: Action) -> anyhow::Result
                 },
             )?
         }
-        Action::Unblock(on) => verbs::unblock(conn, writer(), now_ms, &on.node, on.version)?,
+        Action::Unblock(on) => verbs::unblock(&mut work, writer(), now_ms, &on.node, on.version)?,
         Action::Await { on, room, author } => {
-            room::check_room(&room)?;
+            check_room(&room)?;
             room::check_name(&author)?;
-            let outcome =
-                verbs::wait_for(conn, writer(), now_ms, &on.node, on.version, &room, &author)?;
+            let outcome = verbs::wait_for(
+                &mut work,
+                writer(),
+                now_ms,
+                &on.node,
+                on.version,
+                &room,
+                &author,
+            )?;
             print_wrote(&outcome);
             println!("answer with: {}", verbs::answer_line(&outcome.node));
             return Ok(());
@@ -264,18 +272,18 @@ pub(crate) fn run(dirs: &Dirs, now: Timestamp, action: Action) -> anyhow::Result
                 }
                 None => by_hand(),
             };
-            verbs::done(conn, writer(), now_ms, &on.node, on.version, &evidence)?
+            verbs::done(&mut work, writer(), now_ms, &on.node, on.version, &evidence)?
         }
-        Action::Drop(on) => verbs::drop_node(conn, writer(), now_ms, &on.node, on.version)?,
+        Action::Drop(on) => verbs::drop_node(&mut work, writer(), now_ms, &on.node, on.version)?,
         Action::Link { on, serves, blocks } => {
             let (kind, to) = match (&serves, &blocks) {
                 (Some(to), _) => ("serves", to),
                 (None, Some(to)) => ("blocks", to),
                 (None, None) => anyhow::bail!("give --serves or --blocks"),
             };
-            verbs::link(conn, writer(), now_ms, &on.node, on.version, kind, to)?
+            verbs::link(&mut work, writer(), now_ms, &on.node, on.version, kind, to)?
         }
-        Action::Undo { batch } => verbs::undo(conn, writer(), now_ms, &BatchId(batch))?,
+        Action::Undo { batch } => verbs::undo(&mut work, writer(), now_ms, &BatchId(batch))?,
     };
     print_wrote(&outcome);
     // The write is in, so neither of these can fail it.
@@ -283,11 +291,21 @@ pub(crate) fn run(dirs: &Dirs, now: Timestamp, action: Action) -> anyhow::Result
         warn(&format!("a follow-up post was not cancelled: {why:#}"));
     }
     if let (Some(followup), Some(version)) = (&outcome.followup, outcome.version)
-        && let Err(why) = hold(dirs, conn, now, &tz, followup, version)
+        && let Err(why) = hold(dirs, work.conn(), now, &tz, followup, version)
     {
         warn(&format!("follow-up not scheduled: {why:#}"));
     }
     Ok(())
+}
+
+/// `room::check_room`, not repeating what was typed, which may be a listed name.
+fn check_room(name: &str) -> anyhow::Result<()> {
+    room::check_room(name).map_err(|_| {
+        anyhow::anyhow!(
+            "that is not a room name: 1 to 40 lowercase letters, digits and dashes, starting with \
+             a letter or digit"
+        )
+    })
 }
 
 fn warn(said: &str) {

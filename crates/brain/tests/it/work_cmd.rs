@@ -824,3 +824,135 @@ fn the_upgrade_that_remakes_the_nodes_leaves_a_copy_of_them_as_they_were() {
     assert!(declared.iter().any(|s| s == "0002_waits"), "{declared:?}");
     assert_eq!(rows.len(), before.1.len());
 }
+
+/// Guards one room with a list of one name, which the graph refuses in no room's case.
+fn listing(h: &Home) -> PathBuf {
+    let list = h.home.path().join("config/names.txt");
+    fs::write(&list, "Zorblat\n").unwrap();
+    let guard = format!(
+        "guarded = ['bot-inbox']\nnames_lists = ['{}']\n",
+        list.display()
+    );
+    fs::write(h.home.path().join("config/rooms-guard.toml"), guard).unwrap();
+    list
+}
+
+fn nodes(h: &Home) -> i64 {
+    let sql = "SELECT count(*) FROM work_nodes";
+    db(h).query_row(sql, [], |r| r.get(0)).unwrap()
+}
+
+#[test]
+fn work_refuses_a_listed_name_and_never_says_it() {
+    let h = home();
+    let node = add(&h, "print the menu", "sam");
+    listing(&h);
+    let v = version(&h, &node);
+    let on: &[&str] = &[&node, "--version", &v];
+    let tries: [Vec<&str>; 6] = [
+        vec!["add", "print the Zorblat menu"],
+        vec!["add", "print the menu", "--owner", "Zorblat"],
+        [
+            &["await"][..],
+            on,
+            &["--room", "zorblat", "--author", "noor"],
+        ]
+        .concat(),
+        [
+            &["await"][..],
+            on,
+            &["--room", "review", "--author", "Zorblat"],
+        ]
+        .concat(),
+        [&["link"][..], on, &["--blocks", "Zorblat"]].concat(),
+        [&["start"][..], on, &["--target", "the Zorblat menu"]].concat(),
+    ];
+    for args in &tries {
+        let said = refused(&h, args);
+        assert!(
+            said.contains("refused: names a client in "),
+            "{args:?}: {said}"
+        );
+        assert!(!said.to_lowercase().contains("zorblat"), "{args:?}: {said}");
+    }
+    // Refused for their form, before any list is asked.
+    for args in [
+        [
+            &["await"][..],
+            on,
+            &["--room", "Zorblat", "--author", "noor"],
+        ]
+        .concat(),
+        [&["done"][..], on, &["--evidence", "Zorblat"]].concat(),
+    ] {
+        let said = refused(&h, &args);
+        assert!(!said.to_lowercase().contains("zorblat"), "{args:?}: {said}");
+    }
+    assert_eq!(nodes(&h), 1);
+    assert_eq!(version(&h, &node), v);
+}
+
+#[test]
+fn work_stores_nothing_while_a_name_list_cannot_be_read() {
+    let h = home();
+    fs::remove_file(listing(&h)).unwrap();
+    let said = refused(&h, &["add", "print the menu"]);
+    assert!(said.contains("refused: a list of "), "{said}");
+    assert_eq!(nodes(&h), 0);
+}
+
+/// A started node of an owner whose name no list holds yet.
+fn owned_before_listing(h: &Home) -> String {
+    let node = step(h, "print the menu", "Zorblat");
+    change(h, "start", &node, &[]);
+    node
+}
+
+/// Blocks `node`, to ask again at `SOON` in a room the guard file does not name.
+fn block_in_review(h: &Home, node: &str) -> String {
+    let v = version(h, node);
+    let mut args = vec!["block", node, "--version", &v];
+    args.extend(["--class", "tooling_access", "--by", "no printer"]);
+    args.extend(["--follow-up", SOON, "--follow-up-room", "review"]);
+    let out = run_at(h, ME, NOW, &args);
+    assert!(out.status.success(), "{out:?}");
+    String::from_utf8(out.stderr).unwrap()
+}
+
+#[test]
+fn a_follow_up_naming_a_name_listed_since_is_not_held() {
+    let h = home();
+    let node = owned_before_listing(&h);
+    listing(&h);
+    let said = block_in_review(&h, &node);
+    assert!(
+        said.contains("follow-up not scheduled: refused: names a client in "),
+        "{said}"
+    );
+    assert!(!said.to_lowercase().contains("zorblat"), "{said}");
+    assert_eq!(held(&h), 0);
+}
+
+#[test]
+fn a_held_follow_up_naming_a_name_listed_since_is_not_posted() {
+    let h = home();
+    let node = owned_before_listing(&h);
+    block_in_review(&h, &node);
+    assert_eq!(held(&h), 1);
+    listing(&h);
+    let d = Daemon::start_at(
+        &h,
+        "2026-11-27T09:00:00Z",
+        &[("BRAIN_TEST_SCHEDULED_EVERY_MS", "100")],
+    );
+    let refused = || d.stderr().contains("refused: names a client in ");
+    until(
+        "the follow-up looked at",
+        || refused() || held(&h) == 0,
+        || d.stderr(),
+    );
+    assert!(refused(), "{}", d.stderr());
+    assert_eq!(held(&h), 1);
+    let posted = fs::read_dir(h.vault.path().join("rooms/review")).map_or(0, |d| d.count());
+    assert_eq!(posted, 0);
+}

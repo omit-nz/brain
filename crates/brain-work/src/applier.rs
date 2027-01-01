@@ -6,20 +6,30 @@ use rusqlite::{Connection, ErrorCode, OptionalExtension, Transaction, params};
 use serde_json::Value;
 use uuid::Uuid;
 
+use crate::store::Names;
+
 /// The `record_kind` of a node.
 pub(crate) const KIND: &str = "work";
 
 /// The blocker classes that name a node. The others give a reason.
 pub(crate) const NODE_CLASSES: [&str; 3] = ["owner_decision", "external_wait", "dependency"];
 
-/// Holds one write: a verb makes a new one each time.
+/// What a verb was given beside the words it sets on a node.
 #[derive(Default)]
-pub(crate) struct WorkApplier {
-    pub now_ms: i64,
+pub(crate) struct Given {
     /// The far end of the edge a `link` or a `block` names.
     pub other: Option<String>,
     /// What closed the node a `done` was called on.
     pub evidence: String,
+    /// The room a `block` asks again in.
+    pub room: String,
+}
+
+/// Holds one write: a verb makes a new one each time.
+pub(crate) struct WorkApplier<'a> {
+    names: &'a dyn Names,
+    now_ms: i64,
+    given: Given,
     /// Each node written and the version it was left at, none if it was removed, in write order.
     pub left: Vec<(String, Option<i64>)>,
     /// The held post of each node taken out of `blocked`.
@@ -103,6 +113,12 @@ fn says_a_wait(wait: &str) -> bool {
         && !wait.chars().any(|c| c.is_control() && !c.is_whitespace())
 }
 
+/// `text` of a node on one line, for a post: a node written before these had to be one line may
+/// hold more.
+pub(crate) fn one_line(text: &str) -> String {
+    text.replace(char::is_control, " ")
+}
+
 /// What the tables ask of `node` that it does not have.
 fn lacks(id: &str, node: &Value) -> String {
     match node["state"].as_str().unwrap_or_default() {
@@ -117,7 +133,47 @@ fn lacks(id: &str, node: &Value) -> String {
     }
 }
 
-impl WorkApplier {
+impl<'a> WorkApplier<'a> {
+    pub fn new(names: &'a dyn Names, now_ms: i64, given: Given) -> WorkApplier<'a> {
+        WorkApplier {
+            names,
+            now_ms,
+            given,
+            left: Vec::new(),
+            cancel_follow_ups: Vec::new(),
+        }
+    }
+
+    /// Refuses a listed name in the words this write sets on a node, or was given beside it. Words
+    /// it leaves as they were are not asked: a name listed after they were written must not keep a
+    /// node from being finished or dropped.
+    fn refuse_names(&self, before: &Value, after: &Value) -> Result<(), WriteError> {
+        let on_node = [
+            "title",
+            "owner",
+            "target",
+            "done_check",
+            "blocker_ref",
+            "follow_up_room",
+            "waits_on_text",
+        ]
+        .map(|k| (&before[k], &after[k]));
+        let waits_on = ["room", "author"].map(|k| (&before["waits_on"][k], &after["waits_on"][k]));
+        let said: Vec<&str> = (on_node.into_iter().chain(waits_on))
+            .filter(|(was, is)| was != is)
+            .filter_map(|(_, is)| is.as_str())
+            .chain([
+                self.given.evidence.as_str(),
+                self.given.room.as_str(),
+                // One that is no node is repeated in the refusal for that.
+                self.given.other.as_deref().unwrap_or_default(),
+            ])
+            .collect();
+        self.names
+            .refuse(&said)
+            .map_err(|why| WriteError::Refused(format!("{why:#}")))
+    }
+
     /// Refuses the verb on the node it was called on, `node` before the change and `after` it.
     fn may(
         &self,
@@ -151,7 +207,7 @@ impl WorkApplier {
                 "name what {id} waits for, in plain text, to lock it"
             )));
         }
-        if let Some(other) = &self.other {
+        if let Some(other) = &self.given.other {
             let why = match read(tx, other)? {
                 _ if other == id => format!("{id} cannot wait on itself or be part of itself"),
                 None => format!("there is no node {other}"),
@@ -191,7 +247,7 @@ impl WorkApplier {
     }
 }
 
-impl Applier for WorkApplier {
+impl Applier for WorkApplier<'_> {
     fn handles(&self, record_kind: &str) -> bool {
         record_kind == KIND
     }
@@ -214,6 +270,18 @@ impl Applier for WorkApplier {
         let id = &change.record;
         let held = |body: &Option<String>| body.as_deref().map_or(Ok(Value::Null), parse);
         let (before, after) = (held(&change.before)?, held(&change.after)?);
+        self.refuse_names(&before, &after)?;
+        // Both are in the posts about the node, which they must not add a line to.
+        for word in ["owner", "blocker_ref"] {
+            let said = after[word].as_str().unwrap_or_default();
+            if after[word] != before[word] && said.contains(char::is_control) {
+                return Err(WriteError::Refused(
+                    "an owner, and what a node is blocked on, is one line with no control \
+                     characters"
+                        .into(),
+                ));
+            }
+        }
         if batch.undoes.is_none() && self.left.is_empty() {
             self.may(tx, change, &before, &after)?;
         }
@@ -333,7 +401,11 @@ impl Applier for WorkApplier {
                     after["state"].as_str(),
                     before["blocker_class"].as_str(),
                     self.now_ms,
-                    if closed { self.evidence.as_str() } else { "" },
+                    if closed {
+                        self.given.evidence.as_str()
+                    } else {
+                        ""
+                    },
                     batch.id.0,
                 ],
             )?;
@@ -454,6 +526,18 @@ mod tests {
     use super::*;
     use crate::BRAIN_WORK_MIGRATIONS;
 
+    struct AnyName;
+
+    impl Names for AnyName {
+        fn refuse(&self, _: &[&str]) -> anyhow::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn applier() -> WorkApplier<'static> {
+        WorkApplier::new(&AnyName, 0, Given::default())
+    }
+
     /// Only `add` and an undo insert a node, each with a whole body, so a direct call is what
     /// reaches this: a body with no wait is not read as one that waits for nothing.
     #[test]
@@ -480,7 +564,7 @@ mod tests {
             before: None,
             after: Some(body.to_string()),
         };
-        let mut applier = WorkApplier::default();
+        let mut applier = applier();
         let done = applier.apply(&tx, &batch, &add("unnamed", &body));
         assert!(matches!(done, Err(WriteError::Refused(_))), "{done:?}");
         assert_eq!(read(&tx, "unnamed").unwrap(), None);
@@ -531,7 +615,7 @@ mod tests {
             Some(" \n ".into()),
             Some("\u{b}".into()),
         ] {
-            let done = WorkApplier::default().apply(&tx, &batch, &lock(wait.clone()));
+            let done = applier().apply(&tx, &batch, &lock(wait.clone()));
             let Err(WriteError::Refused(said)) = done else {
                 panic!("{wait:?}: {done:?}");
             };
@@ -540,7 +624,7 @@ mod tests {
             assert_eq!(read(&tx, "n").unwrap().as_ref(), Some(&before));
         }
         let named = lock(Some("the proof".into()));
-        WorkApplier::default().apply(&tx, &batch, &named).unwrap();
+        applier().apply(&tx, &batch, &named).unwrap();
     }
 
     /// The door compares versions before it calls `apply`, so only a direct call reaches these.
@@ -569,7 +653,7 @@ mod tests {
                 before: Some(now.body.clone()),
                 after,
             };
-            let mut applier = WorkApplier::default();
+            let mut applier = applier();
             let done = applier.apply(&tx, &batch, &change);
             let Err(WriteError::Stale {
                 record, current, ..

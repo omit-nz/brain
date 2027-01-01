@@ -1,4 +1,5 @@
-//! The rooms that must not see a client's name, and the lists that say which names those are:
+//! The rooms that must not see a client's name, and the lists that say which names those are,
+//! which the work graph must hold in no room's case:
 //! `rooms-guard.toml` beside the config, and the sources of `names.toml` when that is there too.
 //! It is a file of its own because a release that does not
 //! know a key of `config.toml` drops it when it saves one, which would switch the guard off.
@@ -187,6 +188,12 @@ impl Guard {
     /// it, never the word and never a folder a `*` stands for: the poster may be the very reader
     /// the room is kept from.
     pub fn check(&self, room: &str, said: &[&str]) -> anyhow::Result<()> {
+        self.judge(Some(room), said)
+    }
+
+    /// `check` for `room`, or with none for the work graph, which no room's being unguarded
+    /// excuses.
+    fn judge(&self, room: Option<&str>, said: &[&str]) -> anyhow::Result<()> {
         let rules = match &self.0 {
             State::Open => return Ok(()),
             State::Broken(why) => bail!("refused: {why}"),
@@ -197,7 +204,7 @@ impl Guard {
         if rules.names_lists.is_empty() && !there {
             bail!("refused: {FILE} cannot be used: {EMPTY}");
         }
-        if !rules.guards(room) {
+        if room.is_some_and(|room| !rules.guards(room)) {
             return Ok(());
         }
         let said = Said::new(said).map_err(|why| anyhow!("refused: {why}"))?;
@@ -237,6 +244,12 @@ impl Guard {
             }
         }
         Ok(())
+    }
+}
+
+impl brain_work::Names for Guard {
+    fn refuse(&self, said: &[&str]) -> anyhow::Result<()> {
+        self.judge(None, said)
     }
 }
 

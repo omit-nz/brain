@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use anyhow::Context;
 use brain_note::{COPY_OF, SUPERSEDES, Vault, mark};
 use brain_platform::fs::{Lock, Privacy, create_dir_private, create_new, is_folder, write_atomic};
+use brain_work::Names;
 use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
@@ -19,6 +20,7 @@ use crate::config::Config;
 use crate::out::terminal;
 use crate::room::{self, Draft, Kind, POSTED_IN};
 use crate::room_guard::Guard;
+use crate::work_cmd;
 
 /// The folder of held posts, under brain's data folder.
 pub(crate) const HELD: &str = "room-scheduled";
@@ -168,6 +170,7 @@ pub(crate) fn schedule(
     tz: &TimeZone,
     ask: &Ask,
 ) -> anyhow::Result<(Held, Option<String>)> {
+    refuse_listed(guard, ask.room, ask.author, ask.text, ask.title)?;
     // Before anything is added to it.
     anyhow::ensure!(!ask.text.trim().is_empty(), "a post is empty");
     room::check_room(ask.room)?;
@@ -230,6 +233,21 @@ pub(crate) fn schedule(
     create_new(data, &held_file(&id), &bytes, Privacy::Private)
         .with_context(|| format!("writing {}", data.join(held_file(&id)).display()))?;
     Ok((held, unreached))
+}
+
+/// A post about a node is refused a listed name in whatever room it goes, when it is held and
+/// again when it is due: a node's words may hold one listed since they were stored.
+fn refuse_listed(
+    guard: &Guard,
+    room: &str,
+    author: &str,
+    text: &str,
+    title: Option<&str>,
+) -> anyhow::Result<()> {
+    if author != work_cmd::AUTHOR {
+        return Ok(());
+    }
+    guard.refuse(&[room, author, text, title.unwrap_or_default()])
 }
 
 /// Every held post, soonest first; one that cannot be read comes after them all, as its file's
@@ -370,6 +388,9 @@ fn post_one(
         brain_platform::fs::remove(&file).map_err(|e| format!("removing its file: {e}"))?;
         return Ok(false);
     }
+    let title = held.title.as_deref();
+    refuse_listed(&config.guard, &held.room, &held.author, &held.text, title)
+        .map_err(|e| format!("{e:#}"))?;
     let late = now.duration_since(held.at) > LATE_AFTER;
     let (text, keys) = draft(held, late, tz);
     let author = format!("{}{SUFFIX}", held.author);

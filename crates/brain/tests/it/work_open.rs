@@ -12,7 +12,7 @@ use brain_index::records::{WriteError, Writer};
 use brain_work::clears::{RoomPost, RoomPosts, Sweep, sweep};
 use brain_work::open::{OpenList, open_for};
 use brain_work::verbs::{self, Blocker, Claim, FollowUp, Outcome};
-use brain_work::{BRAIN_WORK_MIGRATIONS, Work};
+use brain_work::{BRAIN_WORK_MIGRATIONS, Names, Work};
 use rusqlite::{Connection, OptionalExtension};
 use serde_json::json;
 use tempfile::TempDir;
@@ -30,6 +30,19 @@ const ROOM: &str = "review";
 /// What every locked node here waits for. It has what a reply must escape and put on one line.
 const WAIT: &str = "the <printer>\nproof";
 
+/// No list of names: the test that is about one is the daemon's, which reads its own.
+struct AnyName;
+
+impl Names for AnyName {
+    fn refuse(&self, _: &[&str]) -> anyhow::Result<()> {
+        Ok(())
+    }
+}
+
+fn open_work(data: &Path) -> Work {
+    Work::open_in(data, Box::new(AnyName)).unwrap()
+}
+
 struct Graph {
     work: Work,
     /// Held while the test runs, for a graph that is not in a `Home`.
@@ -43,7 +56,7 @@ fn graph() -> Graph {
     make(data.path(), BRAIN_WORK_MIGRATIONS);
     fs::write(data.path().join(files::BRAIN_MADE), "").unwrap();
     Graph {
-        work: Work::open_in(data.path()).unwrap(),
+        work: open_work(data.path()),
         data: Some(data),
     }
 }
@@ -62,27 +75,27 @@ fn version(conn: &Connection, id: &str) -> i64 {
 }
 
 /// A locked node of `owner`.
-fn step(conn: &mut Connection, owner: &str, title: &str) -> String {
+fn step(work: &mut Work, owner: &str, title: &str) -> String {
     let claim = Claim {
         owner: Some(owner),
         target: Some("the bakery menu"),
         target_date: Some(NOW + 86_400_000),
         done_check: Some("the menu is printed"),
     };
-    let id = verbs::add(conn, me(), NOW, title, None, None, claim)
+    let id = verbs::add(work, me(), NOW, title, None, None, claim)
         .unwrap()
         .node;
-    verbs::lock(conn, me(), NOW, &id, 0, Claim::default(), WAIT).unwrap();
+    verbs::lock(work, me(), NOW, &id, 0, Claim::default(), WAIT).unwrap();
     id
 }
 
-fn await_in(conn: &mut Connection, id: &str, room: &str) -> Outcome {
-    let at = version(conn, id);
-    verbs::wait_for(conn, me(), NOW, id, at, room, "noor").unwrap()
+fn await_in(work: &mut Work, id: &str, room: &str) -> Outcome {
+    let at = version(work.conn(), id);
+    verbs::wait_for(work, me(), NOW, id, at, room, "noor").unwrap()
 }
 
-fn block_on(conn: &mut Connection, id: &str, decision: &str) {
-    let at = version(conn, id);
+fn block_on(work: &mut Work, id: &str, decision: &str) {
+    let at = version(work.conn(), id);
     let on = Blocker {
         class: "owner_decision",
         by: decision,
@@ -91,28 +104,28 @@ fn block_on(conn: &mut Connection, id: &str, decision: &str) {
         at_ms: LATER + 86_400_000,
         room: ROOM,
     };
-    verbs::block(conn, me(), NOW, id, at, on, ask_again).unwrap();
+    verbs::block(work, me(), NOW, id, at, on, ask_again).unwrap();
 }
 
-fn finish(conn: &mut Connection, id: &str, evidence: &str) {
-    let at = version(conn, id);
-    verbs::done(conn, me(), NOW, id, at, evidence).unwrap();
+fn finish(work: &mut Work, id: &str, evidence: &str) {
+    let at = version(work.conn(), id);
+    verbs::done(work, me(), NOW, id, at, evidence).unwrap();
 }
 
 impl Graph {
-    fn conn(&mut self) -> &mut Connection {
+    fn conn(&mut self) -> &Connection {
         self.work.conn()
     }
 
     /// A locked node of Noor's that an answer of hers in `ROOM` closes.
     fn waiting(&mut self, title: &str) -> String {
-        let id = step(self.conn(), "noor", title);
-        await_in(self.conn(), &id, ROOM);
+        let id = step(&mut self.work, "noor", title);
+        await_in(&mut self.work, &id, ROOM);
         id
     }
 
     fn sweep(&mut self, rooms: &dyn RoomPosts) -> Sweep {
-        sweep(self.conn(), rooms, LATER).unwrap()
+        sweep(&mut self.work, rooms, LATER).unwrap()
     }
 
     fn state(&mut self, id: &str) -> String {
@@ -322,9 +335,9 @@ fn post_before_since_clears_nothing() {
 fn a_post_between_two_waits_clears_the_first_alone() {
     let mut g = graph();
     let first = g.waiting("choose the cover");
-    let second = step(g.conn(), "noor", "choose the paper");
+    let second = step(&mut g.work, "noor", "choose the paper");
     let at = version(g.conn(), &second);
-    verbs::wait_for(g.conn(), me(), NOW + 5_000, &second, at, ROOM, "noor").unwrap();
+    verbs::wait_for(&mut g.work, me(), NOW + 5_000, &second, at, ROOM, "noor").unwrap();
     let both = RoomPost {
         text: format!(
             "{}\n{}",
@@ -356,7 +369,7 @@ fn post_naming_no_node_clears_nothing() {
 fn post_naming_another_node_clears_nothing() {
     let mut g = graph();
     let id = g.waiting("choose the cover");
-    let other = step(g.conn(), "noor", "choose the paper");
+    let other = step(&mut g.work, "noor", "choose the paper");
     g.leaves_open(&id, vec![answer(&other)]);
     assert_eq!(g.state(&other), "locked", "it waits for no answer");
 }
@@ -393,8 +406,8 @@ fn post_synced_late_with_an_old_time_is_seen() {
 #[test]
 fn a_copy_is_named_by_the_post_it_copies() {
     let mut g = graph();
-    let id = step(g.conn(), "noor", "choose the cover");
-    await_in(g.conn(), &id, "lane-sam");
+    let id = step(&mut g.work, "noor", "choose the cover");
+    await_in(&mut g.work, &id, "lane-sam");
     let copy = RoomPost {
         uuid: "p2".into(),
         copy_of: Some("p1".into()),
@@ -409,7 +422,7 @@ fn a_copy_is_named_by_the_post_it_copies() {
 fn queued_node_with_a_clears_row_is_refused_and_the_next_node_still_closes() {
     let mut g = graph();
     let queued = verbs::add(
-        g.conn(),
+        &mut g.work,
         me(),
         NOW,
         "choose the cover",
@@ -443,16 +456,16 @@ fn queued_node_with_a_clears_row_is_refused_and_the_next_node_still_closes() {
 #[test]
 fn an_answer_for_a_node_with_an_open_blocker_closes_it_only_after_the_blocker_closes() {
     let mut g = graph();
-    let paper = step(g.conn(), "sam", "choose the paper");
-    let cover = step(g.conn(), "noor", "choose the cover");
+    let paper = step(&mut g.work, "sam", "choose the paper");
+    let cover = step(&mut g.work, "noor", "choose the cover");
     let at = version(g.conn(), &paper);
-    verbs::link(g.conn(), me(), NOW, &paper, at, "blocks", &cover).unwrap();
-    await_in(g.conn(), &cover, ROOM);
+    verbs::link(&mut g.work, me(), NOW, &paper, at, "blocks", &cover).unwrap();
+    await_in(&mut g.work, &cover, ROOM);
     let posts = rooms(ROOM, vec![answer(&cover)]);
     let said = refused(&g.sweep(&posts), &cover);
     assert!(said.contains(&paper), "{said}");
     assert_eq!(g.state(&cover), "locked");
-    finish(g.conn(), &paper, "adapter:shop:7");
+    finish(&mut g.work, &paper, "adapter:shop:7");
     assert_eq!(closed(&g.sweep(&posts)), [cover.as_str()]);
     assert_eq!(g.state(&cover), "done");
 }
@@ -509,18 +522,18 @@ fn a_block_made_while_the_room_is_read_is_not_closed() {
     }
     impl RoomPosts for Blocks {
         fn posts_since(&self, _: &str, _: i64) -> anyhow::Result<Vec<RoomPost>> {
-            block_on(self.work.borrow_mut().conn(), &self.id, &self.decision);
+            block_on(&mut self.work.borrow_mut(), &self.id, &self.decision);
             Ok(vec![answer(&self.id)])
         }
     }
     let mut g = graph();
-    let id = step(g.conn(), "sam", "print the menu");
-    let decision = step(g.conn(), "noor", "choose the cover");
+    let id = step(&mut g.work, "sam", "print the menu");
+    let decision = step(&mut g.work, "noor", "choose the cover");
     let at = version(g.conn(), &id);
-    verbs::start(g.conn(), me(), NOW, &id, at, Claim::default()).unwrap();
-    await_in(g.conn(), &id, ROOM);
+    verbs::start(&mut g.work, me(), NOW, &id, at, Claim::default()).unwrap();
+    await_in(&mut g.work, &id, ROOM);
     let meanwhile = Blocks {
-        work: RefCell::new(Work::open_in(g.data.as_ref().unwrap().path()).unwrap()),
+        work: RefCell::new(open_work(g.data.as_ref().unwrap().path())),
         id: id.clone(),
         decision,
     };
@@ -539,11 +552,11 @@ fn undone_event_close_is_not_closed_again_by_the_sweep() {
     let posts = rooms(ROOM, vec![answer(&id)]);
     let swept = g.sweep(&posts);
     let batch = swept.closes[0].1.as_ref().unwrap().batch.clone();
-    verbs::undo(g.conn(), Writer::Person, LATER, &batch).unwrap();
+    verbs::undo(&mut g.work, Writer::Person, LATER, &batch).unwrap();
     g.leaves_open(&id, vec![answer(&id)]);
     // Waited for anew, only a post made after that counts.
     let at = version(g.conn(), &id);
-    verbs::wait_for(g.conn(), me(), LATER, &id, at, ROOM, "noor").unwrap();
+    verbs::wait_for(&mut g.work, me(), LATER, &id, at, ROOM, "noor").unwrap();
     g.leaves_open(&id, vec![answer(&id)]);
 }
 
@@ -560,8 +573,8 @@ fn an_unreadable_room_is_reported() {
     let mut g = graph();
     let shut: Vec<String> = ["choose the flour", "choose the oven"]
         .map(|title| {
-            let id = step(g.conn(), "noor", title);
-            await_in(g.conn(), &id, "bakery");
+            let id = step(&mut g.work, "noor", title);
+            await_in(&mut g.work, &id, "bakery");
             id
         })
         .into();
@@ -583,11 +596,11 @@ fn an_unreadable_room_is_reported() {
 #[test]
 fn a_closed_decision_gives_back_the_nudge_it_was_waiting_with() {
     let mut g = graph();
-    let id = step(g.conn(), "sam", "print the menu");
+    let id = step(&mut g.work, "sam", "print the menu");
     let at = version(g.conn(), &id);
-    verbs::start(g.conn(), me(), NOW, &id, at, Claim::default()).unwrap();
+    verbs::start(&mut g.work, me(), NOW, &id, at, Claim::default()).unwrap();
     let decision = g.waiting("choose the cover");
-    block_on(g.conn(), &id, &decision);
+    block_on(&mut g.work, &id, &decision);
     let at = version(g.conn(), &id);
     brain_work::set_follow_up_post(g.conn(), &id, at, "held-1").unwrap();
     let swept = g.sweep(&rooms(ROOM, vec![answer(&decision)]));
@@ -620,7 +633,7 @@ fn data(h: &Home) -> PathBuf {
 
 fn graph_of(h: &Home) -> Graph {
     Graph {
-        work: Work::open_in(&data(h)).unwrap(),
+        work: open_work(&data(h)),
         data: None,
     }
 }
@@ -651,8 +664,8 @@ fn wait_done(g: &mut Graph, id: &str, d: &Daemon) {
 /// this call is over, and what it had to say is said.
 fn witness(h: &Home, g: &mut Graph, d: &Daemon) {
     for n in ["first", "second"] {
-        let id = step(g.conn(), "noor", n);
-        await_in(g.conn(), &id, "witness");
+        let id = step(&mut g.work, "noor", n);
+        await_in(&mut g.work, &id, "witness");
         answer_in(h, "witness", &id);
         wait_done(g, &id, d);
     }
@@ -683,8 +696,8 @@ fn an_answer_copied_into_the_watched_room_closes_it() {
         "--now", POSTED, "room", "new", "--room", "lane-sam", "--as", "sam",
     ]);
     let mut g = graph_of(&h);
-    let id = step(g.conn(), "noor", "choose the cover");
-    await_in(g.conn(), &id, "lane-sam");
+    let id = step(&mut g.work, "noor", "choose the cover");
+    await_in(&mut g.work, &id, "lane-sam");
     let text = format!("For sam: print it as it is.\n{}", verbs::answer_line(&id));
     let answer = post(&h, "lane-noor", "noor", &text);
     let copies = texts_in(&h.vault.path().join("rooms/lane-sam"));
@@ -743,27 +756,27 @@ fn an_unreadable_post_is_logged_once_and_the_others_still_count() {
 fn a_refused_close_is_logged_once_until_its_node_changes_state() {
     let h = home();
     let mut g = graph_of(&h);
-    let paper = step(g.conn(), "sam", "choose the paper");
-    let cover = step(g.conn(), "noor", "choose the cover");
+    let paper = step(&mut g.work, "sam", "choose the paper");
+    let cover = step(&mut g.work, "noor", "choose the cover");
     let at = version(g.conn(), &paper);
-    verbs::link(g.conn(), me(), NOW, &paper, at, "serves", &cover).unwrap();
-    await_in(g.conn(), &cover, ROOM);
+    verbs::link(&mut g.work, me(), NOW, &paper, at, "serves", &cover).unwrap();
+    await_in(&mut g.work, &cover, ROOM);
     answer_in(&h, ROOM, &cover);
     let d = Daemon::start_at(&h, DAEMON, &[EVERY]);
     let refusals = || said(&d, &format!("answers: {cover} stays open: "));
     until("the refusal said", || refusals() > 0, || d.stderr());
     // A change that leaves the state is no reason to say it again.
-    let menu = step(g.conn(), "sam", "print the menu");
+    let menu = step(&mut g.work, "sam", "print the menu");
     let at = version(g.conn(), &cover);
-    verbs::link(g.conn(), me(), NOW, &cover, at, "serves", &menu).unwrap();
+    verbs::link(&mut g.work, me(), NOW, &cover, at, "serves", &menu).unwrap();
     witness(&h, &mut g, &d);
     assert_eq!(refusals(), 1, "{}", d.stderr());
     let at = version(g.conn(), &cover);
-    verbs::start(g.conn(), me(), NOW, &cover, at, Claim::default()).unwrap();
+    verbs::start(&mut g.work, me(), NOW, &cover, at, Claim::default()).unwrap();
     until("it said again", || refusals() > 1, || d.stderr());
     witness(&h, &mut g, &d);
     assert_eq!(refusals(), 2, "{}", d.stderr());
-    finish(g.conn(), &paper, "adapter:shop:7");
+    finish(&mut g.work, &paper, "adapter:shop:7");
     wait_done(&mut g, &cover, &d);
 }
 
@@ -772,11 +785,11 @@ fn a_refused_close_is_logged_once_until_its_node_changes_state() {
 fn an_answer_cancels_the_nudge_of_the_step_it_releases() {
     let h = home();
     let mut g = graph_of(&h);
-    let id = step(g.conn(), "sam", "print the menu");
+    let id = step(&mut g.work, "sam", "print the menu");
     let at = version(g.conn(), &id);
-    verbs::start(g.conn(), me(), NOW, &id, at, Claim::default()).unwrap();
+    verbs::start(&mut g.work, me(), NOW, &id, at, Claim::default()).unwrap();
     let decision = g.waiting("choose the cover");
-    block_on(g.conn(), &id, &decision);
+    block_on(&mut g.work, &id, &decision);
     let held = h.run(&[
         "--now",
         AT,
@@ -816,7 +829,7 @@ pub(crate) fn flood_work(h: &Home, count: usize) -> String {
         ..Claim::default()
     };
     let mut add = || {
-        verbs::add(g.conn(), me(), NOW, &long, None, None, claim)
+        verbs::add(&mut g.work, me(), NOW, &long, None, None, claim)
             .unwrap()
             .node
     };
@@ -824,7 +837,7 @@ pub(crate) fn flood_work(h: &Home, count: usize) -> String {
     let parts: Vec<String> = (1..count).map(|_| add()).collect();
     for part in parts {
         let at = version(g.conn(), &part);
-        verbs::link(g.conn(), me(), NOW, &part, at, "serves", &top).unwrap();
+        verbs::link(&mut g.work, me(), NOW, &part, at, "serves", &top).unwrap();
     }
     top
 }
@@ -834,7 +847,7 @@ fn work_tool_says_what_a_node_holds() {
     let h = home();
     let mut g = graph_of(&h);
     let menu = verbs::add(
-        g.conn(),
+        &mut g.work,
         me(),
         NOW,
         "the menu",
@@ -844,13 +857,13 @@ fn work_tool_says_what_a_node_holds() {
     )
     .unwrap()
     .node;
-    let id = step(g.conn(), "sam", "print <b>it</b>");
+    let id = step(&mut g.work, "sam", "print <b>it</b>");
     let at = version(g.conn(), &id);
-    verbs::link(g.conn(), me(), NOW, &id, at, "serves", &menu).unwrap();
+    verbs::link(&mut g.work, me(), NOW, &id, at, "serves", &menu).unwrap();
     let at = version(g.conn(), &id);
-    verbs::start(g.conn(), me(), NOW, &id, at, Claim::default()).unwrap();
+    verbs::start(&mut g.work, me(), NOW, &id, at, Claim::default()).unwrap();
     let decision = g.waiting("choose the cover");
-    block_on(g.conn(), &id, &decision);
+    block_on(&mut g.work, &id, &decision);
     let (at, on) = (version(g.conn(), &id), version(g.conn(), &decision));
 
     let mut m = Mcp::start(&h);
@@ -922,13 +935,13 @@ fn work_tool_shows_the_whole_of_a_long_wait_on_one_line() {
         done_check: Some("the menu is printed"),
         ..Claim::default()
     };
-    let id = verbs::add(g.conn(), me(), NOW, "print the menu", None, None, claim)
+    let id = verbs::add(&mut g.work, me(), NOW, "print the menu", None, None, claim)
         .unwrap()
         .node;
     let long = "a proof from the printer, ".repeat(12);
     let at = version(g.conn(), &id);
     let wait = format!("{long}\nadded: the last word");
-    verbs::lock(g.conn(), me(), NOW, &id, at, Claim::default(), &wait).unwrap();
+    verbs::lock(&mut g.work, me(), NOW, &id, at, Claim::default(), &wait).unwrap();
     let mut m = Mcp::start(&h);
     let (said, err) = m.text("work", json!({"action": "show", "node": id}));
     assert!(!err, "{said}");
@@ -971,12 +984,31 @@ fn an_answer_with_no_id_is_passed_over_for_one_that_has_one() {
 fn a_waited_room_that_is_no_room_name_is_not_read() {
     let h = home();
     let mut g = graph_of(&h);
-    let id = step(g.conn(), "noor", "choose the cover");
-    await_in(g.conn(), &id, "../inbox");
+    let id = step(&mut g.work, "noor", "choose the cover");
+    await_in(&mut g.work, &id, "../inbox");
     let d = Daemon::start_at(&h, DAEMON, &[EVERY]);
     until(
         "the room refused",
         || said(&d, "answers: room ../inbox: ") > 0,
         || d.stderr(),
     );
+}
+
+/// The daemon reads the lists itself, so an answer closes nothing while one cannot be read.
+#[test]
+fn the_daemon_closes_nothing_while_a_name_list_cannot_be_read() {
+    let h = home();
+    let mut g = graph_of(&h);
+    let id = g.waiting("choose the cover");
+    let list = h.home.path().join("config/names.txt");
+    let guard = format!(
+        "guarded = ['bot-inbox']\nnames_lists = ['{}']\n",
+        list.display()
+    );
+    fs::write(h.home.path().join("config/rooms-guard.toml"), guard).unwrap();
+    answer_in(&h, ROOM, &id);
+    let d = Daemon::start_at(&h, DAEMON, &[EVERY]);
+    let refusal = format!("answers: {id} stays open: refused: ");
+    until("the refusal said", || said(&d, &refusal) > 0, || d.stderr());
+    assert_eq!(g.state(&id), "locked");
 }

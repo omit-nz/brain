@@ -39,19 +39,19 @@ struct Graph {
 fn graph() -> Graph {
     let data = crate::data();
     Graph {
-        work: Work::open_in(data.path()).unwrap(),
+        work: crate::open(data.path()).unwrap(),
         _data: data,
     }
 }
 
 /// Each verb is called with the version the node is at, as a caller that has just read it would.
 impl Graph {
-    fn conn(&mut self) -> &mut Connection {
+    fn conn(&mut self) -> &Connection {
         self.work.conn()
     }
 
     fn add(&mut self, title: &str) -> String {
-        verbs::add(self.conn(), me(), NOW, title, None, None, WHOLE)
+        verbs::add(&mut self.work, me(), NOW, title, None, None, WHOLE)
             .unwrap()
             .node
     }
@@ -81,52 +81,52 @@ impl Graph {
 
     fn lock(&mut self, id: &str) -> Written {
         let version = self.version(id);
-        verbs::lock(self.conn(), me(), NOW, id, version, KEPT, WAIT)
+        verbs::lock(&mut self.work, me(), NOW, id, version, KEPT, WAIT)
     }
 
     fn release(&mut self, id: &str) -> Written {
         let version = self.version(id);
-        verbs::release(self.conn(), me(), NOW, id, version)
+        verbs::release(&mut self.work, me(), NOW, id, version)
     }
 
     fn start(&mut self, id: &str) -> Written {
         let version = self.version(id);
-        verbs::start(self.conn(), me(), NOW, id, version, KEPT)
+        verbs::start(&mut self.work, me(), NOW, id, version, KEPT)
     }
 
     fn block(&mut self, id: &str, class: &str, by: &str) -> Written {
         let version = self.version(id);
         let on = Blocker { class, by };
-        verbs::block(self.conn(), me(), NOW, id, version, on, ASK_AGAIN)
+        verbs::block(&mut self.work, me(), NOW, id, version, on, ASK_AGAIN)
     }
 
     fn unblock(&mut self, id: &str) -> Written {
         let version = self.version(id);
-        verbs::unblock(self.conn(), me(), NOW, id, version)
+        verbs::unblock(&mut self.work, me(), NOW, id, version)
     }
 
     fn wait(&mut self, id: &str) -> Written {
         let version = self.version(id);
-        verbs::wait_for(self.conn(), me(), NOW, id, version, "bakery", "noor")
+        verbs::wait_for(&mut self.work, me(), NOW, id, version, "bakery", "noor")
     }
 
     fn done(&mut self, id: &str) -> Written {
         let version = self.version(id);
-        verbs::done(self.conn(), me(), NOW, id, version, HAND)
+        verbs::done(&mut self.work, me(), NOW, id, version, HAND)
     }
 
     fn drop(&mut self, id: &str) -> Written {
         let version = self.version(id);
-        verbs::drop_node(self.conn(), me(), NOW, id, version)
+        verbs::drop_node(&mut self.work, me(), NOW, id, version)
     }
 
     fn link(&mut self, from: &str, kind: &str, to: &str) -> Written {
         let version = self.version(from);
-        verbs::link(self.conn(), me(), NOW, from, version, kind, to)
+        verbs::link(&mut self.work, me(), NOW, from, version, kind, to)
     }
 
     fn undo(&mut self, made: &Outcome) -> Written {
-        verbs::undo(self.conn(), me(), NOW, &made.batch)
+        verbs::undo(&mut self.work, me(), NOW, &made.batch)
     }
 
     /// The node as the tables hold it: every column a verb writes, its wait and its edges.
@@ -286,7 +286,7 @@ fn stale_version_write_is_refused_with_current_row() {
         class: "dependency",
         by: "nobody",
     };
-    let c = g.conn();
+    let c = &mut g.work;
     let stale = [
         verbs::lock(c, me(), NOW, &id, read, KEPT, WAIT),
         verbs::release(c, me(), NOW, &id, read),
@@ -310,7 +310,7 @@ fn stale_version_write_is_refused_with_current_row() {
         assert!(current.body.contains("\"state\":\"locked\""), "{i}");
     }
     assert_eq!(g.everything(), before);
-    let gone = verbs::release(g.conn(), me(), NOW, "nobody", 0);
+    let gone = verbs::release(&mut g.work, me(), NOW, "nobody", 0);
     assert!(
         matches!(&gone, Err(WriteError::Stale { current: None, .. })),
         "{gone:?}"
@@ -337,7 +337,7 @@ fn start_from_locked_goes_to_active() {
     let id = g.node_in("locked");
     let version = g.version(&id);
     let started = verbs::start(
-        g.conn(),
+        &mut g.work,
         me(),
         NOW,
         &id,
@@ -486,7 +486,7 @@ fn lock_without_a_done_check_is_refused() {
             ..WHOLE
         },
     ] {
-        let id = verbs::add(g.conn(), me(), NOW, "a node", None, None, lacks)
+        let id = verbs::add(&mut g.work, me(), NOW, "a node", None, None, lacks)
             .unwrap()
             .node;
         let said = g.refuses(|g| g.lock(&id));
@@ -501,7 +501,7 @@ fn lock_with_no_wait_is_refused() {
     let id = g.add("print the menu");
     let version = g.version(&id);
     for wait in BLANK {
-        let said = g.refuses(|g| verbs::lock(g.conn(), me(), NOW, &id, version, KEPT, wait));
+        let said = g.refuses(|g| verbs::lock(&mut g.work, me(), NOW, &id, version, KEPT, wait));
         assert_eq!(
             said,
             format!("name what {id} waits for, in plain text, to lock it"),
@@ -527,14 +527,14 @@ fn a_wait_nobody_can_read_is_refused() {
         "\u{200b}\u{feff}",
         "?",
     ] {
-        let said = g.refuses(|g| verbs::lock(g.conn(), me(), NOW, &id, version, KEPT, wait));
+        let said = g.refuses(|g| verbs::lock(&mut g.work, me(), NOW, &id, version, KEPT, wait));
         assert!(said.contains("in plain text"), "{wait:?}: {said}");
     }
     // Words in any script, over more than one line, are a wait.
     for wait in ["the printer\r\n\tproof", "\u{5370}\u{5237}"] {
         let id = g.add("order the flour");
         let version = g.version(&id);
-        verbs::lock(g.conn(), me(), NOW, &id, version, KEPT, wait).unwrap();
+        verbs::lock(&mut g.work, me(), NOW, &id, version, KEPT, wait).unwrap();
         assert_eq!(g.text(&id, "waits_on").as_deref(), Some(wait));
     }
 }
@@ -545,7 +545,7 @@ fn undated(g: &mut Graph) -> String {
         target_date: None,
         ..WHOLE
     };
-    verbs::add(g.conn(), me(), NOW, "print the menu", None, None, claim)
+    verbs::add(&mut g.work, me(), NOW, "print the menu", None, None, claim)
         .unwrap()
         .node
 }
@@ -858,7 +858,7 @@ fn block_again_on_the_same_blocker() {
     );
     g.undo(&again).unwrap();
     assert_eq!(g.count("work_edges"), 0, "the second block's own edge");
-    let old = verbs::undo(g.conn(), me(), NOW, &first.batch);
+    let old = verbs::undo(&mut g.work, me(), NOW, &first.batch);
     assert!(
         matches!(old, Err(WriteError::LaterBatchTouched { .. })),
         "{old:?}"
@@ -1020,7 +1020,7 @@ fn block_with_past_follow_up_is_refused() {
             at_ms,
             room: "bakery",
         };
-        g.refuses(|g| verbs::block(g.conn(), me(), NOW, &id, version, on, follow_up));
+        g.refuses(|g| verbs::block(&mut g.work, me(), NOW, &id, version, on, follow_up));
     }
 }
 
@@ -1123,7 +1123,7 @@ fn done_computed_before_a_block_is_stale() {
         }
         let read = g.version(&decision);
         g.block(&step, "owner_decision", &decision).unwrap();
-        let done = verbs::done(g.conn(), me(), NOW, &decision, read, HAND);
+        let done = verbs::done(&mut g.work, me(), NOW, &decision, read, HAND);
         assert!(matches!(done, Err(WriteError::Stale { .. })), "{done:?}");
         assert_eq!(g.state(&step), "blocked");
     }
@@ -1280,7 +1280,7 @@ fn expecting_a_version_of_a_removed_record_puts_it_back() {
     let (step, _, _) = blocked_on_a_decision(&mut g);
     let (row, version) = (g.row(&step), g.version(&step));
     let removal = removed(&mut g, &step);
-    let back = verbs::undo(g.conn(), Writer::Person, NOW, &removal).unwrap();
+    let back = verbs::undo(&mut g.work, Writer::Person, NOW, &removal).unwrap();
     assert_eq!(back.version, Some(version + 1));
     assert_eq!((g.row(&step), g.version(&step)), (row, version + 1));
 
@@ -1289,7 +1289,7 @@ fn expecting_a_version_of_a_removed_record_puts_it_back() {
     let id = g.node_in("locked");
     g.wait(&id).unwrap();
     let removal = removed(&mut g, &id);
-    verbs::undo(g.conn(), Writer::Person, NOW, &removal).unwrap();
+    verbs::undo(&mut g.work, Writer::Person, NOW, &removal).unwrap();
     assert_eq!(g.state(&id), "locked");
     assert_eq!(g.waits(&id), Vec::<String>::new());
     // The words it waits for are the node's own, and come back with it.
@@ -1304,7 +1304,7 @@ fn add_stores_tier_due_and_claim_fields() {
         ..WHOLE
     };
     let added = verbs::add(
-        g.conn(),
+        &mut g.work,
         me(),
         NOW,
         "print the menu",
@@ -1325,12 +1325,12 @@ fn add_stores_tier_due_and_claim_fields() {
     assert_eq!(view.target_date, Some(DATE));
     assert_eq!(view.done_check, "the menu is printed");
 
-    let bare = verbs::add(g.conn(), me(), NOW, "bare", None, None, KEPT).unwrap();
+    let bare = verbs::add(&mut g.work, me(), NOW, "bare", None, None, KEPT).unwrap();
     let view = show(g.conn(), &bare.node, NOW).unwrap().unwrap();
     assert_eq!((view.tier.as_str(), view.due), ("brief", None));
     assert_eq!((view.node.owner.as_str(), view.target_date), ("", None));
 
-    let said = g.refuses(|g| verbs::add(g.conn(), me(), NOW, "x", Some("huge"), None, KEPT));
+    let said = g.refuses(|g| verbs::add(&mut g.work, me(), NOW, "x", Some("huge"), None, KEPT));
     assert!(said.contains("tier"), "{said}");
 }
 
@@ -1342,15 +1342,23 @@ fn what_a_verb_stores_is_trimmed() {
         target: Some("\n the bakery menu "),
         ..WHOLE
     };
-    let id = verbs::add(g.conn(), me(), NOW, " print the menu\n", None, None, claim)
-        .unwrap()
-        .node;
+    let id = verbs::add(
+        &mut g.work,
+        me(),
+        NOW,
+        " print the menu\n",
+        None,
+        None,
+        claim,
+    )
+    .unwrap()
+    .node;
     assert_eq!(g.text(&id, "title").as_deref(), Some("print the menu"));
     assert_eq!(g.text(&id, "owner").as_deref(), Some("sam"));
     assert_eq!(g.text(&id, "target").as_deref(), WHOLE.target);
     g.start(&id).unwrap();
     let version = g.version(&id);
-    verbs::wait_for(g.conn(), me(), NOW, &id, version, " bakery ", "noor\n").unwrap();
+    verbs::wait_for(&mut g.work, me(), NOW, &id, version, " bakery ", "noor\n").unwrap();
     assert_eq!(g.waits(&id), ["bakery noor 1800000000"]);
     g.block(&id, "tooling_access", " no key to the oven\n")
         .unwrap();
@@ -1361,7 +1369,7 @@ fn what_a_verb_stores_is_trimmed() {
     let other = g.add("order the flour");
     let version = g.version(&other);
     let wait = "  the printer proof\n";
-    verbs::lock(g.conn(), me(), NOW, &other, version, KEPT, wait).unwrap();
+    verbs::lock(&mut g.work, me(), NOW, &other, version, KEPT, wait).unwrap();
     assert_eq!(g.text(&other, "waits_on").as_deref(), Some(WAIT));
 }
 
@@ -1372,7 +1380,7 @@ const BLANK: [&str; 4] = ["", "  ", " \t\r\n", "\u{a0}"];
 fn a_blank_title_is_refused() {
     let mut g = graph();
     for blank in BLANK {
-        let said = g.refuses(|g| verbs::add(g.conn(), me(), NOW, blank, None, None, WHOLE));
+        let said = g.refuses(|g| verbs::add(&mut g.work, me(), NOW, blank, None, None, WHOLE));
         assert!(said.contains("title"), "{blank:?}: {said}");
     }
 }
@@ -1393,7 +1401,8 @@ fn a_blank_owner_or_target_claims_nothing() {
                 ..KEPT
             },
         ] {
-            let said = g.refuses(|g| verbs::lock(g.conn(), me(), NOW, &id, version, claim, WAIT));
+            let said =
+                g.refuses(|g| verbs::lock(&mut g.work, me(), NOW, &id, version, claim, WAIT));
             let needs = "with an owner, a target and a done check";
             assert!(said.contains(needs), "{blank:?}: {said}");
         }
@@ -1408,7 +1417,7 @@ fn a_wait_on_a_blank_room_or_author_is_refused() {
     for blank in BLANK {
         for (room, author) in [("bakery", blank), (blank, "noor")] {
             let said =
-                g.refuses(|g| verbs::wait_for(g.conn(), me(), NOW, &id, version, room, author));
+                g.refuses(|g| verbs::wait_for(&mut g.work, me(), NOW, &id, version, room, author));
             assert!(said.contains("a room and an author"), "{blank:?}: {said}");
         }
     }
@@ -1417,7 +1426,7 @@ fn a_wait_on_a_blank_room_or_author_is_refused() {
 #[test]
 fn undo_of_add_removes_the_node() {
     let mut g = graph();
-    let added = verbs::add(g.conn(), me(), NOW, "print the menu", None, None, WHOLE).unwrap();
+    let added = verbs::add(&mut g.work, me(), NOW, "print the menu", None, None, WHOLE).unwrap();
     let undone = g.undo(&added).unwrap();
     assert_eq!((undone.node, undone.version), (added.node.clone(), None));
     assert_ne!(undone.batch, added.batch);
@@ -1452,7 +1461,7 @@ fn undo_of_another_kinds_batch_is_refused() {
     )
     .unwrap();
     let theirs = BatchId("theirs".into());
-    let said = g.refuses(|g| verbs::undo(g.conn(), Writer::Person, NOW, &theirs));
+    let said = g.refuses(|g| verbs::undo(&mut g.work, Writer::Person, NOW, &theirs));
     assert!(said.contains("other record"), "{said}");
 }
 
@@ -1466,7 +1475,7 @@ fn undo_restores_node_and_removes_its_move() {
                 owner: Some("noor"),
                 ..KEPT
             };
-            verbs::lock(g.conn(), me(), NOW, id, version, claim, WAIT)
+            verbs::lock(&mut g.work, me(), NOW, id, version, claim, WAIT)
         }),
         ("locked", |g, id| g.release(id)),
         ("queued", |g, id| g.start(id)),
@@ -1553,13 +1562,13 @@ fn done_evidence_prefix_is_checked() {
         "Room:post-1",
         " room:post-1",
     ] {
-        let said = g.refuses(|g| verbs::done(g.conn(), me(), NOW, &id, version, bad));
+        let said = g.refuses(|g| verbs::done(&mut g.work, me(), NOW, &id, version, bad));
         assert!(said.contains("evidence"), "{bad}: {said}");
     }
     for good in ["room:post-1", "adapter:mail:a:17", "hand:person"] {
         let id = g.node_in("locked");
         let version = g.version(&id);
-        verbs::done(g.conn(), me(), NOW, &id, version, good).unwrap();
+        verbs::done(&mut g.work, me(), NOW, &id, version, good).unwrap();
         let kept = g.strings(
             "SELECT evidence FROM work_moves WHERE node = ?1 AND to_state = 'done'",
             &id,
@@ -1599,7 +1608,8 @@ fn second_await_on_a_node_is_refused() {
     let id = g.node_in("locked");
     g.wait(&id).unwrap();
     let version = g.version(&id);
-    let said = g.refuses(|g| verbs::wait_for(g.conn(), me(), NOW, &id, version, "ovens", "alex"));
+    let said =
+        g.refuses(|g| verbs::wait_for(&mut g.work, me(), NOW, &id, version, "ovens", "alex"));
     assert!(said.contains("already"), "{said}");
     assert_eq!(g.waits(&id), ["bakery noor 1800000000"]);
 }
@@ -1655,11 +1665,19 @@ fn undo_of_an_event_close_does_not_restore_the_clears_row() {
     let id = g.node_in("locked");
     g.wait(&id).unwrap();
     let version = g.version(&id);
-    let closed = verbs::done(g.conn(), Writer::Daemon, NOW, &id, version, "room:post-1").unwrap();
+    let closed = verbs::done(
+        &mut g.work,
+        Writer::Daemon,
+        NOW,
+        &id,
+        version,
+        "room:post-1",
+    )
+    .unwrap();
     // Not this session's to take back, but the person's.
-    let refused = verbs::undo(g.conn(), me(), NOW, &BatchId(closed.batch.0.clone()));
+    let refused = verbs::undo(&mut g.work, me(), NOW, &BatchId(closed.batch.0.clone()));
     assert!(matches!(refused, Err(WriteError::Refused(_))));
-    let undone = verbs::undo(g.conn(), Writer::Person, NOW, &closed.batch).unwrap();
+    let undone = verbs::undo(&mut g.work, Writer::Person, NOW, &closed.batch).unwrap();
     assert_eq!(g.state(&id), "locked");
     assert_eq!(g.waits(&id), Vec::<String>::new());
     let logged = g.strings(
@@ -1686,7 +1704,7 @@ fn a_block_with_a_blank_follow_up_room_is_refused() {
         at_ms: NOW + 1,
         room: "  ",
     };
-    let refused = verbs::block(g.conn(), me(), NOW, &id, at, on, nowhere);
+    let refused = verbs::block(&mut g.work, me(), NOW, &id, at, on, nowhere);
     assert!(
         matches!(refused, Err(WriteError::Refused(_))),
         "{refused:?}"
@@ -1730,7 +1748,7 @@ fn a_blocked_node_keeps_its_room_until_it_leaves_and_undo_brings_it_back() {
 #[test]
 fn undoing_the_add_of_a_node_told_late_removes_it() {
     let mut g = graph();
-    let made = verbs::add(g.conn(), me(), NOW, "print the menu", None, None, WHOLE).unwrap();
+    let made = verbs::add(&mut g.work, me(), NOW, "print the menu", None, None, WHOLE).unwrap();
     g.conn()
         .execute_batch(&format!(
             "INSERT INTO work_late_posts(id, room, vault, at) VALUES ('p', 'shop', 'v1', 1);

@@ -29,13 +29,23 @@ pub const BRAIN_WORK_MIGRATIONS: &db::Migrations = &db::Migrations {
 /// How long a change waits for another, as a writer's open does.
 const BUSY: Duration = Duration::from_secs(5);
 
+/// The names the graph must never hold. The lists are the caller's to read.
+pub trait Names {
+    /// Refuses when anything in `said` holds a listed name, or when that cannot be told. The
+    /// refusal does not repeat the name.
+    fn refuse(&self, said: &[&str]) -> anyhow::Result<()>;
+}
+
+/// The graph to write to. Every verb takes one, so none can be called without the names it may
+/// not store.
 pub struct Work {
-    conn: Connection,
+    pub(crate) conn: Connection,
+    pub(crate) names: Box<dyn Names + Send>,
 }
 
 impl Work {
     /// Never made here: until a writer has made the store, `store::Updating`.
-    pub fn open_in(data: &Path) -> anyhow::Result<Work> {
+    pub fn open_in(data: &Path, names: Box<dyn Names + Send>) -> anyhow::Result<Work> {
         let conn = db::open_made(
             data,
             files::BRAIN,
@@ -43,10 +53,11 @@ impl Work {
             Durability::Full,
             BUSY,
         )?;
-        Ok(Work { conn })
+        Ok(Work { conn, names })
     }
 
-    pub fn conn(&mut self) -> &mut Connection {
-        &mut self.conn
+    /// To read from. No verb takes it.
+    pub fn conn(&self) -> &Connection {
+        &self.conn
     }
 }

@@ -3,11 +3,12 @@
 //! stored trimmed.
 
 use brain_index::records::{self, BatchId, Change, RecordState, WriteError, Writer};
-use rusqlite::{Connection, Transaction};
+use rusqlite::Transaction;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use crate::applier::{KIND, NODE_CLASSES, WorkApplier, move_to, parse, read};
+use crate::applier::{Given, KIND, NODE_CLASSES, WorkApplier, move_to, one_line, parse, read};
+use crate::store::Work;
 
 /// What a write did. The node is the one the verb was called on.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -56,7 +57,7 @@ pub struct FollowUp<'a> {
 }
 
 pub fn add(
-    conn: &mut Connection,
+    work: &mut Work,
     writer: Writer,
     now_ms: i64,
     title: &str,
@@ -82,14 +83,14 @@ pub fn add(
     move_to(&mut node, "queued");
     claim.put(&mut node);
     let id = Uuid::now_v7().to_string();
-    write(conn, writer, "add", at(now_ms), |_| {
+    write(work, writer, "add", now_ms, Given::default(), |_| {
         Ok(vec![change("add", &id, None, &node)])
     })
 }
 
 /// Claims a queued node, which says in `waits_for` what it waits for.
 pub fn lock(
-    conn: &mut Connection,
+    work: &mut Work,
     writer: Writer,
     now_ms: i64,
     id: &str,
@@ -97,7 +98,7 @@ pub fn lock(
     claim: Claim,
     waits_for: &str,
 ) -> Result<Outcome, WriteError> {
-    set(conn, writer, now_ms, "lock", id, expect_version, |node| {
+    set(work, writer, now_ms, "lock", id, expect_version, |node| {
         move_to(node, "locked");
         claim.put(node);
         node["waits_on_text"] = waits_for.trim().into();
@@ -106,14 +107,14 @@ pub fn lock(
 
 /// Gives a locked node back. It stays its owner's, with its target, done check and any date.
 pub fn release(
-    conn: &mut Connection,
+    work: &mut Work,
     writer: Writer,
     now_ms: i64,
     id: &str,
     expect_version: i64,
 ) -> Result<Outcome, WriteError> {
     set(
-        conn,
+        work,
         writer,
         now_ms,
         "release",
@@ -125,14 +126,14 @@ pub fn release(
 
 /// Locks a queued node on the way, so every node that ran has a `locked` move.
 pub fn start(
-    conn: &mut Connection,
+    work: &mut Work,
     writer: Writer,
     now_ms: i64,
     id: &str,
     expect_version: i64,
     claim: Claim,
 ) -> Result<Outcome, WriteError> {
-    write(conn, writer, "start", at(now_ms), |tx| {
+    write(work, writer, "start", now_ms, Given::default(), |tx| {
         let (_, before) = node(tx, id)?;
         let mut claimed = before.clone();
         claim.put(&mut claimed);
@@ -157,7 +158,7 @@ pub fn start(
 /// Blocks an active node. A blocking node is written too, so a `done` of it made from before
 /// this is stale.
 pub fn block(
-    conn: &mut Connection,
+    work: &mut Work,
     writer: Writer,
     now_ms: i64,
     id: &str,
@@ -184,12 +185,13 @@ pub fn block(
         ..on
     };
     let by_node = NODE_CLASSES.contains(&on.class);
-    let applier = WorkApplier {
+    let given = Given {
         other: by_node.then(|| on.by.to_string()),
-        ..at(now_ms)
+        room: follow_up.room.to_string(),
+        ..Given::default()
     };
     let mut text = String::new();
-    let mut outcome = write(conn, writer, "block", applier, |tx| {
+    let mut outcome = write(work, writer, "block", now_ms, given, |tx| {
         let (_, before) = node(tx, id)?;
         let mut after = before.clone();
         move_to(&mut after, "blocked");
@@ -197,12 +199,12 @@ pub fn block(
         after["blocker_ref"] = on.by.into();
         after["follow_up_at"] = follow_up.at_ms.into();
         let named = if by_node { "work:" } else { "" };
-        text = format!(
+        text = one_line(&format!(
             "For {}: ask again about work:{id}, blocked on {} {named}{}.",
             before["owner"].as_str().unwrap_or_default(),
             on.class,
             on.by,
-        );
+        ));
         let mut changes = Vec::new();
         if by_node && let Some((version, blocker)) = found(tx, on.by)? {
             let mut blocking = blocker.clone();
@@ -234,13 +236,13 @@ pub fn block(
 /// Sets a blocked node going again. The `blocks` edge from its blocker goes, however it was made,
 /// or a blocker worked around would keep the node from being done.
 pub fn unblock(
-    conn: &mut Connection,
+    work: &mut Work,
     writer: Writer,
     now_ms: i64,
     id: &str,
     expect_version: i64,
 ) -> Result<Outcome, WriteError> {
-    write(conn, writer, "unblock", at(now_ms), |tx| {
+    write(work, writer, "unblock", now_ms, Given::default(), |tx| {
         let (_, before) = node(tx, id)?;
         let mut after = before.clone();
         move_to(&mut after, "active");
@@ -268,7 +270,7 @@ pub fn unblock(
 /// `work await`: lets a post by `author` in `room`, made after now and holding the node's
 /// `answer_line`, close the node.
 pub fn wait_for(
-    conn: &mut Connection,
+    work: &mut Work,
     writer: Writer,
     now_ms: i64,
     id: &str,
@@ -282,7 +284,7 @@ pub fn wait_for(
             "a node waits on a room and an author".into(),
         ));
     }
-    set(conn, writer, now_ms, "await", id, expect_version, |node| {
+    set(work, writer, now_ms, "await", id, expect_version, |node| {
         node["waits_on"] = json!({"room": room, "author": author, "since": now_ms / 1000});
     })
 }
@@ -295,7 +297,7 @@ pub fn answer_line(id: &str) -> String {
 /// Closes a node, and sets each node blocked on it going again. `evidence` is what closed it:
 /// `room:<post id>`, `adapter:<name>:<ref>` or `hand:<session id>`.
 pub fn done(
-    conn: &mut Connection,
+    work: &mut Work,
     writer: Writer,
     now_ms: i64,
     id: &str,
@@ -311,15 +313,16 @@ pub fn done(
         _ => false,
     };
     if !whole {
-        return Err(WriteError::Refused(format!(
-            "evidence is room:<post id>, adapter:<name>:<ref> or hand:<session id>, not {evidence:?}"
-        )));
+        // Not repeated: it is refused before anything asks whether it holds a listed name.
+        return Err(WriteError::Refused(
+            "evidence is room:<post id>, adapter:<name>:<ref> or hand:<session id>".into(),
+        ));
     }
-    let applier = WorkApplier {
+    let given = Given {
         evidence: evidence.to_string(),
-        ..at(now_ms)
+        ..Given::default()
     };
-    write(conn, writer, "done", applier, |tx| {
+    write(work, writer, "done", now_ms, given, |tx| {
         let (_, before) = node(tx, id)?;
         let mut after = before.clone();
         move_to(&mut after, "done");
@@ -344,20 +347,20 @@ pub fn done(
 
 /// Gives a node up. What was blocked on it stays blocked, since no answer is coming.
 pub fn drop_node(
-    conn: &mut Connection,
+    work: &mut Work,
     writer: Writer,
     now_ms: i64,
     id: &str,
     expect_version: i64,
 ) -> Result<Outcome, WriteError> {
-    set(conn, writer, now_ms, "drop", id, expect_version, |node| {
+    set(work, writer, now_ms, "drop", id, expect_version, |node| {
         move_to(node, "dropped")
     })
 }
 
 /// Joins `id` to `to`: it `serves` that node, or `blocks` it.
 pub fn link(
-    conn: &mut Connection,
+    work: &mut Work,
     writer: Writer,
     now_ms: i64,
     id: &str,
@@ -365,11 +368,11 @@ pub fn link(
     kind: &str,
     to: &str,
 ) -> Result<Outcome, WriteError> {
-    let applier = WorkApplier {
+    let given = Given {
         other: Some(to.to_string()),
-        ..at(now_ms)
+        ..Given::default()
     };
-    write(conn, writer, "link", applier, |tx| {
+    write(work, writer, "link", now_ms, given, |tx| {
         let (_, before) = node(tx, id)?;
         let mut after = before.clone();
         let far = found(tx, to)?;
@@ -387,13 +390,13 @@ pub fn link(
 
 /// Takes a batch back, by the door's rule of who may. The node is the one its verb was called on.
 pub fn undo(
-    conn: &mut Connection,
+    work: &mut Work,
     writer: Writer,
     now_ms: i64,
     batch: &BatchId,
 ) -> Result<Outcome, WriteError> {
-    let mut applier = at(now_ms);
-    let undone = records::undo(conn, &mut applier, now_ms, batch, writer)?;
+    let mut applier = WorkApplier::new(&*work.names, now_ms, Given::default());
+    let undone = records::undo(&mut work.conn, &mut applier, now_ms, batch, writer)?;
     // The first change of a batch is taken back last.
     let first = applier.left.last().map(|(node, _)| node.clone());
     outcome(undone, applier, first)
@@ -416,29 +419,23 @@ impl Claim<'_> {
     }
 }
 
-fn at(now_ms: i64) -> WorkApplier {
-    WorkApplier {
-        now_ms,
-        ..WorkApplier::default()
-    }
-}
-
 fn write(
-    conn: &mut Connection,
+    work: &mut Work,
     writer: Writer,
     verb: &str,
-    mut applier: WorkApplier,
+    now_ms: i64,
+    given: Given,
     changes: impl FnOnce(&Transaction) -> Result<Vec<Change>, WriteError>,
 ) -> Result<Outcome, WriteError> {
-    let now_ms = applier.now_ms;
-    let batch = records::write(conn, &mut applier, now_ms, writer, verb, changes)?;
+    let mut applier = WorkApplier::new(&*work.names, now_ms, given);
+    let batch = records::write(&mut work.conn, &mut applier, now_ms, writer, verb, changes)?;
     let first = applier.left.first().map(|(node, _)| node.clone());
     outcome(batch, applier, first)
 }
 
 /// A write of one change, `edit`, to one node.
 fn set(
-    conn: &mut Connection,
+    work: &mut Work,
     writer: Writer,
     now_ms: i64,
     verb: &str,
@@ -446,7 +443,7 @@ fn set(
     expect_version: i64,
     edit: impl FnOnce(&mut Value),
 ) -> Result<Outcome, WriteError> {
-    write(conn, writer, verb, at(now_ms), |tx| {
+    write(work, writer, verb, now_ms, Given::default(), |tx| {
         let (_, before) = node(tx, id)?;
         let mut after = before.clone();
         edit(&mut after);

@@ -69,6 +69,7 @@ use crate::out::terminal;
 use crate::plugin;
 use crate::post_write::{capped, quoted};
 use crate::room::{self, Post};
+use crate::room_guard::Guard;
 use crate::scheduled;
 use crate::share;
 use crate::slips;
@@ -2171,7 +2172,8 @@ impl Server {
     async fn work(&self, Parameters(a): Parameters<WorkArgs>) -> Result<String, String> {
         self.blocking("work", a, |s, a| {
             let now_ms = s.clock.now().as_millisecond();
-            let mut work = Work::open_in(&s.data)?;
+            let guard = Guard::load(&s.dirs.config, &s.data);
+            let work = Work::open_in(&s.data, Box::new(guard))?;
             match a.action.as_str() {
                 "open" => {
                     let owner = a.owner.as_deref();

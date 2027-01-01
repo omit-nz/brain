@@ -36,6 +36,16 @@ Every command that changes a node takes `--version <n>`, the version you read fr
 `show`. If the node changed since, it is refused and shows the node as it is. Each change prints the
 node, its new version and a batch id.
 
+## Listed names
+
+With a [`rooms-guard.toml`](rooms.md), no change to a node may put a listed name on it, whether
+its rooms are guarded or not: the title, owner, target, done check, wait, blocker, room, author
+and evidence are all checked. The refusal names the list, never the name. While a list cannot be
+read, every change is refused. An owner, and what a node is blocked on, is one line.
+
+A follow-up post is checked when it is held and again when it is due, in whatever room it goes. It
+is not posted while a name in it is listed.
+
 ## Times
 
 Times are `"YYYY-MM-DD HH:MM"` in this computer's time zone, or RFC 3339 with an offset. A due date
