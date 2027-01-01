@@ -653,8 +653,8 @@ fn joins_both(m: &mut super::mcp::Mcp) {
     }
 }
 
-/// A gate that holds a listener each time it sets its watch again, with the follows file
-/// unwatched, once the file is there.
+/// A gate that holds a listener once for each time its file is made: the next time the listener sets
+/// its watch again, with the follows file unwatched.
 fn rearm_gate(h: &Home) -> std::path::PathBuf {
     h.user.path().join("rearm-gate")
 }
