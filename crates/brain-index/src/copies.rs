@@ -92,6 +92,12 @@ pub(crate) fn half_made(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
 /// what its `open` held.
 const GATE: &str = "BRAIN_TEST_COPY_GATE";
 
+/// The number and the day the name of a daily copy says; `None` for any other name.
+pub(crate) fn named(name: &str) -> Option<(u64, Date)> {
+    let (number, day) = name.strip_suffix(".db")?.split_once('.')?;
+    Some((number.parse().ok()?, day.parse().ok()?))
+}
+
 /// The copies in `dir`, the highest number first; none when there is no such folder.
 fn list(dir: &Path) -> anyhow::Result<Vec<Daily>> {
     let entries = match fs::read_dir(dir) {
@@ -102,12 +108,7 @@ fn list(dir: &Path) -> anyhow::Result<Vec<Daily>> {
     let mut found: Vec<Daily> = entries
         .filter_map(|e| {
             let path = e.ok()?.path();
-            let (number, day) = path
-                .file_name()?
-                .to_str()?
-                .strip_suffix(".db")?
-                .split_once('.')?;
-            let (number, day) = (number.parse().ok()?, day.parse().ok()?);
+            let (number, day) = named(path.file_name()?.to_str()?)?;
             Some(Daily { number, day, path })
         })
         .collect();

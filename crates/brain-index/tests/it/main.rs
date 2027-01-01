@@ -13,6 +13,7 @@ mod identity;
 mod infer;
 mod kept_back;
 mod latest;
+mod look;
 mod migrations;
 mod newer;
 mod no_ai;
@@ -75,7 +76,15 @@ impl Clock for Midnight {
 /// Makes the store and the index in `data`, as setup and the upgrade do; a reader never makes them.
 fn make(data: &Path) {
     let store = brain_index::store::MIGRATIONS;
-    drop(db::open(&data.join(files::BRAIN), store, Durability::Full).unwrap());
+    let brain = db::open(&data.join(files::BRAIN), store, Durability::Full).unwrap();
+    // A start marks a new folder: no old cache waits to be taken.
+    brain
+        .execute(
+            "INSERT OR IGNORE INTO meta(key, value) VALUES ('legacy_folded', '1')",
+            [],
+        )
+        .unwrap();
+    drop(brain);
     let index = db::open(
         &data.join(files::CACHE),
         db::INDEX_MIGRATIONS,
