@@ -4,8 +4,45 @@ use std::path::Path;
 use std::time::Duration;
 
 use brain_index::db::{self, Durability};
-use brain_index::files;
+use brain_index::{files, fold};
 use rusqlite::Connection;
+
+/// The steps brain 0.14.1 ran on its `work.db`, their SQL frozen as that release shipped it.
+const LEGACY_WORK_MIGRATIONS: &db::Migrations = &db::Migrations {
+    namespace: "work",
+    steps: &[
+        ("0001_meta", include_str!("../migrations/0001_meta.sql")),
+        (
+            "0002_batches",
+            include_str!("../migrations/0002_batches.sql"),
+        ),
+        ("0003_work", include_str!("../migrations/0003_work.sql")),
+        ("0004_wakes", include_str!("../migrations/0004_wakes.sql")),
+        ("0005_late", include_str!("../migrations/0005_late.sql")),
+        ("0006_waits", include_str!("../migrations/0006_waits.sql")),
+    ],
+};
+
+/// What `brain.db` takes of the work graph of a release before it. Only the work graph writes the
+/// write door's log, so its `batches` and `changes` come with it.
+pub const LEGACY: fold::Legacy<'static> = fold::Legacy {
+    file: files::WORK,
+    steps: LEGACY_WORK_MIGRATIONS,
+    copies: Some(files::WORK_COPIES),
+    made: None,
+    tables: &[
+        ("batches", "batches"),
+        ("changes", "changes"),
+        ("work_pools", "work_pools"),
+        ("work_nodes", "work_nodes"),
+        ("work_edges", "work_edges"),
+        ("work_moves", "work_moves"),
+        ("work_clears", "work_clears"),
+        ("work_wakes", "work_wakes"),
+        ("work_late_posts", "work_late_posts"),
+        ("work_late", "work_late"),
+    ],
+};
 
 /// The work namespace of `files::BRAIN`.
 pub const BRAIN_WORK_MIGRATIONS: &db::Migrations = &db::Migrations {

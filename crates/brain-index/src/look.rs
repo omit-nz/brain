@@ -13,10 +13,6 @@ use crate::db;
 use crate::files;
 use crate::fold::Legacy;
 
-/// The work graph of a release before `brain.db`, which no upgrade takes yet.
-const WORK: &str = "work.db";
-const WORK_COPIES: &str = "work-copies";
-
 /// The count of steps in a file an upgrade left a stub in.
 const STUB_STEPS: usize = 999;
 
@@ -68,8 +64,7 @@ impl std::fmt::Display for Refused {
 
 impl std::error::Error for Refused {}
 
-/// What keeps the data folder `data` from being upgraded, by the records `legacy` names and the
-/// work graph. None in a folder with no upgrade ahead of it: one with `brain.db`, or that shows it
+/// What keeps the data folder `data` from being upgraded, by the records `legacy` names. None in a folder with no upgrade ahead of it: one with `brain.db`, or that shows it
 /// had one. An error when a file could not be looked at, which says nothing of what it holds.
 pub fn faults(data: &Path, legacy: &[Legacy<'_>]) -> anyhow::Result<Vec<Fault>> {
     if data.join(files::BRAIN).exists()
@@ -82,7 +77,6 @@ pub fn faults(data: &Path, legacy: &[Legacy<'_>]) -> anyhow::Result<Vec<Fault>> 
     for record in legacy {
         found.extend(of_record(data, record)?);
     }
-    found.extend(of_work(data)?);
     Ok(found)
 }
 
@@ -149,48 +143,6 @@ fn gone(data: &Path, record: &Legacy<'_>) -> anyhow::Result<Option<Fault>> {
     );
     fault.remedy = RUN_THE_OLD_RELEASE;
     Ok(Some(fault))
-}
-
-/// The work graph holds a record once it has a node, in its file or, with no graph there to read,
-/// in what stands in for it.
-fn of_work(data: &Path) -> anyhow::Result<Option<Fault>> {
-    let (rows, place) = match read_any(data, WORK)? {
-        Held::Faulty(fault) => return Ok(Some(fault)),
-        Held::Records { conn, .. } => (nodes(&conn, WORK)?, WORK.to_string()),
-        Held::Stub => return Ok(None),
-        Held::Nothing => {
-            let mut rows = 0;
-            for copy in entries(&data.join(WORK_COPIES))? {
-                let name = format!("{WORK_COPIES}/{copy}");
-                if let Held::Records { conn, .. } = read_any(data, &name)? {
-                    rows += nodes(&conn, &name)?;
-                }
-            }
-            let aside = format!("{WORK}.unreadable-");
-            let aside = entries(data)?
-                .iter()
-                .filter(|n| n.starts_with(&aside) && !n.ends_with("-wal") && !n.ends_with("-shm"))
-                .count();
-            if aside > 0 {
-                let evidence = format!("no graph, {aside} set aside, {rows} nodes in copies");
-                return Ok(Some(Fault::new("work-not-folded", WORK, evidence)));
-            }
-            (rows, WORK_COPIES.to_string())
-        }
-    };
-    Ok((rows > 0).then(|| {
-        let evidence = format!("{rows} nodes, which this release cannot take yet");
-        Fault::new("work-not-folded", &place, evidence)
-    }))
-}
-
-fn nodes(conn: &Connection, file: &str) -> anyhow::Result<i64> {
-    let there = db::has_table(conn, "work_nodes").with_context(|| could_not_look(file))?;
-    if !there {
-        return Ok(0);
-    }
-    conn.query_row("SELECT count(*) FROM work_nodes", [], |r| r.get(0))
-        .with_context(|| could_not_look(file))
 }
 
 /// `read_any`, for a record: one with tables and no count of steps is a fault.

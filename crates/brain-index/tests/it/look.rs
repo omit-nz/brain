@@ -59,7 +59,7 @@ type Plant = fn(&Fixture);
 
 #[test]
 fn a_folder_with_a_fault_is_refused_by_name_and_left_as_it_was() {
-    let cases: [(&str, &str, Plant); 11] = [
+    let cases: [(&str, &str, Plant); 8] = [
         ("junk", "not-a-database in store.db", |f| {
             put(f, files::STORE, &b"not a database ".repeat(400));
         }),
@@ -98,24 +98,6 @@ fn a_folder_with_a_fault_is_refused_by_name_and_left_as_it_was() {
         ("uncounted", "no-step-count in transcripts.db", |f| {
             sql(f, files::TRANSCRIPTS, "CREATE TABLE t(x)");
         }),
-        ("work", "work-not-folded in work.db", |f| {
-            sql(
-                f,
-                "work.db",
-                "CREATE TABLE work_nodes(id); INSERT INTO work_nodes VALUES (1);",
-            );
-        }),
-        ("work copies", "work-not-folded in work-copies", |f| {
-            fs::create_dir(f.data.path().join("work-copies")).unwrap();
-            sql(
-                f,
-                "work-copies/1.2026-12-01.db",
-                "CREATE TABLE work_nodes(id); INSERT INTO work_nodes VALUES (1);",
-            );
-        }),
-        ("work aside", "work-not-folded in work.db", |f| {
-            put(f, "work.db.unreadable-1", b"junk");
-        }),
         ("one of several", "not-a-database in activity.db", |f| {
             released(f, &fold::STORE);
             put(f, files::ACTIVITY, &b"not a database ".repeat(400));
@@ -135,7 +117,7 @@ fn a_folder_with_a_fault_is_refused_by_name_and_left_as_it_was() {
 
 #[test]
 fn a_healthy_folder_of_an_earlier_release_is_folded() {
-    let cases: [(&str, Plant); 5] = [
+    let cases: [(&str, Plant); 4] = [
         ("every record", |f| {
             for record in &RECORDS {
                 released(f, record);
@@ -147,14 +129,9 @@ fn a_healthy_folder_of_an_earlier_release_is_folded() {
         }),
         ("empty files", |f| {
             put(f, files::ACTIVITY, b"");
-            put(f, "work.db", b"");
         }),
         ("an empty copies folder", |f| {
             fs::create_dir(f.data.path().join(files::COPIES)).unwrap();
-        }),
-        ("a work graph with no node", |f| {
-            released(f, &fold::STORE);
-            sql(f, "work.db", "CREATE TABLE work_nodes(id)");
         }),
     ];
     for (what, plant) in cases {
@@ -177,7 +154,7 @@ fn an_upgraded_folder_that_lost_its_record_is_not_looked_at() {
     for end in ["", "-wal", "-shm"] {
         let _ = fs::remove_file(f.data.path().join(format!("{}{end}", files::BRAIN)));
     }
-    put(&f, "work.db.unreadable-1", b"junk");
+    put(&f, files::ACTIVITY, b"not a database");
     ready(f.data.path(), &f.vault(), now()).unwrap();
     assert_eq!(f.fts("alpha"), ["a.md"]);
 }

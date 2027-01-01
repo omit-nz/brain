@@ -594,7 +594,11 @@ pub fn writer_index(dirs: &Dirs, vault: &Vault, now: jiff::Timestamp) -> anyhow:
                 Some(brain_hours::LEGACY),
             ),
             namespace(brain_money::BRAIN_MONEY_MIGRATIONS, None, None),
-            namespace(brain_work::BRAIN_WORK_MIGRATIONS, None, None),
+            namespace(
+                brain_work::BRAIN_WORK_MIGRATIONS,
+                None,
+                Some(brain_work::LEGACY),
+            ),
         ],
         &[namespace(
             brain_reflex::CACHE_VERDICTS_MIGRATIONS,

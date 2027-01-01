@@ -302,11 +302,12 @@ fn folded(f: &Fixture) -> Vec<String> {
     )
 }
 
-const ALL_FOLDED: [&str; 4] = [
+const ALL_FOLDED: [&str; 5] = [
     "folded:activity.db",
     "folded:hours.db",
     "folded:store.db",
     "folded:transcripts.db",
+    "folded:work.db",
 ];
 
 /// The names in `dir`, logs aside, in order.

@@ -253,7 +253,10 @@ fn fold(
     let was = store::gap(&tx)?;
     for (i, ((l, _), (number, holds))) in sources.iter().zip(&holdings).enumerate() {
         let read = format!("read:{}", l.file);
-        if upgraded && folded.iter().any(|f| f == l.file) {
+        // One made before the work graph was folded may hold a graph of its own, which is never
+        // replaced.
+        let own_graph = l.file == files::WORK && has_nodes(&tx)?;
+        if upgraded && (folded.iter().any(|f| f == l.file) || own_graph) {
             // Its rows stay in the archive.
             let (read_fences, all) = fences(&tx, |fence| {
                 Ok(old_name(l, fence).map(|old| format!("{}.{old}", schema(i))))
@@ -356,9 +359,10 @@ fn open_to_unmark(cache: &Path) -> anyhow::Result<Connection> {
 }
 
 /// Every name a release before `brain.db` kept a database under.
-pub(crate) const NAMES: [&str; 6] = [
+pub(crate) const NAMES: [&str; 7] = [
     files::STORE,
     files::HOURS,
+    files::WORK,
     files::TRANSCRIPTS,
     files::ACTIVITY,
     files::VERDICTS,
@@ -366,11 +370,12 @@ pub(crate) const NAMES: [&str; 6] = [
 ];
 
 /// The daily copies and markers those releases kept beside them.
-const BESIDE: [&str; 4] = [
+const BESIDE: [&str; 5] = [
     files::COPIES,
     files::MADE,
     files::HOURS_COPIES,
     files::HOURS_MADE,
+    files::WORK_COPIES,
 ];
 
 /// What is left under a legacy name: no table but a count of steps no release reaches, which none
@@ -1095,6 +1100,13 @@ fn clear_temporary(data: &Path) -> anyhow::Result<()> {
         }
     }
     Ok(())
+}
+
+/// Whether `brain.db` holds a node of the work graph.
+fn has_nodes(conn: &Connection) -> rusqlite::Result<bool> {
+    conn.query_row("SELECT EXISTS (SELECT 1 FROM main.work_nodes)", [], |r| {
+        r.get(0)
+    })
 }
 
 /// Moves the tables `legacy` takes from its copy, attached as `schema`, and checks that every row

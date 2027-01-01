@@ -1,0 +1,249 @@
+//! `work.db` of brain 0.14.1 folded into `brain.db`. `fixtures/work_db/6.sql` is a graph that
+//! release wrote.
+
+use std::fs;
+
+use brain_index::files;
+use brain_index::look::Refused;
+use brain_index::records::{BatchId, Writer};
+use brain_index::upgrade::{ExtraFold, ready_with};
+use brain_note::Vault;
+use brain_work::verbs::{self, Claim};
+use brain_work::{BRAIN_WORK_MIGRATIONS, LEGACY, Work};
+use rusqlite::Connection;
+use tempfile::TempDir;
+
+const GRAPH: &str = include_str!("../fixtures/work_db/6.sql");
+const BATCH: &str = "0194f000-0000-7000-8000-000000000008";
+const FITTING: &str = "0194f000-0000-7000-8000-000000000003";
+
+/// A node as 0.14.1 wrote it into its log.
+const BODY_0_14_1: &str = "
+    SELECT json_object(
+        'title', n.title, 'tier', n.tier, 'state', n.state, 'owner', n.owner,
+        'target', n.target, 'target_date', n.target_date, 'due', n.due,
+        'done_check', n.done_check, 'blocker_class', n.blocker_class,
+        'blocker_ref', n.blocker_ref, 'follow_up_at', n.follow_up_at,
+        'follow_up_room', n.follow_up_room, 'follow_up_vault', n.follow_up_vault,
+        'created_at', n.created_at, 'guess_minutes', n.guess_minutes,
+        'waits_on_text', n.waits_on, 'work_kind', n.work_kind,
+        'waits_on', json((SELECT json_object('room', c.room, 'author', c.author, 'since', c.since)
+                            FROM work_clears c WHERE c.node = n.id)),
+        'edges', json((SELECT json_group_array(
+                              json_object('id', e.id, 'from', e.from_node,
+                                          'to', e.to_node, 'kind', e.kind)
+                              ORDER BY e.id)
+                         FROM work_edges e WHERE e.from_node = n.id OR e.to_node = n.id)))
+      FROM work_nodes n WHERE n.id = ?1";
+
+const TABLES: [&str; 10] = [
+    "batches",
+    "changes",
+    "work_pools",
+    "work_nodes",
+    "work_edges",
+    "work_moves",
+    "work_clears",
+    "work_wakes",
+    "work_late_posts",
+    "work_late",
+];
+
+struct Folder {
+    data: TempDir,
+    notes: TempDir,
+}
+
+impl Folder {
+    fn new() -> Folder {
+        Folder {
+            data: TempDir::new().unwrap(),
+            notes: TempDir::new().unwrap(),
+        }
+    }
+
+    fn at(&self, name: &str) -> std::path::PathBuf {
+        self.data.path().join(name)
+    }
+
+    fn open(&self, name: &str) -> Connection {
+        Connection::open(self.at(name)).unwrap()
+    }
+
+    /// `work.db` as 0.14.1 left it, closed.
+    fn released(&self) -> Connection {
+        let conn = self.open(files::WORK);
+        conn.execute_batch(GRAPH).unwrap();
+        conn
+    }
+
+    fn start(&self) -> anyhow::Result<()> {
+        let vault = Vault::open(self.notes.path()).unwrap();
+        let work = ExtraFold {
+            migrations: BRAIN_WORK_MIGRATIONS,
+            carry_on_rebuild: None,
+            legacy: Some(LEGACY),
+        };
+        let now = "2027-01-02T00:00:00Z".parse().unwrap();
+        ready_with(self.data.path(), &vault, now, &[work], &[])?;
+        Ok(())
+    }
+}
+
+/// Every row of `table`, its columns by name, in an order of its own values.
+fn rows(conn: &Connection, table: &str) -> Vec<String> {
+    let mut columns: Vec<String> = conn
+        .prepare("SELECT name FROM pragma_table_info(?1)")
+        .unwrap()
+        .query_map([table], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    columns.sort();
+    let pairs: Vec<String> = columns.iter().map(|c| format!("'{c}', {c}")).collect();
+    let sql = format!(
+        "SELECT json_object({}) FROM {table} ORDER BY 1",
+        pairs.join(", ")
+    );
+    let mut st = conn.prepare(&sql).unwrap();
+    let rows = st.query_map([], |r| r.get(0)).unwrap();
+    rows.collect::<Result<_, _>>().unwrap()
+}
+
+#[test]
+fn the_graph_of_0_14_1_is_taken_whole_and_its_name_is_left_refusing() {
+    let f = Folder::new();
+    let old = f.released();
+    let held: Vec<Vec<String>> = TABLES.iter().map(|t| rows(&old, t)).collect();
+    drop(old);
+    fs::create_dir(f.at(files::WORK_COPIES)).unwrap();
+
+    f.start().unwrap();
+
+    let brain = f.open(files::BRAIN);
+    for (table, held) in TABLES.iter().zip(held) {
+        assert!(!held.is_empty(), "{table}");
+        assert_eq!(rows(&brain, table), held, "{table}");
+    }
+    let left: String = f
+        .open(files::WORK)
+        .query_row(
+            "SELECT value FROM meta WHERE key = 'schema_version'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(left, "999");
+    assert!(!f.at(files::WORK_COPIES).exists());
+}
+
+/// A batch 0.14.1 logged is taken back here, and what the log does not move stays.
+#[test]
+fn a_batch_0_14_1_wrote_is_undone() {
+    let f = Folder::new();
+    let old = f.released();
+    let after: String = old.query_row(BODY_0_14_1, [FITTING], |r| r.get(0)).unwrap();
+    old.execute(
+        "UPDATE changes SET after = ?1, before = json_set(
+             ?1, '$.state', 'active', '$.blocker_class', NULL, '$.blocker_ref', '',
+             '$.follow_up_at', NULL, '$.follow_up_room', '', '$.follow_up_vault', '')",
+        [&after],
+    )
+    .unwrap();
+    drop(old);
+    f.start().unwrap();
+
+    let mut work = Work::open_in(f.data.path()).unwrap();
+    let batch = BatchId(BATCH.to_string());
+    verbs::undo(work.conn(), Writer::Person, 1_792_000_000_000, &batch).unwrap();
+
+    let node: (String, i64, String, String) = work
+        .conn()
+        .query_row(
+            "SELECT state, guess_minutes, work_kind, follow_up_room FROM work_nodes WHERE id = ?1",
+            [FITTING],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .unwrap();
+    assert_eq!(node, ("active".into(), 240, "fitting".into(), "".into()));
+}
+
+/// A `brain.db` made before `work.db` was folded may hold a graph of its own.
+#[test]
+fn a_graph_brain_db_already_holds_is_not_replaced() {
+    let f = Folder::new();
+    f.start().unwrap();
+    f.open(files::BRAIN)
+        .execute("DELETE FROM meta WHERE key = ?1", ["folded:work.db"])
+        .unwrap();
+    let mut work = Work::open_in(f.data.path()).unwrap();
+    verbs::add(
+        work.conn(),
+        Writer::Person,
+        1,
+        "Call the mill",
+        None,
+        None,
+        Claim::default(),
+    )
+    .unwrap();
+    drop(work);
+    drop(f.released());
+
+    f.start().unwrap();
+
+    let titles: Vec<String> = f
+        .open(files::BRAIN)
+        .prepare("SELECT title FROM work_nodes")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(titles, ["Call the mill"]);
+    assert!(f.at(files::LEGACY_ARCHIVE).join("work.db.1").exists());
+}
+
+#[test]
+fn a_graph_that_is_not_healthy_is_refused_by_name() {
+    type Plant = fn(&Folder);
+    let cases: [(&str, Plant); 3] = [
+        ("record-gone in work.db", |f| {
+            fs::write(f.at(files::WORK), b"").unwrap();
+            fs::create_dir(f.at(files::WORK_COPIES)).unwrap();
+            fs::write(f.at(files::WORK_COPIES).join("1.2026-12-01.db"), b"").unwrap();
+        }),
+        ("steps-newer in work.db", |f| {
+            let conn = f.released();
+            conn.execute(
+                "UPDATE meta SET value = '7' WHERE key = 'schema_version'",
+                [],
+            )
+            .unwrap();
+        }),
+        ("table-missing in work.db", |f| {
+            f.released().execute_batch("DROP TABLE work_late").unwrap();
+        }),
+    ];
+    for (fault, plant) in cases {
+        let f = Folder::new();
+        plant(&f);
+        let err = f.start().expect_err(fault);
+        assert!(err.is::<Refused>(), "{fault}: {err:#}");
+        assert!(format!("{err:#}").contains(fault), "{fault}: {err:#}");
+        assert!(!f.at(files::BRAIN).exists(), "{fault}");
+    }
+}
+
+/// An empty graph, as 0.14.1 makes at each start, keeps nothing back.
+#[test]
+fn a_graph_with_no_node_is_folded() {
+    let f = Folder::new();
+    let conn = f.released();
+    for table in TABLES.iter().rev() {
+        conn.execute_batch(&format!("DELETE FROM {table}")).unwrap();
+    }
+    drop(conn);
+    f.start().unwrap();
+    assert!(rows(&f.open(files::BRAIN), "work_nodes").is_empty());
+}
