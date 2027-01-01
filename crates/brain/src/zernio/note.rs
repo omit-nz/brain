@@ -1,12 +1,12 @@
 //! The week's note as text, and when it may replace the one already there. A pull replaces a note
-//! only when every row the note counts is in the pull with at least as many numbers; a missing row
-//! has none. Whatever the cause (Zernio still counting, no data, its quota, a busy or refused
-//! answer, no answer at all, a failed read, a post taken down or deleted, an account gone or no
-//! longer ticked, another account's key, a metric no longer given), brain cannot tell it from
-//! numbers lost, so the note stays until the person takes the new pull. The frontmatter says how
-//! many numbers each row holds, each filled cell counted, so the next pull can tell.
+//! only when every number the note holds is a number in the pull too; a missing row has none, and a
+//! number gained never pays for one lost. Whatever the cause (Zernio still counting, no data, its
+//! quota, a busy or refused answer, no answer at all, a failed read, a post taken down or deleted,
+//! an account gone or no longer ticked, another account's key, a metric no longer given), brain
+//! cannot tell it from numbers lost, so the note stays until the person takes the new pull. The
+//! frontmatter holds a mark for each filled cell, so the next pull can tell.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use brain_note::{Frontmatter, Split, holds_secret};
@@ -19,13 +19,28 @@ use crate::import::provider::{Outcome, Rendered, id_of, note, sha, write_keeping
 /// How much of a post's text the note shows.
 const EXCERPT: usize = 60;
 /// The frontmatter key that holds how many numbers the rows hold, each filled cell (a 0 among
-/// them, no data not). A note with this alone, from before `ROWS`, is judged by it.
+/// them, no data not). A note with this alone is judged by it.
 const READ: &str = "numbers_read";
-/// The key that holds the same for each row with any, as `digest.count` apart by spaces.
+/// The key that holds the mark of each of those cells, apart by spaces. Release 0.14.1 writes and
+/// reads the same key and marks.
+const CELLS: &str = "cells_read";
+/// The key a build before the marks held its counts under, for each row with any, as
+/// `digest.count` apart by spaces: read, never written.
 const ROWS: &str = "numbers_by_row";
 
-/// How many numbers each of `rows` holds, by a digest of its account, platform and post: short, the
-/// same at every pull, and nothing of Zernio's.
+/// A mark for each number `rows` hold, by its post, platform, account and metric: short, the same
+/// at every pull, and nothing of Zernio's. Another way to make one would keep every note there is.
+fn marks(rows: &[Row]) -> BTreeSet<String> {
+    rows.iter()
+        .flat_map(|r| r.got.metrics().into_iter().map(move |metric| (r, metric)))
+        .map(|(r, metric)| {
+            let of = format!("{}\n{}\n{}\n{metric}", r.post, r.platform, r.account_id);
+            id_of(&of).replace('-', "")[..16].to_string()
+        })
+        .collect()
+}
+
+/// How many numbers each of `rows` holds, by a digest of its account, platform and post.
 fn counts(rows: &[Row]) -> BTreeMap<String, usize> {
     let mut of = BTreeMap::new();
     for r in rows {
@@ -35,7 +50,7 @@ fn counts(rows: &[Row]) -> BTreeMap<String, usize> {
     of
 }
 
-/// The counts a note's frontmatter holds, or `None` when it holds none brain can read.
+/// The counts by row a note's frontmatter holds, or `None` when it holds none brain can read.
 fn counts_in(fm: &Frontmatter) -> Option<BTreeMap<String, usize>> {
     fm.words(ROWS)?
         .split(' ')
@@ -272,12 +287,7 @@ pub(super) fn render(p: &Parts) -> anyhow::Result<(String, usize)> {
     let label = p.ask.week.label();
     let title = format!("Zernio posts, week {label}");
     let read = p.read.to_string();
-    let by_row: Vec<String> = counts(p.rows)
-        .into_iter()
-        .filter(|(_, n)| *n > 0)
-        .map(|(row, n)| format!("{row}.{n}"))
-        .collect();
-    let by_row = by_row.join(" ");
+    let cells = marks(p.rows).into_iter().collect::<Vec<_>>().join(" ");
     // The day search dates the note by: nothing else in it holds one.
     let monday = p.ask.week.monday.to_string();
     let fields = [
@@ -286,10 +296,10 @@ pub(super) fn render(p: &Parts) -> anyhow::Result<(String, usize)> {
         ("source", "zernio"),
         ("week", label.as_str()),
         (READ, read.as_str()),
-        (ROWS, by_row.as_str()),
+        (CELLS, cells.as_str()),
     ];
     // A week with no numbers has none to keep.
-    let fields = &fields[..fields.len() - usize::from(by_row.is_empty())];
+    let fields = &fields[..fields.len() - usize::from(cells.is_empty())];
     let (body, left_out) = settle(&body(p));
     let text = note(&id_of(&format!("zernio:{label}")), fields, p.ask.me, &body)?;
     Ok((text, left_out))
@@ -427,13 +437,17 @@ pub(crate) enum Saved {
     KeptFuller,
 }
 
-/// Whether `new` may replace a note that reads `old`: only when every row `old` counts is in `new`
-/// with at least as many numbers. A note from before rows were counted goes by its total. The
-/// writer asks it of the note as it read it, and only of one nobody has written in.
+/// Whether `new` may replace a note that reads `old`: only when `new` has every number `old` has a
+/// mark for. A note with no marks goes by its counts by row, and one with neither by its total.
+/// The writer asks it of the note as it read it, and only of one nobody has written in.
 fn replaces(old: &str, new: &Pulled) -> bool {
     let Some(fm) = Split::parse(old).fm.ok().flatten() else {
         return true;
     };
+    if let Some(held) = fm.words(CELLS) {
+        let now = marks(&new.rows);
+        return held.split_whitespace().all(|mark| now.contains(mark));
+    }
     let Some(held) = counts_in(&fm) else {
         let read = fm.words(READ).and_then(|n| n.trim().parse::<usize>().ok());
         return read.is_none_or(|n| new.read >= n);
@@ -443,7 +457,7 @@ fn replaces(old: &str, new: &Pulled) -> bool {
         .all(|(row, n)| now.get(row).is_some_and(|read| read >= n))
 }
 
-/// Writes `rendered`, the note of `pulled`, under `root`, unless a row would lose numbers.
+/// Writes `rendered`, the note of `pulled`, under `root`, unless it would lose a number.
 /// The writer reads the note once and asks `replaces` of those bytes; a file that is not text is
 /// kept as the person's.
 pub(crate) fn save(root: &Path, rendered: &Rendered, pulled: &Pulled) -> anyhow::Result<Saved> {

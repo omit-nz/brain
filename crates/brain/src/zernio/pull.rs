@@ -69,15 +69,26 @@ pub(crate) enum Got {
 }
 
 impl Got {
-    /// How many numbers this is: every filled cell, a 0 among them, so one metric lost is seen.
+    /// The metrics this has a number for: every filled cell, a 0 among them, so one lost is seen.
+    pub(super) fn metrics(&self) -> Vec<&'static str> {
+        let Got::Numbers(n) = self else {
+            return Vec::new();
+        };
+        [
+            ("likes", n.likes),
+            ("comments", n.comments),
+            ("views", n.views),
+            ("reach", n.reach),
+            ("saves", n.saves),
+        ]
+        .into_iter()
+        .filter_map(|(metric, number)| number.map(|_| metric))
+        .collect()
+    }
+
+    /// How many numbers this is.
     pub(super) fn count(&self) -> usize {
-        match self {
-            Got::Numbers(n) => [n.likes, n.comments, n.views, n.reach, n.saves]
-                .iter()
-                .filter(|m| m.is_some())
-                .count(),
-            _ => 0,
-        }
+        self.metrics().len()
     }
 }
 
