@@ -1292,6 +1292,8 @@ fn memory_cmd(dirs: &Dirs, clock: &dyn Clock, action: MemoryAction) -> anyhow::R
         MemoryAction::Follow { projects } => {
             let found = setup::followable(&projects)
                 .with_context(|| format!("{}: no such folder", projects.display()))?;
+            // Nothing is followed while what is left out cannot be read, as the pass itself holds.
+            sessions::left_out(dirs)?;
             Config::edit(dirs, |config| config.memory.on(Some(found)))?
         }
         MemoryAction::Run => Config::load(dirs)?,

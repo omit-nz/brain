@@ -138,7 +138,7 @@ fn junk(data: &Path, file: &str) {
 }
 
 /// Runs `args` on each folder no upgrade takes, and holds it to say the record waits, with no note
-/// and nothing in the data folder changed. `make` gives the home, whose import records are kept.
+/// and nothing in the data folder or the config changed. `make` gives the home, whose import records are kept.
 pub(crate) fn writes_nothing_where_refused(make: impl Fn() -> Home, args: &[&str]) {
     for (what, plant) in REFUSED {
         let h = make();
@@ -152,6 +152,8 @@ pub(crate) fn writes_nothing_where_refused(make: impl Fn() -> Home, args: &[&str
             }
         }
         plant(&data);
+        let config = h.home.path().join("config/config.toml");
+        let configured = fs::read_to_string(&config).unwrap();
         let before = (held(&data), held(h.vault.path()));
 
         let out = h.brain().args(args).output().unwrap();
@@ -165,6 +167,8 @@ pub(crate) fn writes_nothing_where_refused(make: impl Fn() -> Home, args: &[&str
         let names = |of: &[(PathBuf, Vec<u8>)]| of.iter().map(|f| f.0.clone()).collect::<Vec<_>>();
         assert_eq!(names(&after.1), names(&before.1), "{what}: {said}");
         assert_eq!(after, before, "{what}: {said}");
+        let after = fs::read_to_string(&config).unwrap();
+        assert_eq!(after, configured, "{what}: {said}");
     }
 }
 
