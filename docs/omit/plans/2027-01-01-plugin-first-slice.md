@@ -21,7 +21,7 @@ There is no spec. The question: can this live in what brain already has? Extensi
 ## Global Constraints
 
 - Manifest keys are exactly `api = 1`, `name`, `reads` (vault folders), `work` (only `"add"`). Any other key is refused, so a plugin cannot write the question. Guard: test: `a_manifest_with_an_unknown_key_is_refused` (Task 1).
-- The yes holds for exact content: any change to either file ends it. Guard: test: `an_edit_to_either_file_ends_the_yes` (Task 1).
+- The yes holds for exact content: any change to either file ends it. Guard: test: `an_edit_to_either_file_ends_the_yes` (Task 2).
 - Only the daemon records a yes. Guard: test: `only_the_daemon_turns_a_plugin_on` in `crates/brain-repo-rules` (Task 2).
 - A plugin reads no note a model is held from. Guard: test: `a_no_ai_note_never_reaches_a_script` (Task 3).
 - A run ends by its deadline, also inside a built in call. Guard: test: `a_script_stuck_in_a_built_in_call_is_killed` (Task 4).
@@ -30,11 +30,11 @@ There is no spec. The question: can this live in what brain already has? Extensi
 - No public line says this is released. Guard: review; the slice adds no README claim.
 
 Codebase care:
-- layering: `ARCHITECTURE.md`. Platform code stays in `brain-platform`.
+- layering: `ARCHITECTURE.md` and `crates/brain/CONTEXT.md`. Platform code stays in `brain-platform`.
 - patterns: consent is a request file the daemon takes and asks about (`share::ask`, `share::take`); files are written with `write_atomic(&dirs.data, rel, bytes, Privacy::Private)`.
 - invariants: The work call and the ref store are reached only through one module, `script::steps`. Prevents: a second writer of refs when they move to the feed's apply function. Binds: T4.
 - defect classes: none matched beyond the three in `CODING_STANDARDS.md` (state safe under the last released daemon: binds T1, T4, new key and file names only).
-- docs that move: `ARCHITECTURE.md` (T5), the plugin guide (T5).
+- docs that move: `crates/brain/CONTEXT.md` (T5), the plugin guide (T5).
 
 ## Review Focus
 
@@ -74,37 +74,38 @@ none
 ### Task 1: Manifest, hash and the record of a yes
 
 **Files:**
-- Create: `crates/brain/src/script/mod.rs`, `crates/brain/src/script/manifest.rs`, `crates/brain/tests/it/script.rs`
-- Modify: `crates/brain/src/lib.rs`, `crates/brain/tests/it/main.rs`
-- Test: `crates/brain/tests/it/script.rs` and unit tests in `manifest.rs`
+- Create: `crates/brain/src/script/mod.rs`, `crates/brain/src/script/manifest.rs`
+- Modify: `crates/brain/src/main.rs`
+- Test: unit tests in `manifest.rs`
 
 **Proof:** the unit tests pass.
 
 **Interfaces:**
 - Produces: `pub struct Loaded { pub name: String, pub reads: Vec<String>, pub adds: bool, pub script: String, pub hash: String }`
-- Produces: `pub fn load(dirs: &Dirs, vault: &Vault, name: &str) -> anyhow::Result<Loaded>`
-- Produces: `pub fn approved(dirs: &Dirs, loaded: &Loaded) -> anyhow::Result<bool>`, over store meta key `plugin.approved.<name>`.
-- Produces: `pub fn list(dirs: &Dirs) -> anyhow::Result<Vec<String>>` (folders holding a `plugin.toml`), `pub fn remove(dirs: &Dirs, name: &str) -> anyhow::Result<()>` (clears the yes, archives the folder).
+- Produces: `pub fn load(vault: &Vault, save: &Path, folder: &Path) -> anyhow::Result<Loaded>`, the plugin in `folder`, which is named for it.
 
-- [ ] **Step 1:** Write failing tests: `a_manifest_with_an_unknown_key_is_refused` (`ask = "x"` is an error naming `ask`), `an_edit_to_either_file_ends_the_yes` (approve, change one byte of each file in turn, `approved` is false), `a_folder_outside_the_vault_is_refused` (`".."`, `"/tmp"`, `"private/"`, the inbox, a linked folder).
-- [ ] **Step 2:** Run `scripts/test.sh -p brain -E 'test(script)'`; expect failure to compile.
-- [ ] **Step 3:** Implement. The name rule is the one in `extension::find`, and the folder name equals `name`. The hash is SHA-256 over each file's length then bytes. Each `reads` entry goes through `share::resolve`, which already refuses the five cases; the empty string (whole vault) is refused too. Both files are read once and the bytes hashed are the bytes returned. Files over 256 KB are refused.
-- [ ] **Step 4:** Run the same command; expect PASS.
-- [ ] **Step 5:** Commit `feat(plugins): a script plugin's manifest and the hash a yes holds for`.
+- [x] **Step 1:** Write failing tests: `a_manifest_with_an_unknown_key_is_refused` (`ask = "x"` is an error naming `ask`), `an_edit_to_either_file_changes_the_hash`, `a_folder_outside_the_vault_is_refused` (`".."`, `"/tmp"`, `"private/"`, the inbox, a linked folder).
+- [x] **Step 2:** Run `scripts/test.sh -p brain -E 'test(script)'`; expect failure to compile.
+- [x] **Step 3:** Implement. The name rule is the one in `extension::find`, and the folder name equals `name`. The hash is SHA-256 over each file's length then bytes. Each `reads` entry goes through `share::resolve`, which already refuses the five cases; the empty string (whole vault) is refused too. Both files are read once and the bytes hashed are the bytes returned. Files over 256 KB are refused.
+- [x] **Step 4:** Run the same command; expect PASS.
+- [x] **Step 5:** Commit `feat(plugins): a script plugin's manifest and the hash a yes holds for`.
 
 ### Task 2: The one yes
 
 **Files:**
-- Modify: `crates/brain/src/share.rs`, `crates/brain/src/daemon.rs`, `crates/brain/src/script/mod.rs`
+- Create: `crates/brain/tests/it/script.rs`
+- Modify: `crates/brain/src/share.rs`, `crates/brain/src/daemon.rs`, `crates/brain/src/script/mod.rs`, `crates/brain/tests/it/main.rs`
 - Test: `crates/brain/tests/it/script.rs`, `crates/brain-repo-rules/tests/rules.rs`
 
 **Proof:** with `BRAIN_TEST_DIALOG` answering yes, asking then waiting leaves `approved` true; answering no leaves it false.
 
 **Interfaces:**
-- Consumes: `load`, `approved`.
+- Consumes: `load`.
+- Produces: `pub fn approved(dirs: &Dirs, loaded: &Loaded) -> anyhow::Result<bool>`, over store meta key `plugin.approved.<name>`.
+- Produces: `pub fn list(dirs: &Dirs) -> anyhow::Result<Vec<String>>` (folders holding a `plugin.toml`), `pub fn remove(dirs: &Dirs, name: &str) -> anyhow::Result<()>` (clears the yes, archives the folder).
 - Produces: `pub fn ask(dirs: &Dirs, vault: &Vault, name: &str, now: Timestamp, no_daemon: impl FnOnce() -> String) -> anyhow::Result<()>`, leaving a plugin request file, beside the share one, with name, hash and time.
 
-- [ ] **Step 1:** Write failing tests: `a_yes_turns_a_plugin_on`, `a_no_leaves_it_off`, `a_yes_to_files_changed_while_the_window_was_open_holds_nothing`, `only_the_daemon_turns_a_plugin_on` (the meta key is written only in `daemon.rs`, with a planted case).
+- [ ] **Step 1:** Write failing tests: `an_edit_to_either_file_ends_the_yes`, `a_yes_turns_a_plugin_on`, `a_no_leaves_it_off`, `a_yes_to_files_changed_while_the_window_was_open_holds_nothing`, `only_the_daemon_turns_a_plugin_on` (the meta key is written only in `daemon.rs`, with a planted case).
 - [ ] **Step 2:** Run them; expect FAIL.
 - [ ] **Step 3:** Implement. Move the take, stale and lost request handling of `share::take` into one function over a file name and use it for both. The window's words are brain's alone: `Turn on the plugin "follow-ups"?` then `It can read the notes in meetings/ and add steps to your work list. It cannot reach the network or your files.` The yes button is `Turn on`. The daemon stores the hash from the request only if the files still hash to it. One window at a time, as now.
 - [ ] **Step 4:** Run `scripts/test.sh -p brain -p brain-repo-rules`; expect PASS.
@@ -153,7 +154,7 @@ none
 ### Task 5: The agent tools, the example and the guide
 
 **Files:**
-- Modify: `crates/brain/src/mcp.rs`, `ARCHITECTURE.md`
+- Modify: `crates/brain/src/mcp.rs`, `crates/brain/CONTEXT.md`
 - Create: `docs/plugins.md`, `crates/brain/tests/it/fixtures/follow-ups/plugin.toml`, `crates/brain/tests/it/fixtures/follow-ups/main.js`
 - Test: `crates/brain/tests/it/script.rs`
 

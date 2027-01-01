@@ -43,6 +43,7 @@ mod room_guard;
 mod room_watch;
 mod runtime;
 mod scheduled;
+mod script;
 mod sessions;
 mod setup;
 mod setup_window;
