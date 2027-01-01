@@ -339,8 +339,6 @@ impl Index {
             .optional()?)
     }
 
-    /// The indexed note `target` names, by id or by vault path; only notes the index holds,
-    /// never another file in the vault.
     /// The id, path and title of each note under `folder` that this index's caller is shown.
     pub fn under_folder(&self, folder: &str) -> anyhow::Result<Vec<(String, String, String)>> {
         let mut st = self.conn.prepare(
@@ -353,6 +351,8 @@ impl Index {
         Ok(notes)
     }
 
+    /// The indexed note `target` names, by id or by vault path; only notes the index holds,
+    /// never another file in the vault.
     pub fn lookup(&self, target: &str) -> anyhow::Result<Option<Noted>> {
         // An id as the index writes it, however it was typed.
         let (by, target) = match uuid::Uuid::parse_str(target) {

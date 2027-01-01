@@ -106,7 +106,7 @@ impl Steps {
     }
 
     /// Keeps the notes a run read, once it has ended well.
-    pub fn finish(mut self, read: Vec<(String, String)>) -> anyhow::Result<()> {
+    pub fn finish(mut self, read: BTreeMap<String, String>) -> anyhow::Result<()> {
         self.state.seen.extend(read);
         self.save()
     }

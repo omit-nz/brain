@@ -3,9 +3,10 @@
 //! there: QuickJS with two calls into brain and nothing else.
 
 use std::cell::RefCell;
-use std::ffi::OsString;
+use std::collections::BTreeMap;
 use std::io::Read;
-use std::process::Stdio;
+use std::path::Path;
+use std::process::{Command, Stdio};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -34,7 +35,7 @@ const LONGEST_TITLE: usize = 500;
 /// The script is handed these two and builds nothing else: strings in, strings out.
 const PRELUDE: &str = "(notes, add) => ({
   newNotes: async (folder) => JSON.parse(notes(String(folder))),
-  work: { add: async (step) => add(String(step.title), String(step.ref ?? '')) },
+  work: { add: async (step) => add(String(step.title ?? ''), String(step.ref ?? '')) },
 })";
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -49,13 +50,7 @@ pub struct Ran {
 pub fn run(name: &str, asking: Option<&str>) -> anyhow::Result<Ran> {
     ensure!(extension::plain(name), "{name:?} is not a plugin's name");
     let deadline = test_ms("BRAIN_TEST_PLUGIN_DEADLINE_MS").unwrap_or(DEADLINE);
-    let mut args: Vec<OsString> = Vec::new();
-    if let Some(id) = asking {
-        args.extend(["--caller", id].map(OsString::from));
-    }
-    args.extend(["plugin-host", name].map(OsString::from));
-    let mut child = process::tool(std::env::current_exe()?)
-        .args(args)
+    let mut child = host_command(&std::env::current_exe()?, name, asking)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -94,11 +89,23 @@ pub fn run(name: &str, asking: Option<&str>) -> anyhow::Result<Ran> {
     serde_json::from_str(&out).with_context(|| format!("the plugin did not run: {}", out.trim()))
 }
 
+fn host_command(brain: &Path, name: &str, asking: Option<&str>) -> Command {
+    let mut command = process::tool(brain);
+    command.args(["plugin-host", name]);
+    // Not `--caller`: every user on the computer can read a command line. And never one this
+    // process inherited, which is not who asked.
+    match asking {
+        Some(id) => command.env("BRAIN_CALLER", id),
+        None => command.env_remove("BRAIN_CALLER"),
+    };
+    command
+}
+
 /// What one run holds while its script runs.
 struct Host {
     steps: Steps,
     notes: Vec<(String, Vec<ScriptNote>)>,
-    given: Vec<(String, String)>,
+    given: BTreeMap<String, String>,
     added: Vec<String>,
     adds: bool,
     /// A step was refused, so the notes are read again even if the script goes on.
@@ -176,7 +183,7 @@ pub fn host(dirs: &Dirs, name: &str, asking: Option<&str>) -> anyhow::Result<Ran
     let host = Rc::new(RefCell::new(Host {
         steps,
         notes: held,
-        given: Vec::new(),
+        given: BTreeMap::new(),
         added: Vec::new(),
         adds: loaded.adds,
         refused: false,
@@ -203,6 +210,22 @@ fn script(source: &str, host: &Rc<RefCell<Host>>) -> anyhow::Result<()> {
     let end = Instant::now() + DEADLINE * 2;
     runtime.set_interrupt_handler(Some(Box::new(move || Instant::now() > end)));
     let context = Context::full(&runtime)?;
+    // The rejections nothing has handled, by what each said.
+    let unhandled = Rc::new(RefCell::new(Vec::<String>::new()));
+    let tracked = unhandled.clone();
+    runtime.set_host_promise_rejection_tracker(Some(Box::new(move |_, _, reason, handled| {
+        let said = reason
+            .as_exception()
+            .and_then(|e| e.message())
+            .or_else(|| reason.as_string().and_then(|s| s.to_string().ok()))
+            .unwrap_or_else(|| "a promise was rejected".into());
+        let mut held = tracked.borrow_mut();
+        if !handled {
+            held.push(said);
+        } else if let Some(at) = held.iter().rposition(|h| *h == said) {
+            held.remove(at);
+        }
+    })));
     context.with(|ctx| {
         let run = || -> rquickjs::Result<()> {
             let (module, evaluated) = Module::declare(ctx.clone(), "main", source)?.eval()?;
@@ -225,10 +248,45 @@ fn script(source: &str, host: &Rc<RefCell<Host>>) -> anyhow::Result<()> {
             if let Some(promise) = returned.into_promise() {
                 promise.finish::<Value>()?;
             }
+            // What the script started and did not await runs too, before its notes count as read.
+            if let Err(job) = ctx.drain_jobs() {
+                let thrown = job.into_value(&ctx)?;
+                return Err(ctx.throw(thrown));
+            }
             Ok(())
         };
         run()
             .catch(&ctx)
             .map_err(|e| anyhow!("the plugin's script failed: {e}"))
-    })
+    })?;
+    if let Some(said) = unhandled.borrow().first() {
+        bail!("the plugin's script failed: {said}");
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::OsStr;
+
+    use super::*;
+
+    /// Every user on the computer can read a command line, and the id is the caller's handle.
+    #[test]
+    fn a_callers_id_is_not_on_the_command_line() {
+        for asking in [Some("the-handle"), None] {
+            let command = host_command(Path::new("brain"), "follow-ups", asking);
+            assert_eq!(
+                command.get_args().collect::<Vec<_>>(),
+                ["plugin-host", "follow-ups"]
+            );
+            // Set or taken away, never inherited from whoever started the caller.
+            assert!(
+                command
+                    .get_envs()
+                    .any(|(k, v)| k == "BRAIN_CALLER" && v == asking.map(OsStr::new)),
+                "{asking:?}"
+            );
+        }
+    }
 }

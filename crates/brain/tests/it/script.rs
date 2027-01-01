@@ -302,3 +302,72 @@ fn a_folder_not_granted_cannot_be_read() {
     let (said, err) = run(&h);
     assert!(err && said.contains("was not given the folder"), "{said}");
 }
+
+#[test]
+fn work_left_queued_is_done_before_the_notes_are_marked_read() {
+    let h = granted(
+        r#"export function run(brain) {
+  brain.newNotes("meetings").then(async (notes) => {
+    for (const title of ["first", "second"]) await brain.work.add({ title, ref: title });
+  });
+}
+"#,
+    );
+    let (said, err) = run(&h);
+    assert!(!err, "{said}");
+    assert!(said.contains(r#""added":["first","second"]"#), "{said}");
+}
+
+#[test]
+fn a_failure_in_work_nobody_awaited_fails_the_run() {
+    let h = granted(
+        r#"export async function run(brain) {
+  brain.newNotes("meetings").then(() => { throw new Error("half way"); });
+}
+"#,
+    );
+    // Twice: the notes stay unread, so the next run meets the same failure.
+    for _ in 0..2 {
+        let (said, err) = run(&h);
+        assert!(err && said.contains("half way"), "{said}");
+    }
+}
+
+#[test]
+fn a_failure_the_script_catches_does_not_fail_the_run() {
+    let h = granted(
+        r#"export async function run(brain) {
+  await brain.newNotes("meetings");
+  const late = Promise.reject(new Error("expected"));
+  await null;
+  await late.catch(() => {});
+}
+"#,
+    );
+    let (said, err) = run(&h);
+    assert!(!err && said.contains(r#""read":1"#), "{said}");
+}
+
+#[test]
+fn a_note_asked_for_twice_is_counted_once() {
+    let h = granted(
+        r#"export async function run(brain) {
+  await brain.newNotes("meetings");
+  await brain.newNotes("meetings/");
+}
+"#,
+    );
+    let (said, err) = run(&h);
+    assert!(!err && said.contains(r#""read":1,"#), "{said}");
+}
+
+#[test]
+fn a_step_with_no_title_is_refused() {
+    let h = granted(
+        r#"export async function run(brain) { await brain.work.add({ ref: "one" }); }
+"#,
+    );
+    let (said, err) = run(&h);
+    assert!(err && said.contains("has a title"), "{said}");
+    assert!(!open_steps(&h).contains("undefined"));
+}
