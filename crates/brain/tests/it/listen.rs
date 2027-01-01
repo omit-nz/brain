@@ -11,13 +11,17 @@ use brain_platform::clock::{Clock, SystemClock};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
-use super::Home;
+use super::daemon::until;
+use super::{Home, woken};
 
 const T: &str = "2026-11-26T08:00:00Z";
 /// What a loaded CI runner may take to wake a listener.
 const BOUND: Duration = Duration::from_secs(20);
 /// How long a test waits to be sure a line is not coming.
 const QUIET: Duration = Duration::from_secs(2);
+/// Past the follow-up read a change to a room's folder queues two seconds on, with time over for a
+/// loaded runner to hear of the change late.
+const PAST_FOLLOW_UP: Duration = Duration::from_secs(8);
 
 fn home() -> Home {
     let h = Home::new();
@@ -132,14 +136,25 @@ impl Drop for Listener {
     }
 }
 
+/// A timed re-read would hear the post too, so a test of the event's wake names one no
+/// test lasts long enough to reach.
+const NO_REREAD: &[(&str, &str)] = &[("BRAIN_TEST_REREAD_MS", "600000")];
+
 #[test]
 fn a_post_in_a_followed_room_reaches_the_listener() {
     let h = home();
     follow(&h, "s1", "squads", "lane");
     hold(&h, "squads", "lane", "s1");
-    let l = Listener::start(&h, Some("s1"), &[]);
-    post_in(&h, "squads", "manager", "first line\nsecond line");
-    let line = l.next(BOUND).expect("the post reached the listener");
+    // The room is there before the watch: a folder made while it is armed goes unheard.
+    post_in(&h, "squads", "manager", "makes the room");
+    let l = Listener::start(&h, Some("s1"), NO_REREAD);
+    assert!(l.next(BOUND).unwrap().contains("makes the room"));
+    let line = woken(
+        &|d| l.next(d),
+        &|t| post_in(&h, "squads", "manager", t),
+        "first line\nsecond line",
+        "first line",
+    );
     assert!(line.starts_with("<post "), "{line}");
     assert!(line.contains("first line&#10;second line"), "{line}");
     post_in(&h, "board", "manager", "not followed");
@@ -232,14 +247,34 @@ fn a_follow_written_before_the_listener_starts_is_heard() {
 #[test]
 fn a_follow_added_while_listening_is_heard() {
     let h = home();
-    let l = Listener::start(&h, Some("s1"), &[]);
+    post_in(&h, "board", "manager", "makes the board");
+    post_in(&h, "squads", "manager", "makes the room");
+    follow(&h, "s1", "board", "lane");
+    hold(&h, "board", "lane", "s1");
     hold(&h, "squads", "lane", "s1");
-    follow(&h, "s1", "squads", "lane");
-    // The follow is read on its file's event; a post made once it has had time to land is heard.
-    std::thread::sleep(Duration::from_millis(500));
-    post_in(&h, "squads", "manager", "after the join");
-    let line = l.next(BOUND).expect("the new follow was heard");
-    assert!(line.contains("after the join"), "{line}");
+    let l = Listener::start(&h, Some("s1"), NO_REREAD);
+    assert!(l.next(BOUND).unwrap().contains("makes the board"));
+    // A post its event woke says the watch is live, so the one write below has an event.
+    woken(
+        &|d| l.next(d),
+        &|t| post_in(&h, "board", "manager", t),
+        "the watch is live",
+        "the watch is live",
+    );
+    // Written once, and nothing is posted until it is heard: only this write's own event can have
+    // the post already in the room printed.
+    let room = |name| json!({"kind": "room", "room": name, "as": "lane", "named": false});
+    follows(&h, "s1", json!([room("board"), room("squads")]));
+    assert!(
+        hears(&l, "makes the room", 1, Instant::now() + BOUND),
+        "the first write of the follows was not heard"
+    );
+    woken(
+        &|d| l.next(d),
+        &|t| post_in(&h, "squads", "manager", t),
+        "after the join",
+        "after the join",
+    );
 }
 
 #[test]
@@ -596,6 +631,117 @@ fn room_leave_stops_the_push() {
     assert_eq!(again, "This session was not following squads.");
 }
 
+/// Whether `times` lines holding `want` are printed by `until`.
+fn hears(l: &Listener, want: &str, times: usize, until: Instant) -> bool {
+    let mut left = times;
+    while left > 0 {
+        match l.next(until.saturating_duration_since(Instant::now())) {
+            Some(line) => left -= usize::from(line.contains(want)),
+            None => return false,
+        }
+    }
+    // A line already queued is taken with no time left, so one taken late is told apart here.
+    Instant::now() <= until
+}
+
+/// Joins squads as the lane, which will leave, and as a witness, which stays: a post heard once
+/// was heard by the witness alone, and twice by a lane still followed too.
+fn joins_both(m: &mut super::mcp::Mcp) {
+    for reader in ["lane", "witness"] {
+        let (text, err) = m.text("room_join", json!({"room": "squads", "as": reader}));
+        assert!(!err, "{text}");
+    }
+}
+
+/// What `joins_both` leaves, written with no server: squads followed as the lane and as a witness.
+/// Gives what it wrote.
+fn follows_both(h: &Home) -> serde_json::Value {
+    let both = json!([
+        {"kind": "room", "room": "squads", "as": "lane", "named": false},
+        {"kind": "room", "room": "squads", "as": "witness", "named": false},
+    ]);
+    follows(h, "s1", both.clone());
+    hold(h, "squads", "lane", "s1");
+    hold(h, "squads", "witness", "s1");
+    both
+}
+
+/// A gate that holds a listener once for each time its file is made: the next time the listener sets
+/// its watch again, with the follows file unwatched.
+fn rearm_gate(h: &Home) -> std::path::PathBuf {
+    h.user.path().join("rearm-gate")
+}
+
+/// Has the lane leave while the gate holds the listener with the follows file unwatched, and
+/// posts before it is let go, so the pass that ends the gap reads the post: the witness alone
+/// hears it. The listener waits for the test, so no slow machine puts the leave outside the gap.
+fn leaves_in_the_gap(h: &Home, l: &Listener, m: &mut super::mcp::Mcp) {
+    let waiting = rearm_gate(h).with_extension("waiting");
+    until(
+        "the watch to be set again",
+        || waiting.exists(),
+        String::new,
+    );
+    let (left, _) = m.text("room_leave", json!({"room": "squads", "as": "lane"}));
+    assert_eq!(left, "Left squads.");
+    post_in(h, "squads", "manager", "after leaving");
+    // Only the test removes this file, and the listener is held for as long as it is there.
+    fs::remove_file(&waiting).expect("the listener was held over the leave and the post");
+    assert!(
+        hears(l, "after leaving", 1, Instant::now() + BOUND),
+        "the witness did not hear the post after the leave"
+    );
+    while let Some(line) = l.next(QUIET) {
+        assert!(
+            !line.contains("after leaving"),
+            "the lane still hears: {line}"
+        );
+    }
+}
+
+#[test]
+fn a_leave_while_the_watch_is_set_again_is_heard() {
+    let h = home();
+    // The room is there already, so only the timed re-read sets the watch again.
+    post_in(&h, "squads", "manager", "makes the room");
+    let gate = rearm_gate(&h);
+    let env = [
+        ("BRAIN_TEST_REREAD_MS", "1000"),
+        ("BRAIN_TEST_REARM_GATE", gate.to_str().unwrap()),
+    ];
+    let l = Listener::start(&h, Some("s1"), &env);
+    let mut m = server(&h, "s1");
+    joins_both(&mut m);
+    post_in(&h, "squads", "manager", "joined");
+    assert!(
+        hears(&l, "joined", 2, Instant::now() + BOUND),
+        "the joins were not heard"
+    );
+    fs::write(&gate, "").unwrap();
+    leaves_in_the_gap(&h, &l, &mut m);
+}
+
+#[test]
+fn a_leave_as_the_room_is_first_made_is_heard() {
+    let h = home();
+    let gate = rearm_gate(&h);
+    let env = [
+        NO_REREAD[0],
+        ("BRAIN_TEST_REARM_GATE", gate.to_str().unwrap()),
+    ];
+    // Followed before the listener starts, and not by a join after it: a join's event still queued
+    // as the room is made would have the follows read again whatever the new room did. The ready
+    // line comes once the watch is live and the follows are read, so from here only the rooms
+    // folder coming can have them read again.
+    follows_both(&h);
+    let l = Listener::start(&h, Some("s1"), &env);
+    let mut m = server(&h, "s1");
+    fs::write(&gate, "").unwrap();
+    // The first post makes the rooms folder, so the watch is set again.
+    post_in(&h, "squads", "manager", "first");
+    leaves_in_the_gap(&h, &l, &mut m);
+}
+
 #[test]
 fn a_post_during_the_join_is_never_lost() {
     let h = home();
@@ -752,18 +898,39 @@ fn a_join_keeps_a_follow_of_a_later_kind() {
 #[test]
 fn another_sessions_follows_wake_nothing() {
     let h = home();
-    follow(&h, "s1", "squads", "lane");
+    post_in(&h, "squads", "manager", "makes the room");
+    // Two readers of one room: a pass its event wakes reads the lane, then the witness.
+    let both = follows_both(&h);
+    // No timed re-read comes inside the test, as one would print the post held back below.
+    let l = Listener::start(&h, Some("s1"), NO_REREAD);
+    for _ in 0..2 {
+        assert!(l.next(BOUND).unwrap().contains("makes the room"));
+    }
+    // A post made while the lane's mark is another's is left unread by the lane, and the witness
+    // printing it says that its event is spent. Any later read of the lane would print it.
+    hold(&h, "squads", "lane", "other");
+    woken(
+        &|d| l.next(d),
+        &|t| post_in(&h, "squads", "manager", t),
+        "held back",
+        "held back",
+    );
+    assert_eq!(l.next(PAST_FOLLOW_UP), None);
+    // Nothing watches the marks, so giving the lane back wakes nothing.
     hold(&h, "squads", "lane", "s1");
-    post_in(&h, "squads", "manager", "first");
-    let l = Listener::start(&h, Some("s1"), &[]);
-    assert!(l.next(BOUND).is_some());
-    let read = watch_mark(&h, "squads", "lane").with_extension("read");
-    let stamp = || fs::metadata(&read).and_then(|m| m.modified()).unwrap();
-    std::thread::sleep(Duration::from_millis(500));
-    let before = stamp();
     follows(&h, "s2", json!([]));
-    std::thread::sleep(Duration::from_secs(1));
-    assert_eq!(stamp(), before, "another session's file made it read again");
+    assert_eq!(
+        l.next(PAST_FOLLOW_UP),
+        None,
+        "another session's file made it read again"
+    );
+    // The session's own file does wake it, so the quiet above was not a deaf watch.
+    follows(&h, "s1", both);
+    // The lane also left unread any nudge `woken` made, and may print one first.
+    assert!(
+        hears(&l, "held back", 1, Instant::now() + BOUND),
+        "its own file did not wake it"
+    );
 }
 
 #[test]
