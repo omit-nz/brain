@@ -992,14 +992,6 @@ impl Kept {
         fs::set_permissions(&self.folder, fs::Permissions::from_mode(mode)).unwrap();
     }
 
-    /// Whether the file itself can be written. A writer's start makes the folder owner-only
-    /// again, so this is what stops the scrub of a command that starts one.
-    fn allow_file(&self, writes: bool) {
-        use std::os::unix::fs::PermissionsExt;
-        let mode = if writes { 0o600 } else { 0o400 };
-        fs::set_permissions(&self.file, fs::Permissions::from_mode(mode)).unwrap();
-    }
-
     fn held(&self) -> i64 {
         let sql = "SELECT count(*) FROM session_exchanges";
         let conn = rusqlite::Connection::open(&self.file).unwrap();
@@ -1067,17 +1059,17 @@ fn a_skip_or_an_unticking_that_cannot_scrub_a_kept_file_fails_and_says_which() {
     assert_eq!(kept.held(), 1);
 
     // Setup goes on to its other choices, and says it.
-    kept.allow_file(false);
+    kept.allow(false);
     let kiln = work("kiln");
     let out = super::setup::setup(&h, &["--me", "Ann Example", "--leave-out", &kiln], "");
-    kept.allow_file(true);
+    kept.allow(true);
     let said = String::from_utf8_lossy(&out.stdout);
     assert!(out.status.success(), "{said}");
     assert!(said.contains("may still hold the words"), "{said}");
     assert_eq!(kept.held(), 1);
 
     // Ticking what agents said comes after, and does not unsay it.
-    kept.allow_file(false);
+    kept.allow(false);
     let args = [
         "--me",
         "Ann Example",
@@ -1087,7 +1079,7 @@ fn a_skip_or_an_unticking_that_cannot_scrub_a_kept_file_fails_and_says_which() {
         "on",
     ];
     let out = super::setup::setup(&h, &args, "");
-    kept.allow_file(true);
+    kept.allow(true);
     let said = String::from_utf8_lossy(&out.stdout);
     assert!(said.contains("may still hold the words"), "{said}");
 }

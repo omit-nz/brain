@@ -309,7 +309,7 @@ fn a_pass_after_the_upgrade_changes_no_record() {
 }
 
 /// Runs `ready` in a child that `point` stops.
-pub(crate) fn cut(f: &Fixture, point: &str) {
+fn cut(f: &Fixture, point: &str) {
     let status = std::process::Command::new(std::env::current_exe().unwrap())
         .args([
             "upgrade::upgrade_child",
@@ -1127,6 +1127,71 @@ fn a_fresh_home_creates_only_brain_db_and_cache_db() {
 
 /// Something done to the file or folder at a path.
 type Change = fn(&Path);
+
+/// A release before `brain.db` kept its record in `store.db`, which only the Stage A upgrade folds
+/// in: until then a writer refuses the folder and makes nothing. The stores a reader of this
+/// release may already have made on a new folder are not that.
+#[test]
+fn pre_phase0_store_db_is_not_overwritten_before_stage_a() {
+    let plant: [(&str, Change); 3] = [
+        ("store.db", |data| {
+            let store = brain_index::store::MIGRATIONS;
+            drop(db::open(&data.join(files::STORE), store, db::Durability::Full).unwrap());
+        }),
+        ("store.made", |data| {
+            fs::write(data.join(files::MADE), "").unwrap()
+        }),
+        ("store-copies", |data| {
+            fs::create_dir(data.join(files::COPIES)).unwrap();
+            fs::write(data.join(files::COPIES).join("1.2026-12-01.db"), "").unwrap();
+        }),
+    ];
+    for (what, plant) in plant {
+        let f = Fixture::new();
+        f.put("a.md", "alpha\n");
+        plant(f.data.path());
+        let before = data_names(&f);
+        let err = ready(f.data.path(), &f.vault(), crate::now()).unwrap_err();
+        assert_eq!(
+            format!("{err:#}"),
+            "pre-Phase-0 store.db awaits Stage A upgrade",
+            "{what}"
+        );
+        assert_eq!(data_names(&f), before, "{what}");
+    }
+    // Once this release's record is here, a store.db beside it is not its upgrade to wait for.
+    let f = Fixture::new();
+    f.put("a.md", "alpha\n");
+    upgrade(&f);
+    fs::write(data_file(&f, files::STORE), "").unwrap();
+    upgrade(&f);
+    // An index with notes left by a release before the store is not upgraded from over the store
+    // that release's successor made.
+    let f = Fixture::new();
+    with_six(&f);
+    let store = brain_index::store::MIGRATIONS;
+    drop(db::open(&data_file(&f, files::STORE), store, db::Durability::Full).unwrap());
+    let before = data_names(&f);
+    let err = ready(f.data.path(), &f.vault(), crate::now()).unwrap_err();
+    assert_eq!(
+        format!("{err:#}"),
+        "pre-Phase-0 store.db awaits Stage A upgrade",
+        "old index beside store.db"
+    );
+    assert_eq!(data_names(&f), before, "old index beside store.db");
+    for live in [files::HOURS, "activity.db", "transcripts.db"] {
+        let f = Fixture::new();
+        f.put("a.md", "alpha\n");
+        let path = data_file(&f, live);
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch("CREATE TABLE t(x)")
+            .unwrap();
+        upgrade(&f);
+        assert!(data_file(&f, files::BRAIN_MADE).exists(), "{live}");
+        assert_eq!(f.fts("alpha"), ["a.md"], "{live}");
+    }
+}
 
 fn is_updating<T>(opened: anyhow::Result<T>) -> bool {
     opened.err().is_some_and(|e| e.is::<Updating>())

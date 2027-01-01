@@ -1404,8 +1404,7 @@ fn init(dirs: &Dirs, me: String, vault: Option<PathBuf>) -> anyhow::Result<()> {
         None => std::env::current_dir()?,
     };
     let configured = Config::find(dirs)?.map(|config| config.vault);
-    let recorded =
-        setup::take_folder(dirs, SystemClock.now(), &root, named, configured.as_deref())?;
+    let recorded = setup::take_folder(dirs, &root, named, configured.as_deref())?;
     let vault = setup::make_vault(&root)?;
     let kept = setup::keep_record(dirs, &vault.root, &recorded)?;
     // A second init keeps everything else the person set; an unreadable config fails rather than
@@ -3128,10 +3127,6 @@ fn clear_review_dates(
             vault.root.display()
         )
     })?;
-    if a.apply {
-        // No note is written for a folder whose upgrade may be refused.
-        sessions::left_out(dirs)?;
-    }
     // Held from the records' reading to their last save, as an import holds it: a follow pass
     // saving an older copy over them would undo what this run recorded.
     let _held = Lock::acquire(&dirs.data.join(import::LOCK))?;
