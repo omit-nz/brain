@@ -179,3 +179,148 @@ fn a_folder_that_will_not_go_is_named_and_stops_no_other() {
     let out = uninstalled(&p, None);
     nothing_of_brains_is_left(&p, &before, &out);
 }
+
+/// A relative folder is the one in the shell's own folder, for the tool and for brain alike.
+#[test]
+fn a_folder_named_from_the_shells_own_is_cleaned() {
+    let (p, before) = person(false);
+    let run = |args: &[&str]| {
+        p.brain(args)
+            .env("CLAUDE_CONFIG_DIR", "seat/claude")
+            .env("CODEX_HOME", "seat/codex")
+            .current_dir(p.user())
+            .write_stdin("y\n")
+            .output()
+            .unwrap()
+    };
+    for tool in ["claude-code", "codex"] {
+        let out = run(&["connect", tool]);
+        assert!(out.status.success(), "{}", said(&out));
+    }
+    for kept in ["seat/claude/.claude.json", "seat/codex/AGENTS.md"] {
+        assert!(p.user().join(kept).exists(), "{kept} was never there");
+    }
+    let out = run(&["uninstall"]);
+    nothing_of_brains_is_left(&p, &before, &out);
+}
+
+/// The default folder's own servers are in `~/.claude.json`. Without that file its plugins can
+/// still come from brain's folder.
+#[test]
+fn the_default_folders_plugin_goes_when_its_servers_file_is_not_there() {
+    let (p, before) = person(false);
+    connected(&p, None);
+    fs::remove_file(p.user().join(".claude.json")).unwrap();
+    let out = uninstalled(&p, WORK);
+    nothing_of_brains_is_left(&p, &before, &out);
+}
+
+/// Asking Claude Code about a folder it never used would make one.
+#[test]
+fn a_default_folder_claude_code_never_used_is_not_asked_about() {
+    let (p, before) = person(false);
+    connected(&p, WORK);
+    let out = uninstalled(&p, WORK);
+    let looks = format!("for Claude Code in {}/.claude-work and", p.user().display());
+    assert!(said(&out).contains(&looks), "{}", said(&out));
+    nothing_of_brains_is_left(&p, &before, &out);
+}
+
+/// Has the stub `program` exit 3 for every `mcp get` in `folder`.
+fn broken_in(p: &Person, program: &str, variable: &str, folder: &Path) {
+    let path = p.tools.path().join(program);
+    let works = fs::read_to_string(&path).unwrap();
+    let refuses = format!(
+        "#!/bin/sh\n[ \"$2 ${variable}\" != 'get {}' ] || exit 3\n",
+        folder.display()
+    );
+    fs::write(&path, works.replacen("#!/bin/sh\n", &refuses, 1)).unwrap();
+}
+
+/// A person's copy of a folder brain was connected in, which a tool would change or stumble on.
+#[test]
+fn a_copy_of_a_folder_is_left_and_named() {
+    let (p, _) = person(false);
+    connected(&p, None);
+    connected(&p, WORK);
+    let copies = [".claude.bak", ".codex-backup"].map(|name| p.user().join(name));
+    for (from, to) in [
+        (".claude.json", ".claude.bak/.claude.json"),
+        (
+            ".claude/plugins/known_marketplaces.json",
+            ".claude.bak/plugins/known_marketplaces.json",
+        ),
+        (".codex/config.toml", ".codex-backup/config.toml"),
+        (".codex/hooks.json", ".codex-backup/hooks.json"),
+        (".codex/AGENTS.md", ".codex-backup/AGENTS.md"),
+    ] {
+        put(
+            &p.user().join(to),
+            &fs::read_to_string(p.user().join(from)).unwrap(),
+        );
+    }
+    broken_in(&p, "claude", "CLAUDE_CONFIG_DIR", &copies[0]);
+    broken_in(&p, "codex", "CODEX_HOME", &copies[1]);
+    let before = copies.each_ref().map(|copy| tree(copy, &[]));
+    let out = uninstalled(&p, None);
+    assert!(out.status.success(), "{}", said(&out));
+    assert_eq!(copies.each_ref().map(|copy| tree(copy, &[])), before);
+    let named = format!(
+        "It leaves alone what looks like a copy of one: {}, {}.",
+        copies[0].display(),
+        copies[1].display()
+    );
+    assert!(said(&out).contains(&named), "{}", said(&out));
+    assert!(!p.user().join(".claude-work/.claude.json").exists());
+
+    // Named by the shell it is a folder like any other.
+    let out = told(&p, Some([".claude.bak", ".codex"]), &["uninstall"])
+        .write_stdin("n\n")
+        .output()
+        .unwrap();
+    let looks = format!("for Claude Code in {} and", copies[0].display());
+    assert!(said(&out).contains(&looks), "{}", said(&out));
+}
+
+/// Two Codex folders whose AGENTS.md links to one file, the second with a server of its own.
+#[test]
+fn a_block_another_codex_folder_reads_through_a_link_is_left_for_it() {
+    let another = Some("/another/brain");
+    for (server, broken, left) in [
+        (
+            another,
+            false,
+            Some("whose brain server runs another program"),
+        ),
+        (another, true, Some("could not tell")),
+        (None, false, None),
+    ] {
+        let (p, _) = person(false);
+        let shared = p.user().join("dotfiles/AGENTS.md");
+        put(&shared, "mine\n");
+        for folder in [".codex", ".codex-work"] {
+            symlink(&shared, p.user().join(folder).join("AGENTS.md")).unwrap();
+        }
+        connected(&p, None);
+        let work = p.user().join(".codex-work");
+        if let Some(server) = server {
+            put(&work.join("config.toml"), server);
+        }
+        if broken {
+            broken_in(&p, "codex", "CODEX_HOME", &work);
+        }
+        let with = fs::read_to_string(&shared).unwrap();
+        assert!(with.contains("brain:begin"));
+        let out = uninstalled(&p, None);
+        assert!(out.status.success(), "{}", said(&out));
+        assert!(!p.user().join(".codex/config.toml").exists());
+        let now = fs::read_to_string(&shared).unwrap();
+        match left {
+            Some(why) => {
+                assert_eq!(now, with, "{}", said(&out));
+                assert!(said(&out).contains(why), "{why}: {}", said(&out));
+            }
+            None => assert_eq!(now, "mine\n", "{}", said(&out)),
+        }
+    }
+}

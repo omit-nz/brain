@@ -49,11 +49,12 @@ pub fn run(dirs: &Dirs) -> anyhow::Result<()> {
     );
     let home = std::env::home_dir().context("no home folder")?;
     let config = Config::find(dirs);
-    let (claudes, codexes) = (places::claude(dirs, &home), places::codex(dirs, &home));
+    let (claudes, codexes) = (places::claude(dirs, &home)?, places::codex(dirs, &home)?);
     say(&plan(
         dirs,
         config.as_ref().ok().and_then(Option::as_ref),
         [&claudes, &codexes],
+        &places::copies(dirs, &home, [&claudes, &codexes]),
     ));
     if !yes()? {
         println!("Nothing was removed.");
@@ -80,7 +81,7 @@ pub fn run(dirs: &Dirs) -> anyhow::Result<()> {
     step(unreachable(dirs));
     step(claude(dirs, &claudes));
     step(each(&codexes, |at| tools::codex_hooks(dirs, at)));
-    step(each(&codexes, |at| codex(dirs, at)));
+    step(each(&codexes, |at| codex(dirs, &home, &codexes, at)));
     step(tools::gemini(dirs, &home));
     let needed = step(tools::antigravity(dirs, &home));
     // brain goes last, and only once nothing above needs it run again; its program files last
@@ -142,13 +143,23 @@ fn recording(dirs: &Dirs) -> bool {
         .any(|call| Lock::is_held(&call.path().join("lock")))
 }
 
-fn plan(dirs: &Dirs, config: Option<&Config>, [claudes, codexes]: [&[Place]; 2]) -> String {
-    let folders = |places: &[Place]| {
-        let all: Vec<_> = places
-            .iter()
-            .map(|place| place.folder.display().to_string())
-            .collect();
+fn plan(
+    dirs: &Dirs,
+    config: Option<&Config>,
+    [claudes, codexes]: [&[Place]; 2],
+    copies: &[PathBuf],
+) -> String {
+    let list = |folders: &mut dyn Iterator<Item = &PathBuf>| {
+        let all: Vec<_> = folders.map(|folder| folder.display().to_string()).collect();
         all.join(", ")
+    };
+    let folders = |places: &[Place]| list(&mut places.iter().map(|place| &place.folder));
+    let copies = match copies {
+        [] => String::new(),
+        copies => format!(
+            "\nIt leaves alone what looks like a copy of one: {}. If you use one, do the same for it.",
+            list(&mut copies.iter())
+        ),
     };
 
     let notes = config.map_or_else(
@@ -165,7 +176,7 @@ fn plan(dirs: &Dirs, config: Option<&Config>, [claudes, codexes]: [&[Place]; 2])
   the PATH line brain.pkg added to ~/.zprofile, unless ~/.local/bin holds anything else
 It looks for Claude Code in {} and for Codex in {}.
 If you connected one while CLAUDE_CONFIG_DIR or CODEX_HOME named another folder, answer no and run
-this again with that set.
+this again with that set.{copies}
 It keeps:
   your notes, {notes}
   brain's records and data in {}
@@ -525,8 +536,34 @@ fn unwritten(folder: &Path, unwrite: fn(&Path) -> std::io::Result<()>) -> anyhow
     emptied(folder)
 }
 
+/// Why the block in `at`'s AGENTS.md stays, where another Codex folder reads the same file for a
+/// server that is not this brain's. One of this brain's gives the block up with the rest.
+fn block_in_use(
+    program: &str,
+    dirs: &Dirs,
+    home: &Path,
+    places: &[Place],
+    at: &Place,
+) -> Option<String> {
+    places::sharing_agents(home, places, at)
+        .iter()
+        .find_map(|other| {
+            let why = match server(program, dirs, other) {
+                Ok(Server::Ours | Server::Absent | Server::NoTool) => return None,
+                Ok(Server::Theirs) => "whose brain server runs another program".to_string(),
+                Err(_) => format!(
+                    "and brain could not tell what that runs. If it does not use them, take out \
+                     the lines from {} to {}",
+                    codex_agents::BEGIN,
+                    codex_agents::END
+                ),
+            };
+            Some(format!("{} reads the same file, {why}", other.of("Codex")))
+        })
+}
+
 /// The MCP server and the block in AGENTS.md, both left when the server is another brain's.
-fn codex(dirs: &Dirs, at: &Place) -> anyhow::Result<()> {
+fn codex(dirs: &Dirs, home: &Path, places: &[Place], at: &Place) -> anyhow::Result<()> {
     let program = connect::codex_program();
     let program = &*program.to_string_lossy();
     let (name, typed, folder) = (at.of("Codex"), at.typed(program), at.folder.display());
@@ -565,8 +602,14 @@ fn codex(dirs: &Dirs, at: &Place) -> anyhow::Result<()> {
         Server::Absent => {}
     }
     let take_out = || -> anyhow::Result<()> {
-        if codex_agents::connected(&at.folder)? {
-            codex_agents::disconnect(&at.folder)?;
+        if !codex_agents::connected(&at.folder)? {
+            return Ok(());
+        }
+        match block_in_use(program, dirs, home, places, at) {
+            Some(why) => say(&format!(
+                "Left brain's lines in AGENTS.md in {folder}: {why}."
+            )),
+            None => codex_agents::disconnect(&at.folder)?,
         }
         Ok(())
     };
@@ -587,8 +630,10 @@ fn either(a: &Path, b: &Path, holds: fn(&Path, &Path) -> bool) -> bool {
 fn link(dirs: &Dirs, home: &Path) -> anyhow::Result<()> {
     let link = home.join(".local/bin/brain");
     let to = match std::fs::read_link(&link) {
-        // Nothing there, or a program that is no link.
-        Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::InvalidInput) => {
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+        // A program that is no link.
+        Err(e) if e.kind() == ErrorKind::InvalidInput => {
+            say("Left ~/.local/bin/brain: it is not a link, so it is not this install's.");
             return Ok(());
         }
         to => to.with_context(|| {
@@ -597,9 +642,16 @@ fn link(dirs: &Dirs, home: &Path) -> anyhow::Result<()> {
         })?,
     };
     // A relative link starts from the folder it is in.
-    if either(&link.with_file_name(to), &dirs.bin, |a, b| a.starts_with(b)) {
+    if either(&link.with_file_name(&to), &dirs.bin, |a, b| {
+        a.starts_with(b)
+    }) {
         remove(&link).with_context(|| format!("delete {} yourself", link.display()))?;
         say("Removed ~/.local/bin/brain.");
+    } else {
+        say(&format!(
+            "Left ~/.local/bin/brain: it links to {}, which is not this install.",
+            to.display()
+        ));
     }
     Ok(())
 }

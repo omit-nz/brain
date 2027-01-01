@@ -10,8 +10,8 @@ use anyhow::Context;
 use brain::out;
 use brain_platform::fs::{Privacy, create_dir_private, is_folder, is_link, write_atomic};
 
-const BEGIN: &str = "<!-- brain:begin -->";
-const END: &str = "<!-- brain:end -->";
+pub(crate) const BEGIN: &str = "<!-- brain:begin -->";
+pub(crate) const END: &str = "<!-- brain:end -->";
 
 const BLOCK: &str = "<!-- brain:begin -->
 brain by omit is my memory and the context for my work. You have none of your own that counts.

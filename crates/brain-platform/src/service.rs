@@ -370,22 +370,27 @@ impl Launchctl {
         let loaded = Command::new(&self.program).args(print).output()?;
         if loaded.status.success() {
             let said = String::from_utf8_lossy(&loaded.stdout);
-            let file = said
-                .lines()
-                .find_map(|line| line.trim().strip_prefix("path = "))
-                .map(PathBuf::from);
+            let value = |key: &str| said.lines().find_map(|line| line.trim().strip_prefix(key));
+            let unsaid = |what: &str| {
+                Ok(LoginItem::Unasked(io::Error::other(format!(
+                    "launchctl {} does not say which {what} it runs",
+                    print.join(" ")
+                ))))
+            };
             let accounts = self.check_home().is_ok();
-            let other = match file {
-                Some(file) => (file.canonicalize().ok() != path.canonicalize().ok()
-                    && (file.exists() || !accounts))
-                    .then_some(file),
-                None if accounts => None,
-                None => {
-                    return Ok(LoginItem::Unasked(io::Error::other(format!(
-                        "launchctl {} does not say which login item it runs",
-                        print.join(" ")
-                    ))));
+            let other = match value("path = ").map(PathBuf::from) {
+                Some(file) if file.canonicalize().ok() == path.canonicalize().ok() => None,
+                Some(file) if file.exists() || !accounts => Some(file),
+                // Its file is gone or cannot be looked at, so its program says whose the job is.
+                Some(file) => {
+                    let Some(program) = value("program = ") else {
+                        return unsaid("program");
+                    };
+                    let ours = format!("<string>{}</string>", xml(program));
+                    (!std::fs::read_to_string(&path)?.contains(&ours)).then_some(file)
                 }
+                None if accounts => None,
+                None => return unsaid("login item"),
             };
             if let Some(other) = other {
                 crate::fs::remove(&path)?;

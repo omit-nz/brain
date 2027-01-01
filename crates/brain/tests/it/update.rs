@@ -742,6 +742,39 @@ fn an_update_that_waited_for_an_uninstall_installs_nothing() {
     assert!(!current.exists());
 }
 
+/// A whole uninstall can come and go while an update still lists the releases.
+#[test]
+fn an_uninstall_while_the_releases_are_listed_is_not_undone() {
+    struct Uninstalled(update::LocalDir, PathBuf);
+    impl ReleaseSource for Uninstalled {
+        fn get_releases(&self) -> self_update::errors::Result<Vec<Release>> {
+            let listed = self.0.get_releases();
+            let _ = fs::remove_dir_all(&self.1);
+            listed
+        }
+    }
+    impl update::Source for Uninstalled {
+        fn client(&self) -> Option<Arc<dyn HttpClient>> {
+            self.0.client()
+        }
+    }
+    let releases = tempfile::tempdir().unwrap();
+    let k = key(1);
+    archive(releases.path(), NEW, std::slice::from_ref(&k));
+    let root = tempfile::tempdir().unwrap();
+    let bin = root.path().join("bin");
+    let current = bin.join("brain-current");
+    fs::create_dir_all(&current).unwrap();
+    let source = || {
+        let all = update::LocalDir(releases.path().to_path_buf());
+        Uninstalled(all, bin.clone())
+    };
+    let done = update::newer(source, &trusting(&[public(&k)]), &current, "0.1.0");
+    assert!(!bin.exists(), "{done:?}");
+    let said = done.unwrap_err().to_string();
+    assert!(said.contains("uninstalled"), "{said}");
+}
+
 /// An install whose update is checked against `code`, offered a release of `exe` and `runtime`
 /// signed by the trusted key.
 #[cfg(target_os = "macos")]
@@ -1032,6 +1065,7 @@ fn a_lock_that_cannot_be_opened_is_named() {
     fs::create_dir(dir.path().join("update.lock")).unwrap();
     let source = update::LocalDir(dir.path().to_path_buf());
     let current = dir.path().join("brain-current");
+    fs::create_dir(&current).unwrap();
     let err = update::run(source, &trusting(&[public(&key(1))]), &current, "0.1.0").unwrap_err();
     assert!(format!("{err:#}").contains("update.lock"), "{err:#}");
 }

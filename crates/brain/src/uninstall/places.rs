@@ -2,10 +2,12 @@
 //! one folder a run, the one its variable names, and the shell `brain connect` ran in may have
 //! named another than this one does.
 
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
+use anyhow::Context;
 use brain_index::store::{Store, Updating};
 use brain_note::floor::floors_enabled;
 use brain_platform::dirs::Dirs;
@@ -17,6 +19,10 @@ use crate::setup::resolved;
 
 const CLAUDE: &str = "CLAUDE_CONFIG_DIR";
 const CODEX: &str = "CODEX_HOME";
+
+/// The files in a folder of each tool's that name the brain connected there.
+const CLAUDE_KEPT: [&str; 2] = [".claude.json", "plugins/known_marketplaces.json"];
+const CODEX_KEPT: [&str; 2] = ["config.toml", "hooks.json"];
 
 /// One folder of a tool's, and how the tool is told of it.
 pub(super) struct Place {
@@ -51,7 +57,7 @@ impl Place {
         if self.named {
             let folder = posix_word(&self.folder.to_string_lossy());
             format!("{}={folder} {program}", self.variable)
-        } else if given(self.variable).is_some() {
+        } else if set(self.variable).is_some() {
             format!("env -u {} {program}", self.variable)
         } else {
             program.to_string()
@@ -63,67 +69,120 @@ impl Place {
     }
 }
 
-/// The folder `variable` names in this shell.
-fn given(variable: &str) -> Option<PathBuf> {
-    std::env::var_os(variable)
-        .filter(|folder| !folder.is_empty())
-        .map(PathBuf::from)
+/// What `variable` says in this shell.
+fn set(variable: &str) -> Option<OsString> {
+    std::env::var_os(variable).filter(|folder| !folder.is_empty())
+}
+
+/// The folder `variable` names in this shell, in full: a tool is asked from `/`, where a relative
+/// one is another folder.
+fn given(variable: &str) -> anyhow::Result<Option<PathBuf>> {
+    set(variable)
+        .map(std::path::absolute)
+        .transpose()
+        .with_context(|| format!("{variable} names no folder brain can find; give it in full"))
 }
 
 /// The one this shell names, the default, those brain has on record, and those beside the default
 /// that name this install.
-pub(super) fn claude(dirs: &Dirs, home: &Path) -> Vec<Place> {
+pub(super) fn claude(dirs: &Dirs, home: &Path) -> anyhow::Result<Vec<Place>> {
     let place = |folder, named| Place {
         folder,
         variable: CLAUDE,
         named,
     };
     let default = home.join(".claude");
-    let given = given(CLAUDE);
+    let given = given(CLAUDE)?;
     let mut places = Vec::new();
     // Asking Claude Code about a folder it never used makes one.
     if given.is_none() || home.join(".claude.json").exists() {
         places.push(place(default.clone(), false));
     }
     places.extend(given.map(|folder| place(folder, true)));
-    let kept = [".claude.json", "plugins/known_marketplaces.json"];
-    for folder in on_record(dirs, "claude-code")
-        .into_iter()
-        .chain(beside(&default, &kept, dirs))
+    for folder in
+        on_record(dirs, "claude-code")
+            .into_iter()
+            .chain(beside(&default, &CLAUDE_KEPT, dirs))
     {
+        // With no servers of its own in it, the folder is the default's, whose plugins it holds.
         let only_default =
-            resolved(&folder) == resolved(&default) && !folder.join(kept[0]).exists();
-        if !only_default && !places.iter().any(|p| p.named && p.is(&folder)) {
-            places.push(place(folder, true));
+            resolved(&folder) == resolved(&default) && !folder.join(CLAUDE_KEPT[0]).exists();
+        if !places
+            .iter()
+            .any(|p| (p.named || only_default) && p.is(&folder))
+        {
+            places.push(place(folder, !only_default));
         }
     }
-    places
+    Ok(places)
 }
 
 /// As `claude`, for Codex, which takes its default folder for the same one however it is told.
-pub(super) fn codex(dirs: &Dirs, home: &Path) -> Vec<Place> {
+pub(super) fn codex(dirs: &Dirs, home: &Path) -> anyhow::Result<Vec<Place>> {
     let place = |folder, named| Place {
         folder,
         variable: CODEX,
         named,
     };
     let default = home.join(".codex");
-    let given = given(CODEX);
+    let given = given(CODEX)?;
     let mut places = Vec::new();
     if given.is_none() || default.is_dir() {
         places.push(place(default.clone(), false));
     }
-    let kept = ["config.toml", "hooks.json"];
     for folder in given
         .into_iter()
         .chain(on_record(dirs, "codex"))
-        .chain(beside(&default, &kept, dirs))
+        .chain(beside(&default, &CODEX_KEPT, dirs))
     {
         if !places.iter().any(|p| p.is(&folder)) {
             places.push(place(folder, true));
         }
     }
-    places
+    Ok(places)
+}
+
+/// The folders beside the defaults that name this install but look like a person's copy of one,
+/// as `~/.claude.bak` does, and are not among `places`. They are left as they are, and said.
+pub(super) fn copies(dirs: &Dirs, home: &Path, places: [&[Place]; 2]) -> Vec<PathBuf> {
+    [(".claude", CLAUDE_KEPT), (".codex", CODEX_KEPT)]
+        .iter()
+        .flat_map(|(default, kept)| {
+            siblings(&home.join(default))
+                .into_iter()
+                .filter(|(_, copy)| *copy)
+                .map(|(folder, _)| folder)
+                .filter(|folder| names_install(folder, kept, dirs))
+        })
+        .filter(|folder| !places.iter().copied().flatten().any(|p| p.is(folder)))
+        .collect()
+}
+
+/// The other Codex folders, of `places` and beside the default, whose AGENTS.md is the very file
+/// `at` has, as a link makes it.
+pub(super) fn sharing_agents(home: &Path, places: &[Place], at: &Place) -> Vec<Place> {
+    let file = |folder: &Path| folder.join("AGENTS.md").canonicalize().ok();
+    let Some(shared) = file(&at.folder) else {
+        return Vec::new();
+    };
+    let beside = siblings(&home.join(".codex"))
+        .into_iter()
+        .filter(|(_, copy)| !copy)
+        .map(|(folder, _)| folder);
+    let mut found: Vec<Place> = Vec::new();
+    for folder in places.iter().map(|p| p.folder.clone()).chain(beside) {
+        if !at.is(&folder)
+            && !found.iter().any(|p| p.is(&folder))
+            && file(&folder).as_ref() == Some(&shared)
+        {
+            found.push(Place {
+                folder,
+                variable: CODEX,
+                named: true,
+            });
+        }
+    }
+    found
 }
 
 /// The folders that are still there of the callers `brain connect` pinned. A revoked one counts:
@@ -152,34 +211,100 @@ fn on_record(dirs: &Dirs, tool: &str) -> Vec<PathBuf> {
 
 /// `default` and the folders beside it whose names start with its own, as `~/.claude-work` does,
 /// where one of the `kept` files names this install. What the tool then says decides whose it is.
+/// One that looks like a copy is left out: it is the person's, and no tool may run on it.
 fn beside(default: &Path, kept: &[&str], dirs: &Dirs) -> Vec<PathBuf> {
-    let (Some(home), Some(name)) = (default.parent(), default.file_name()) else {
-        return Vec::new();
-    };
-    let ours: Vec<String> = [dirs.bin.clone(), plugin::shared_folder(dirs)]
+    siblings(default)
+        .into_iter()
+        .filter(|(folder, copy)| !copy && names_install(folder, kept, dirs))
+        .map(|(folder, _)| folder)
+        .collect()
+}
+
+/// `default` and everything beside it whose name starts with its own, in order, each with whether
+/// it looks like a copy.
+fn siblings(default: &Path) -> Vec<(PathBuf, bool)> {
+    let name = default.file_name().unwrap_or_default().as_encoded_bytes();
+    let mut found: Vec<(PathBuf, bool)> = default
+        .parent()
+        .and_then(|home| std::fs::read_dir(home).ok())
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            let own = entry.file_name();
+            let more = own.as_encoded_bytes().strip_prefix(name)?;
+            Some((entry.path(), is_copy(&String::from_utf8_lossy(more))))
+        })
+        .collect();
+    found.sort();
+    found
+}
+
+/// Whether `more`, what a folder's name has after its tool's own, says it is a copy: a word for
+/// one, a date, or the `~` an editor adds.
+fn is_copy(more: &str) -> bool {
+    more.ends_with('~')
+        || more
+            .to_lowercase()
+            .split(|c: char| !c.is_alphanumeric())
+            .any(|word| {
+                let digits = |text: &str| text.bytes().all(|b| b.is_ascii_digit());
+                (word.len() >= 4 && digits(word))
+                    || matches!(
+                        word.trim_end_matches(|c: char| c.is_ascii_digit()),
+                        "bak" | "backup" | "backups" | "old" | "orig" | "copy" | "saved"
+                    )
+            })
+}
+
+/// Whether one of the `kept` files in `folder` names this install.
+fn names_install(folder: &Path, kept: &[&str], dirs: &Dirs) -> bool {
+    let ours = [dirs.bin.clone(), plugin::shared_folder(dirs)];
+    let ours: Vec<String> = ours
         .iter()
         .flat_map(|folder| [folder.clone(), resolved(folder)])
         .map(|folder| folder.to_string_lossy().into_owned())
         .collect();
-    let names_it = |folder: &Path| {
-        kept.iter().any(|file| {
-            std::fs::read(folder.join(file)).is_ok_and(|text| {
-                let text = String::from_utf8_lossy(&text);
-                ours.iter().any(|folder| text.contains(folder))
-            })
+    kept.iter().any(|file| {
+        std::fs::read(folder.join(file)).is_ok_and(|text| {
+            let text = String::from_utf8_lossy(&text);
+            ours.iter().any(|folder| text.contains(folder))
         })
-    };
-    let mut found: Vec<PathBuf> = std::fs::read_dir(home)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter(|entry| {
-            let starts = entry.file_name().into_encoded_bytes();
-            starts.starts_with(name.as_encoded_bytes())
-        })
-        .map(|entry| entry.path())
-        .filter(|folder| names_it(folder))
-        .collect();
-    found.sort();
-    found
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_copy;
+
+    #[test]
+    fn a_copy_is_known_by_its_name_and_an_account_is_not_one() {
+        for more in [
+            ".bak",
+            "-bak2",
+            "-backup",
+            ".old",
+            " copy",
+            " copy 2",
+            ".orig",
+            "-2026-12-01",
+            ".20261201",
+            "-work-backup",
+            "~",
+        ] {
+            assert!(is_copy(more), "{more}");
+        }
+        for more in [
+            "",
+            "-work",
+            "2",
+            "-2",
+            "_home",
+            ".work",
+            "-oldham",
+            "-copywriting",
+        ] {
+            assert!(!is_copy(more), "{more}");
+        }
+    }
 }

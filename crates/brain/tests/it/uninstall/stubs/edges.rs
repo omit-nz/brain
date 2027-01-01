@@ -115,6 +115,8 @@ fn a_program_that_is_no_link_is_left() {
     let out = s.uninstall("y\n");
     assert!(out.status.success(), "{}", said(&out));
     assert_eq!(fs::read_to_string(s.link()).unwrap(), "theirs");
+    let left = "Left ~/.local/bin/brain: it is not a link";
+    assert!(said(&out).contains(left), "{}", said(&out));
 }
 
 #[test]
@@ -192,6 +194,30 @@ fn another_brains_login_item_laid_out_again_is_left() {
         brain_platform::service::LoginItem::Anothers
     ));
     assert!(s.plist().exists());
+}
+
+/// An item that names its home in a way brain cannot read is no brain's that it can tell.
+#[test]
+fn a_login_item_whose_home_cannot_be_read_is_left() {
+    for mine in [true, false] {
+        let s = Installed::new();
+        let plist = fs::read_to_string(s.plist()).unwrap();
+        let home = format!("<string>{}</string>", s.h.home.path().display());
+        assert!(plist.contains(&home));
+        put(&s.plist(), &plist.replace(&home, "<integer>1</integer>"));
+        let launchctl = brain_platform::service::Launchctl {
+            program: s.launchctl.path(),
+            home: s.h.user.path().to_path_buf(),
+            account_home: Some(s.h.user.path().to_path_buf()),
+            brain_home: mine.then(|| s.h.home.path().to_path_buf()),
+        };
+        let found = launchctl.uninstall().unwrap();
+        assert!(matches!(
+            found,
+            brain_platform::service::LoginItem::Anothers
+        ));
+        assert!(s.plist().exists() && s.launchctl.calls().is_empty());
+    }
 }
 
 #[test]

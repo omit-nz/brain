@@ -422,6 +422,123 @@ fn another_brains_codex_hooks_are_left() {
     assert!(!left.contains(&*s.exe().to_string_lossy()), "{left}");
 }
 
+/// A person's own quoted word before the program does not hide whose the hook is.
+#[test]
+fn a_codex_hook_with_a_quoted_word_before_the_program_goes() {
+    let s = Installed::new();
+    let file = s.h.user.path().join(".codex/hooks.json");
+    put(
+        &file,
+        &format!(
+            "{{\"hooks\":{{\"UserPromptSubmit\":[{{\"hooks\":[{{\"type\":\"command\",\"command\":\"MINE='a b' '{}' hook --door codex prompt || true\"}}]}}]}}}}",
+            s.exe().display()
+        ),
+    );
+    let out = s.uninstall("y\n");
+    assert!(out.status.success(), "{}", said(&out));
+    assert!(!file.exists(), "{}", said(&out));
+}
+
+/// A `hooks.json` brain may not write through or cannot read keeps brain, and is left as it is.
+#[test]
+fn a_codex_hooks_file_brain_cannot_deal_with_is_not_done() {
+    for linked in [true, false] {
+        let s = Installed::new();
+        let file = s.h.user.path().join(".codex/hooks.json");
+        let real = s.h.user.path().join("dotfiles/hooks.json");
+        let text = if linked {
+            let hook = format!("'{}' hook --door codex prompt || true", s.exe().display());
+            format!(
+                "{{\"hooks\":{{\"UserPromptSubmit\":[{{\"hooks\":[{{\"type\":\"command\",\"command\":\"{hook}\"}}]}}]}}}}"
+            )
+        } else {
+            "{ brain".to_string()
+        };
+        if linked {
+            put(&real, &text);
+            symlink(&real, &file).unwrap();
+        } else {
+            put(&file, &text);
+        }
+        let out = s.uninstall("y\n");
+        assert_eq!(out.status.code(), Some(1), "{}", said(&out));
+        for part in [
+            "Not done: Codex; look at hooks.json",
+            if linked { "is a link" } else { "cannot read" },
+        ] {
+            assert!(said(&out).contains(part), "{part}: {}", said(&out));
+        }
+        assert_eq!(fs::read_to_string(&file).unwrap(), text);
+        assert!(s.exe().exists());
+    }
+}
+
+/// Each way Antigravity, or Gemini CLI, can fail to give brain up. `program` is what the tool
+/// does, or none where it is not there.
+#[test]
+fn a_tool_that_does_not_give_brain_up_is_not_done() {
+    let gemini = ".gemini/settings.json";
+    let server = ".gemini/config/mcp_config.json";
+    let plugin = ".gemini/config/plugins/brain/hooks.json";
+    for (program, file, says) in [
+        (
+            None,
+            server,
+            "mcp remove brain`, or, if you have removed Antigravity",
+        ),
+        (
+            None,
+            plugin,
+            "plugin uninstall brain`, or, if you have removed Antigravity",
+        ),
+        (Some("exit 3"), server, "mcp remove brain failed"),
+        (Some("exit 3"), plugin, "plugin uninstall brain failed"),
+        (Some("exit 0"), server, "still has brain's server"),
+        (Some("exit 0"), plugin, "still has brain's plugin"),
+        (Some("exit 0"), gemini, "still has brain's server"),
+    ] {
+        let s = Installed::new();
+        let file = s.h.user.path().join(file);
+        let text = if file.ends_with("hooks.json") {
+            format!("{{\"command\":\"'{}' hook stop\"}}", s.exe().display())
+        } else {
+            servers(&s.exe())
+        };
+        put(&file, &text);
+        let agy = s.tools.path().join("agy");
+        if let Some(does) = program {
+            script(&agy, does);
+            script(&s.tools.path().join("gemini"), does);
+        }
+        let out = s
+            .command("empty")
+            .env("BRAIN_AGY", agy)
+            .write_stdin("y\n")
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1), "{says}: {}", said(&out));
+        assert!(said(&out).contains(says), "{says}: {}", said(&out));
+        assert!(!said(&out).contains("from Antigravity."), "{}", said(&out));
+        assert!(!said(&out).contains("from Gemini CLI."), "{}", said(&out));
+        assert!(file.exists() && s.exe().exists());
+    }
+}
+
+#[test]
+fn antigravity_hooks_that_cannot_be_read_are_not_done() {
+    let s = Installed::new();
+    let hooks =
+        s.h.user
+            .path()
+            .join(".gemini/config/plugins/brain/hooks.json");
+    put(&hooks, "{ brain");
+    let out = s.uninstall("y\n");
+    assert_eq!(out.status.code(), Some(1), "{}", said(&out));
+    let part = "Not done: Antigravity; look at its `brain` plugin";
+    assert!(said(&out).contains(part), "{}", said(&out));
+    assert!(hooks.exists() && s.exe().exists());
+}
+
 /// The ChatGPT app's own `codex` connects Codex where none is on PATH, so it disconnects it too.
 #[test]
 fn the_chatgpt_apps_codex_is_asked_when_none_is_on_path() {
@@ -597,8 +714,10 @@ fn a_daemon_no_login_item_runs_is_ended() {
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
     let out = s.uninstall("y\n");
+    // Looked at before this test ends the daemon itself.
+    let ran_on = held();
     let _ = daemon.kill();
     daemon.wait().unwrap();
     assert!(out.status.success(), "{}", said(&out));
-    assert!(!held() && !s.exe().exists());
+    assert!(!ran_on && !s.exe().exists(), "{}", said(&out));
 }

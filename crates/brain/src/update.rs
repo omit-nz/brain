@@ -209,6 +209,11 @@ pub fn run(
     let install = current
         .parent()
         .context("the install folder has no parent")?;
+    // Said of an install gone since this began, or while it waited: an uninstall takes the lock's
+    // file with the program, and what it removed stays removed.
+    let gone = "brain was uninstalled meanwhile, so nothing was installed";
+    // Looked at first, because opening the lock makes the folder it is in.
+    anyhow::ensure!(current.is_dir(), gone);
     let lock = install.join(UPDATE_LOCK);
     let held = Lock::try_acquire(&lock).with_context(|| format!("locking {}", lock.display()))?;
     let _lock = match held {
@@ -218,11 +223,13 @@ pub fn run(
             Lock::acquire(&lock).context("waiting for another update")?
         }
     };
-    // An uninstall takes the lock's file with the program, and what it removed stays removed.
-    anyhow::ensure!(
-        lock.exists(),
-        "brain was uninstalled while this waited, so nothing was installed"
-    );
+    anyhow::ensure!(lock.exists(), gone);
+    if !current.is_dir() {
+        // It went between that look and the lock, so the lock and its folder are this one's own.
+        let _ = brain_platform::fs::remove(&lock);
+        let _ = brain_platform::fs::remove_empty_dir(install);
+        anyhow::bail!(gone);
+    }
     // Said once the lock is held, so a wait is never called a download.
     eprintln!("Downloading the newer release and checking it...");
     let status = configure(source, trust, current, version)?.update()?;

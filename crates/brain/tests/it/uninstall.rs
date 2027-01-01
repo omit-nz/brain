@@ -140,11 +140,20 @@ mod stubs {
 
         /// A `launchctl` that has `loaded` as the login item's file.
         fn has_loaded(&self, loaded: &Path) {
+            self.has_loaded_running(loaded, None);
+        }
+
+        /// `has_loaded`, saying the job runs `program` too, as the real one does.
+        fn has_loaded_running(&self, loaded: &Path, program: Option<&Path>) {
             let calls = self.launchctl.path().with_file_name("calls");
             let script = format!(
-                "#!/bin/sh\necho \"$*\" >> '{}'\necho '\tpath = {}'\n",
+                "#!/bin/sh\necho \"$*\" >> '{}'\necho '\tpath = {}'\n{}",
                 calls.display(),
-                loaded.display()
+                loaded.display(),
+                program.map_or(String::new(), |p| format!(
+                    "echo '\tprogram = {}'\n",
+                    p.display()
+                ))
             );
             fs::write(self.launchctl.path(), script).unwrap();
         }
@@ -396,7 +405,7 @@ mod stubs {
         }
     }
 
-    /// launchd names this home's own file, or one that is gone.
+    /// launchd names this home's own file, or one that is gone for a job that runs this brain.
     #[test]
     fn a_login_item_of_this_home_is_unloaded() {
         for gone in [false, true] {
@@ -406,7 +415,7 @@ mod stubs {
             } else {
                 s.plist()
             };
-            s.has_loaded(&loaded);
+            s.has_loaded_running(&loaded, Some(&s.exe()));
             let out = s.uninstall("y\n");
             assert!(out.status.success(), "{}", said(&out));
             assert!(
@@ -416,6 +425,25 @@ mod stubs {
             );
             let calls = s.launchctl.calls();
             assert!(calls.iter().any(|c| c.starts_with("bootout ")), "{calls:?}");
+        }
+    }
+
+    /// The file launchd names is gone, so only the program says whose the job is.
+    #[test]
+    fn a_job_whose_file_is_gone_is_ended_only_where_it_runs_this_brain() {
+        for theirs in [Some(Path::new("/another/brain")), None] {
+            let s = Installed::new();
+            s.has_loaded_running(&s.h.user.path().join("gone.plist"), theirs);
+            let out = s.uninstall("y\n");
+            let calls = s.launchctl.calls();
+            assert!(!calls.iter().any(|c| c.starts_with("bootout")), "{calls:?}");
+            let says = match theirs {
+                Some(_) => "left running",
+                None => "does not say which program",
+            };
+            assert!(said(&out).contains(says), "{}", said(&out));
+            assert_eq!(out.status.success(), theirs.is_some(), "{}", said(&out));
+            assert_eq!(s.plist().exists(), theirs.is_none(), "{}", said(&out));
         }
     }
 
@@ -492,6 +520,20 @@ mod stubs {
         assert_eq!(fs::read_to_string(&real).unwrap(), "a=1\n");
     }
 
+    /// One that is brain's line alone is emptied, where a plain file would go.
+    #[test]
+    fn a_linked_profile_of_brains_line_alone_is_emptied() {
+        let s = Installed::new();
+        let real = s.h.user.path().join("dotfiles/zprofile");
+        put(&real, &format!("{PATH_LINE}\n"));
+        fs::remove_file(s.profile()).unwrap();
+        symlink(&real, s.profile()).unwrap();
+        let out = s.uninstall("y\n");
+        assert!(out.status.success(), "{}", said(&out));
+        assert_eq!(fs::read_link(s.profile()).unwrap(), real);
+        assert_eq!(fs::read_to_string(&real).unwrap(), "");
+    }
+
     #[test]
     fn the_recorder_program_goes_and_its_notes_stay() {
         let s = Installed::new();
@@ -535,6 +577,27 @@ mod stubs {
         assert!(said(&out).contains("still running"), "{}", said(&out));
         assert!(!said(&out).contains("brain stop"), "{}", said(&out));
         assert!(s.exe().exists());
+    }
+
+    /// A login item that stays would only start the daemon again.
+    #[test]
+    fn a_login_item_that_stays_leaves_its_daemon_running() {
+        let s = Installed::new();
+        fs::write(
+            s.launchctl.path(),
+            "#!/bin/sh\n[ \"$1\" != bootout ] || exit 1\n",
+        )
+        .unwrap();
+        let lock = s.data(brain_index::files::DAEMON_LOCK);
+        drop(brain_platform::fs::Lock::acquire(&lock).unwrap());
+        // Open to read only, as in `a_daemon_still_running_keeps_the_program`.
+        let daemon = fs::File::open(&lock).unwrap();
+        daemon.lock().unwrap();
+        let out = s.uninstall("y\n");
+        assert_eq!(out.status.code(), Some(1), "{}", said(&out));
+        assert!(said(&out).contains("Not done: the login item"));
+        assert!(!said(&out).contains("still running"), "{}", said(&out));
+        assert!(s.plist().exists() && s.exe().exists());
     }
 
     /// Who keeps brain because a tool could not be dealt with keeps its keys.
@@ -1040,6 +1103,8 @@ mod stubs {
         assert!(said(&out).contains("shows none from"), "{}", said(&out));
         assert!(s.plist().exists());
         assert_eq!(fs::read_link(s.link()).unwrap(), other);
+        let left = format!("Left ~/.local/bin/brain: it links to {}", other.display());
+        assert!(said(&out).contains(&left), "{}", said(&out));
         assert!(fs::read_to_string(s.profile()).unwrap().contains(PATH_LINE));
         assert!(!s.calls("claude").contains("remove"));
         assert!(!s.calls("codex").contains("remove"));

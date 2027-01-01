@@ -116,6 +116,23 @@ fn the_removal_steps_say_to_write_the_data_folder_out() {
     assert!(steps.contains("with `$HOME` and never `~`"));
 }
 
+/// Each system's own way to the key's account, and every folder `brain connect` writes there.
+#[test]
+fn the_removal_steps_name_what_each_system_has() {
+    let steps = include_str!("../../../../docs/install.md");
+    let (_, steps) = steps.split_once("## Removing brain").unwrap();
+    let line = |start: &str| steps.lines().find(|line| line.starts_with(start)).unwrap();
+    let key = line("- A Zernio key");
+    for way in ["shasum -a 256", "sha256sum", "SHA256", "$env:LOCALAPPDATA"] {
+        assert!(key.contains(way), "{way}");
+    }
+    for system in ["- Mac:", "- Linux:", "- Windows:"] {
+        for folder in ["`claude-plugin`", "`agy-plugin`"] {
+            assert!(line(system).contains(folder), "{system} {folder}");
+        }
+    }
+}
+
 #[test]
 fn the_path_line_is_the_one_the_installer_adds() {
     assert!(include_str!("../../../../pkg/scripts/postinstall").contains(PATH_LINES[0]));
