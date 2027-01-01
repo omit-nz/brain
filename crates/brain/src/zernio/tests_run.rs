@@ -4,6 +4,7 @@
 use std::cell::RefCell;
 use std::path::PathBuf;
 
+use brain_index::store::Updating;
 use brain_platform::dirs::Dirs;
 use brain_platform::fs::{Lock, Privacy, create_dir_private, remove, write_atomic};
 use jiff::Timestamp;
@@ -97,6 +98,30 @@ fn a_pull_says_what_it_read_and_what_it_wrote() {
         assert!(ran.said.contains(line), "{line:?} not in {}", ran.said);
     }
     assert_eq!(ran.indexed, [true], "{}", ran.said);
+}
+
+/// A folder the upgrade may refuse gets no note, as with every import, and Zernio is not asked.
+#[test]
+fn a_pull_on_a_folder_with_a_damaged_record_writes_no_note() {
+    let home = Home::new(true);
+    write_atomic(
+        &home.dirs.data,
+        std::path::Path::new(brain_index::files::HOURS),
+        "not a database ".repeat(400).as_bytes(),
+        Privacy::Private,
+    )
+    .unwrap();
+    let zernio = fake();
+    let ran = home.pull(&zernio);
+    assert!(!home.note().exists(), "{}", ran.said);
+    let why = ran.result.unwrap_err();
+    assert!(why.chain().any(|c| c.is::<Updating>()), "{why:#}");
+    assert!(
+        ran.indexed.is_empty() && ran.said.is_empty(),
+        "{}",
+        ran.said
+    );
+    assert!(zernio.calls.borrow().is_empty());
 }
 
 /// Only a conversation is written in parts, so a dated note saved under a part's name here says

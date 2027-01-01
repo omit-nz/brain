@@ -370,7 +370,7 @@ pub(crate) const NAMES: [&str; 7] = [
 ];
 
 /// The daily copies and markers those releases kept beside them.
-const BESIDE: [&str; 5] = [
+pub(crate) const BESIDE: [&str; 5] = [
     files::COPIES,
     files::MADE,
     files::HOURS_COPIES,
@@ -983,8 +983,12 @@ fn found(conn: &Connection) -> rusqlite::Result<Found> {
 }
 
 /// Whether the file at `path` holds an earlier release's records: neither missing, a stub nor a
-/// database no release wrote.
+/// database no release wrote. One SQLite cannot read holds none that can be taken, and the fold
+/// sets it aside.
 pub(crate) fn holds_records(path: &Path) -> anyhow::Result<bool> {
+    if copies::unreadable(path) {
+        return Ok(false);
+    }
     let Some(conn) = db::open_read_only(path)? else {
         return Ok(false);
     };

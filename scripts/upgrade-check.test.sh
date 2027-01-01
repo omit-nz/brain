@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # upgrade-check.sh with stub brains: it passes only when the candidate keeps what the release was told,
-# keeps copies the release can open, and refuses a damaged folder without touching it. Each fault must
-# fail for its own reason.
+# keeps copies the release can open, and refuses a damaged folder by name without touching it. Each
+# fault must fail for its own reason.
 set -euo pipefail
 # The cases set them themselves; a models folder inherited would stage a real model in every one.
 unset LL_MODELS_DIR ORT_DYLIB_PATH
@@ -62,7 +62,14 @@ def upgrade():
             (vault / "why.md").touch()
         elif fault == "crashes_on_damage":
             sys.exit(139)
-        sys.exit(f"{damaged[0]} is damaged")
+        elif fault == "panics_on_damage":
+            print(f"file-damaged in {damaged[0]}", file=sys.stderr)
+            sys.exit(101)
+        elif fault == "names_no_fault":
+            sys.exit("something went wrong")
+        elif fault == "names_another_file":
+            sys.exit("file-damaged in store.db")
+        sys.exit(f"file-damaged in {damaged[0]}")
     make("brain.db", OLD["store.db"], OLD["hours.db"], OLD["work.db"], "CREATE TABLE session_meta(key, value)")
     for file, table, to in [("store.db", "notes", "notes"), ("hours.db", "clients", "clients"),
                             ("transcripts.db", "meta", "session_meta"),
@@ -229,6 +236,9 @@ expect "a candidate that sets the damaged file aside fails" released sets_aside 
 expect "a candidate that leaves a file behind fails" released leaves_a_file "changed the folder it refused"
 expect "a candidate that writes a note as it refuses fails" released writes_a_note "changed the notes of the folder it refused"
 expect "a candidate that crashes on the damage fails" released crashes_on_damage "crashes on a folder with a damaged file"
+expect "a candidate that panics on the damage fails" released panics_on_damage "crashes on a folder with a damaged file (exit 101)"
+expect "a candidate that fails on the damage for another reason fails" released names_no_fault "does not name the fault"
+expect "a candidate that names a file that is whole fails" released names_another_file "does not name the fault"
 expect "a candidate whose status fails fails" released no_status "the candidate cannot say its status"
 expect "a release with brain.db is asked for no old copies" since none "$opens"
 expect "a release with brain.db is still asked for its record" since drops_later "no record"

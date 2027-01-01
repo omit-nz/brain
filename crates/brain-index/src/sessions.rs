@@ -27,7 +27,7 @@ use crate::reindex::abort_at;
 use crate::rerank::{Reranker, best_first};
 use crate::search::passage;
 use crate::search::{every_word, is_topic};
-use crate::{RERANK_FLOOR, db, files, fold, scrub};
+use crate::{RERANK_FLOOR, db, files, look, scrub};
 
 /// The session steps of brain 0.9.0's own file, frozen as that release shipped them.
 pub const LEGACY_SESSIONS_MIGRATIONS: &db::Migrations = &db::Migrations {
@@ -1246,23 +1246,33 @@ fn cache(data: &Path) -> anyhow::Result<Connection> {
     )
 }
 
-/// What the person chose, `None` in a data folder no writer has made: nothing is made.
+/// Whether a writer has made the record in `data`. `Updating` where none has and the folder holds
+/// one all the same, or shows it did: a release before `brain.db` kept it, or a start was cut
+/// short. What the person chose is in there, and is never taken for nothing chosen.
+fn made(data: &Path) -> anyhow::Result<bool> {
+    if data.join(files::BRAIN_MADE).exists() {
+        return Ok(true);
+    }
+    if look::has_or_had_brain(data) || look::awaits_upgrade(data)? {
+        return Err(crate::store::Updating.into());
+    }
+    Ok(false)
+}
+
+/// What the person chose, `None` in a data folder with no record yet: nothing is made. `Updating`
+/// where there is one a writer has still to take.
 pub fn recorded(data: &Path) -> anyhow::Result<Option<Settings>> {
-    if !data.join(files::BRAIN_MADE).exists() {
+    if !made(data)? {
         return Ok(None);
     }
     Ok(Some(settings(&truth(data)?)?))
 }
 
-/// The folders left out: none in a data folder no writer has made. `Updating` where a release
-/// before `brain.db` kept records and no writer has taken them yet, since those may leave some out.
+/// The folders left out: none in a data folder with no record yet. `Updating` where there is one a
+/// writer has still to take: it may leave some out, and no note may be written for a folder the
+/// upgrade may refuse.
 pub fn skipped_in(data: &Path) -> anyhow::Result<Vec<PathBuf>> {
-    if !data.join(files::BRAIN_MADE).exists() {
-        for file in [files::TRANSCRIPTS, files::STORE] {
-            if fold::holds_records(&data.join(file))? {
-                return Err(crate::store::Updating.into());
-            }
-        }
+    if !made(data)? {
         return Ok(Vec::new());
     }
     skips(&truth(data)?)

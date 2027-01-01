@@ -8,7 +8,7 @@
 # The release indexes two notes, loses one, is given a client and a work node, and is told to read no
 # past session. The candidate must keep all of it over two passes. Of a release from before brain.db
 # two more things are asked: the copies the candidate keeps of its files open in it again, and a
-# folder with one damaged file is refused and left as it was, byte for byte.
+# folder with one damaged file is refused by that file's fault and left as it was, byte for byte.
 # Writes only under a temporary folder. It writes the config itself, so no login item is made.
 # Needs python3, and curl for the second form.
 set -euo pipefail
@@ -201,9 +201,12 @@ PY
   cp -R "$work/damaged" "$work/as-it-was"
   cp -R "$work/vault" "$work/vault-as-it-was"
   refused=0
-  run damaged "$new" index || refused=$?
+  said=$(run damaged "$new" index 2>&1) || refused=$?
+  echo "$said"
   [ "$refused" != 0 ] || fail "the candidate does not refuse a folder with a damaged file"
-  [ "$refused" -lt 128 ] || fail "the candidate crashes on a folder with a damaged file (exit $refused)"
+  # A refusal is a plain failure, 1: a panic is 101, and a signal is 128 or more.
+  [ "$refused" = 1 ] || fail "the candidate crashes on a folder with a damaged file (exit $refused)"
+  grep -qF "file-damaged in hours.db" <<<"$said" || fail "the candidate fails on a damaged file and does not name the fault"
   diff -r "$work/as-it-was" "$work/damaged" || fail "the candidate changed the folder it refused"
   diff -r "$work/vault-as-it-was" "$work/vault" || fail "the candidate changed the notes of the folder it refused"
 fi

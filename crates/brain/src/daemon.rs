@@ -24,6 +24,7 @@ use brain_index::infer::{InferHost, Limits};
 use brain_index::records::WriteError;
 use brain_index::rerank::{self, LocalReranker, Reranker, Swappable, WordOverlap};
 use brain_index::store::{DOUBT, MOVED, Store, Updating};
+use brain_index::upgrade::ExtraFold;
 use brain_index::vaults::Doubted;
 use brain_index::{Index, Reindexed, Scores, embed};
 use brain_note::{Vault, mark, posted_at};
@@ -574,37 +575,43 @@ fn deaf_watch() -> bool {
     cfg!(debug_assertions) && std::env::var_os("BRAIN_TEST_DEAF_WATCH").is_some()
 }
 
+/// The namespaces of `brain.db` that brain's other crates keep, for the holder of `writer.lock`.
+fn record_namespaces() -> [ExtraFold<'static>; 3] {
+    let namespace = |migrations, legacy| ExtraFold {
+        migrations,
+        carry_on_rebuild: None,
+        legacy,
+    };
+    [
+        namespace(
+            brain_hours::BRAIN_HOURS_MIGRATIONS,
+            Some(brain_hours::LEGACY),
+        ),
+        namespace(brain_money::BRAIN_MONEY_MIGRATIONS, None),
+        namespace(brain_work::BRAIN_WORK_MIGRATIONS, Some(brain_work::LEGACY)),
+    ]
+}
+
+/// The record alone, for the holder of `writer.lock` before the person has said which folder is
+/// theirs: what an earlier release recorded, taken up with no notes folder read.
+pub fn writer_record(dirs: &Dirs, now: jiff::Timestamp) -> anyhow::Result<()> {
+    brain_index::upgrade::record_with(&dirs.data, now, &record_namespaces())
+}
+
 /// The index, for the holder of `writer.lock`: the store and the index are made, or upgraded from
 /// an older release's, before it opens.
 pub fn writer_index(dirs: &Dirs, vault: &Vault, now: jiff::Timestamp) -> anyhow::Result<Index> {
-    let namespace = |migrations, carry_on_rebuild, legacy| brain_index::upgrade::ExtraFold {
-        migrations,
-        carry_on_rebuild,
-        legacy,
-    };
     let verdicts: &brain_index::upgrade::Carry = &brain_reflex::carry;
     if let Some(u) = brain_index::upgrade::ready_with(
         &dirs.data,
         vault,
         now,
-        &[
-            namespace(
-                brain_hours::BRAIN_HOURS_MIGRATIONS,
-                None,
-                Some(brain_hours::LEGACY),
-            ),
-            namespace(brain_money::BRAIN_MONEY_MIGRATIONS, None, None),
-            namespace(
-                brain_work::BRAIN_WORK_MIGRATIONS,
-                None,
-                Some(brain_work::LEGACY),
-            ),
-        ],
-        &[namespace(
-            brain_reflex::CACHE_VERDICTS_MIGRATIONS,
-            Some(verdicts),
-            Some(brain_reflex::LEGACY),
-        )],
+        &record_namespaces(),
+        &[ExtraFold {
+            migrations: brain_reflex::CACHE_VERDICTS_MIGRATIONS,
+            carry_on_rebuild: Some(verdicts),
+            legacy: Some(brain_reflex::LEGACY),
+        }],
     )? {
         eprintln!(
             "brain upgraded its record of your notes: {} notes, {} ids kept, {} vectors kept",

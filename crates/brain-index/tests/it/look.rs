@@ -8,9 +8,10 @@ use brain_index::db::{self, Durability};
 use brain_index::fold::{self, Legacy};
 use brain_index::store::Updating;
 use brain_index::upgrade::ready;
-use brain_index::{files, sessions};
+use brain_index::{copies, files, look, sessions};
 use rusqlite::Connection;
 
+use crate::fold::{break_a_page, column};
 use crate::{Fixture, now};
 
 const RECORDS: [Legacy<'static>; 3] = [fold::STORE, fold::TRANSCRIPTS, fold::ACTIVITY];
@@ -59,7 +60,7 @@ type Plant = fn(&Fixture);
 
 #[test]
 fn a_folder_with_a_fault_is_refused_by_name_and_left_as_it_was() {
-    let cases: [(&str, &str, Plant); 8] = [
+    let cases: [(&str, &str, Plant); 12] = [
         ("junk", "not-a-database in store.db", |f| {
             put(f, files::STORE, &b"not a database ".repeat(400));
         }),
@@ -98,6 +99,32 @@ fn a_folder_with_a_fault_is_refused_by_name_and_left_as_it_was() {
         ("uncounted", "no-step-count in transcripts.db", |f| {
             sql(f, files::TRANSCRIPTS, "CREATE TABLE t(x)");
         }),
+        ("no step run", "no-step-count in store.db", |f| {
+            released(f, &fold::STORE);
+            sql(
+                f,
+                files::STORE,
+                "UPDATE meta SET value = '0' WHERE key = 'schema_version'",
+            );
+        }),
+        ("a null count", "no-step-count in store.db", |f| {
+            sql(
+                f,
+                files::STORE,
+                "CREATE TABLE meta(key, value); INSERT INTO meta VALUES ('schema_version', NULL);",
+            );
+        }),
+        ("a count kept as a number", "steps-newer in store.db", |f| {
+            sql(
+                f,
+                files::STORE,
+                "CREATE TABLE meta(key, value); INSERT INTO meta VALUES ('schema_version', 9);",
+            );
+        }),
+        ("cut short", "not-a-database in activity.db", |f| {
+            cut_store(f);
+            put(f, files::ACTIVITY, &b"not a database ".repeat(400));
+        }),
         ("one of several", "not-a-database in activity.db", |f| {
             released(f, &fold::STORE);
             put(f, files::ACTIVITY, &b"not a database ".repeat(400));
@@ -115,9 +142,262 @@ fn a_folder_with_a_fault_is_refused_by_name_and_left_as_it_was() {
     }
 }
 
+/// A store in the middle of a write that brain never finished: pages of it are in the file, and
+/// its journal says how to take them back.
+fn cut_store(f: &Fixture) {
+    released(f, &fold::STORE);
+    let from = f.data.path().join("writing.db");
+    let store = f.data.path().join(files::STORE);
+    fs::rename(&store, &from).unwrap();
+    let conn = Connection::open(&from).unwrap();
+    conn.execute_batch(
+        "PRAGMA journal_mode = DELETE;
+         INSERT INTO meta VALUES ('kept', 'before the write');
+         CREATE TABLE bulk(x);
+         PRAGMA cache_size = 1;
+         BEGIN;
+         UPDATE meta SET value = 'never finished' WHERE key = 'kept';
+         WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 50)
+         INSERT INTO bulk SELECT zeroblob(5000) FROM n;",
+    )
+    .unwrap();
+    for end in ["", "-journal"] {
+        fs::copy(
+            format!("{}{end}", from.display()),
+            format!("{}{end}", store.display()),
+        )
+        .unwrap();
+    }
+    drop(conn);
+    for end in ["", "-journal", "-wal", "-shm"] {
+        let _ = fs::remove_file(format!("{}{end}", from.display()));
+    }
+    // Only a reader that may write can take the pages back.
+    let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY;
+    let read = Connection::open_with_flags(&store, flags).unwrap();
+    let e = read
+        .query_row("SELECT count(*) FROM meta", [], |r| r.get::<_, i64>(0))
+        .unwrap_err();
+    assert_eq!(e.sqlite_error_code(), Some(rusqlite::ErrorCode::ReadOnly));
+}
+
+/// A process killed in a write leaves a journal, which the look rolls back in a copy of its own.
+#[test]
+fn a_store_cut_short_in_a_write_is_rolled_back_and_folded() {
+    let f = Fixture::new();
+    f.put("a.md", "alpha\n");
+    cut_store(&f);
+
+    ready(f.data.path(), &f.vault(), now()).unwrap();
+
+    let brain = Connection::open(f.data.path().join(files::BRAIN)).unwrap();
+    let kept = column(&brain, "SELECT value FROM meta WHERE key = 'kept'");
+    assert_eq!(kept, ["before the write"]);
+    assert!(!f.data.path().join(files::LOOK_COPIES).exists());
+    assert_eq!(f.fts("alpha"), ["a.md"]);
+}
+
+/// A look cut short leaves its copies, which the next one takes away before it makes its own.
+#[test]
+fn what_a_cut_look_copied_is_taken_away() {
+    let f = Fixture::new();
+    f.put("a.md", "alpha\n");
+    cut_store(&f);
+    put(&f, "look-copies/store.db", b"cut short");
+
+    ready(f.data.path(), &f.vault(), now()).unwrap();
+
+    assert!(!f.data.path().join(files::LOOK_COPIES).exists());
+}
+
+/// The names in `f`'s data folder, logs with them.
+fn every_name(f: &Fixture) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(f.data.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+/// One damaged page is enough, in each record brain-index folds, with the other two whole. A
+/// release that closed its files left no log beside them, and the look leaves none either.
+#[test]
+fn a_damaged_page_in_any_record_refuses_the_folder() {
+    for damaged in &RECORDS {
+        let f = Fixture::new();
+        f.put("a.md", "alpha\n");
+        for record in &RECORDS {
+            released(&f, record);
+        }
+        break_a_page(&f.data.path().join(damaged.file));
+        for record in &RECORDS {
+            for end in ["-wal", "-shm"] {
+                let _ = fs::remove_file(f.data.path().join(format!("{}{end}", record.file)));
+            }
+        }
+        let before = (every_name(&f), snapshot(f.data.path()));
+        let err = ready(f.data.path(), &f.vault(), now()).expect_err(damaged.file);
+        let refused = err.downcast_ref::<look::Refused>().expect(damaged.file);
+        let named: Vec<(&str, &str)> = refused
+            .0
+            .iter()
+            .map(|fault| (fault.name, &*fault.file))
+            .collect();
+        assert_eq!(named, [("file-damaged", damaged.file)]);
+        let after = (every_name(&f), snapshot(f.data.path()));
+        assert_eq!(after.0, before.0, "{}", damaged.file);
+        assert_eq!(after, before, "{}", damaged.file);
+    }
+}
+
+/// A file another program holds says nothing of what is in it: the start fails with nothing
+/// changed and calls it no fault, and the next one goes on.
+#[test]
+fn a_busy_file_is_no_fault_and_the_next_start_takes_it() {
+    let f = Fixture::new();
+    f.put("a.md", "alpha\n");
+    for record in &RECORDS {
+        released(&f, record);
+    }
+    let holder = Connection::open(f.data.path().join(files::ACTIVITY)).unwrap();
+    holder
+        .execute_batch("PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE")
+        .unwrap();
+    let before = snapshot(f.data.path());
+
+    let err = ready(f.data.path(), &f.vault(), now()).unwrap_err();
+
+    assert!(!err.is::<look::Refused>(), "{err:#}");
+    assert!(
+        format!("{err:#}").contains("could not look at activity.db and has changed nothing"),
+        "{err:#}"
+    );
+    assert_eq!(snapshot(f.data.path()), before);
+    drop(holder);
+    ready(f.data.path(), &f.vault(), now()).unwrap();
+    assert_eq!(f.fts("alpha"), ["a.md"]);
+}
+
+/// What brain cannot reach is not called damaged, and nothing is made beside it.
+#[cfg(unix)]
+#[test]
+fn a_file_that_cannot_be_reached_is_no_fault() {
+    let cases: [(&str, &str, Plant); 3] = [
+        ("a folder", files::STORE, |f| {
+            fs::create_dir(f.data.path().join(files::STORE)).unwrap();
+            put(f, "store.db/inside", b"x");
+        }),
+        ("a link to nothing", files::ACTIVITY, |f| {
+            let data = f.data.path();
+            std::os::unix::fs::symlink(data.join("none"), data.join(files::ACTIVITY)).unwrap();
+        }),
+        ("a link", files::STORE, |f| {
+            released(f, &fold::STORE);
+            let (at, to) = (f.data.path().join(files::STORE), f.data.path().join("real"));
+            fs::rename(&at, &to).unwrap();
+            std::os::unix::fs::symlink(&to, &at).unwrap();
+        }),
+    ];
+    for (what, file, plant) in cases {
+        let f = Fixture::new();
+        f.put("a.md", "alpha\n");
+        plant(&f);
+        let before = every_name(&f);
+        let err = ready(f.data.path(), &f.vault(), now()).expect_err(what);
+        assert!(!err.is::<look::Refused>(), "{what}: {err:#}");
+        assert!(
+            format!("{err:#}").contains(&format!("could not look at {file}")),
+            "{what}: {err:#}"
+        );
+        assert_eq!(every_name(&f), before, "{what}");
+    }
+}
+
+/// A mode that keeps brain from writing or reading its own file is put right, not refused.
+#[cfg(unix)]
+#[test]
+fn a_store_of_any_mode_is_made_private_and_folded() {
+    use std::os::unix::fs::PermissionsExt;
+    for mode in [0o400, 0o000] {
+        let f = Fixture::new();
+        f.put("a.md", "alpha\n");
+        released(&f, &fold::STORE);
+        sql(
+            &f,
+            files::STORE,
+            "INSERT INTO meta VALUES ('kept', 'by the old store')",
+        );
+        let store = f.data.path().join(files::STORE);
+        for end in ["-wal", "-shm"] {
+            let _ = fs::remove_file(format!("{}{end}", store.display()));
+        }
+        fs::set_permissions(&store, fs::Permissions::from_mode(mode)).unwrap();
+
+        ready(f.data.path(), &f.vault(), now()).unwrap_or_else(|e| panic!("{mode:o}: {e:#}"));
+
+        let brain = Connection::open(f.data.path().join(files::BRAIN)).unwrap();
+        let kept = column(&brain, "SELECT value FROM meta WHERE key = 'kept'");
+        assert_eq!(kept, ["by the old store"], "{mode:o}");
+        // Its stub is brain's own file, which root's leave to write any file does not hide.
+        let now = fs::metadata(&store).unwrap().permissions().mode() & 0o777;
+        assert_eq!(now, 0o600, "{mode:o}");
+        assert_eq!(f.fts("alpha"), ["a.md"], "{mode:o}");
+    }
+}
+
+/// A log no one may read keeps SQLite from its file as much as the file's own mode does. Root reads
+/// any file, so only another user sees this fail.
+#[cfg(unix)]
+#[test]
+fn a_store_whose_log_may_not_be_read_is_folded() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::new();
+    f.put("a.md", "alpha\n");
+    released(&f, &fold::STORE);
+    let store = f.data.path().join(files::STORE);
+    let writer = Connection::open(&store).unwrap();
+    writer
+        .set_db_config(
+            rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
+            true,
+        )
+        .unwrap();
+    writer
+        .execute_batch("INSERT INTO meta VALUES ('kept', 'in the log')")
+        .unwrap();
+    drop(writer);
+    let log = f.data.path().join(format!("{}-wal", files::STORE));
+    assert!(fs::metadata(&log).unwrap().len() > 0);
+    fs::set_permissions(&log, fs::Permissions::from_mode(0o000)).unwrap();
+
+    ready(f.data.path(), &f.vault(), now()).unwrap();
+
+    let brain = Connection::open(f.data.path().join(files::BRAIN)).unwrap();
+    let kept = column(&brain, "SELECT value FROM meta WHERE key = 'kept'");
+    assert_eq!(kept, ["in the log"]);
+}
+
 #[test]
 fn a_healthy_folder_of_an_earlier_release_is_folded() {
-    let cases: [(&str, Plant); 4] = [
+    let cases: [(&str, Plant); 7] = [
+        ("names that are no work copy's", |f| {
+            released(f, &fold::STORE);
+            put(f, "work-copies/old/x", b"x");
+            sql(
+                f,
+                "work-copies/mine.db",
+                "CREATE TABLE work_nodes(id); INSERT INTO work_nodes VALUES (1);",
+            );
+        }),
+        ("a copies folder with no copy", |f| {
+            released(f, &fold::ACTIVITY);
+            put(f, "store-copies/.DS_Store", b"x");
+        }),
+        ("a journal of a work graph set aside", |f| {
+            released(f, &fold::STORE);
+            put(f, "work.db.unreadable-1-journal", b"junk");
+        }),
         ("every record", |f| {
             for record in &RECORDS {
                 released(f, record);
@@ -159,16 +439,65 @@ fn an_upgraded_folder_that_lost_its_record_is_not_looked_at() {
     assert_eq!(f.fts("alpha"), ["a.md"]);
 }
 
-/// A refused folder may leave folders out of past sessions, so no reader may take it that none
-/// is.
+/// The notes are still there, so a stub that no longer reads does not keep the record from being
+/// made again from them: it is set aside.
 #[test]
-fn folders_left_out_are_not_read_as_none_before_the_upgrade() {
+fn an_upgraded_folder_that_lost_its_record_and_whose_stub_is_damaged_starts() {
+    let f = Fixture::new();
+    f.put("a.md", "alpha\n");
+    released(&f, &fold::STORE);
+    ready(f.data.path(), &f.vault(), now()).unwrap();
+    for name in [files::BRAIN, files::STORE] {
+        for end in ["", "-wal", "-shm"] {
+            let _ = fs::remove_file(f.data.path().join(format!("{name}{end}")));
+        }
+    }
+    let _ = fs::remove_dir_all(f.data.path().join(files::BRAIN_COPIES));
+    let junk = b"not a database ".repeat(400);
+    put(&f, files::STORE, &junk);
+
+    ready(f.data.path(), &f.vault(), now()).unwrap();
+
+    assert_eq!(f.fts("alpha"), ["a.md"]);
+    let aside = copies::set_aside(f.data.path(), files::STORE);
+    assert_eq!(aside.len(), 1, "{aside:?}");
+    assert_eq!(fs::read(f.data.path().join(&aside[0])).unwrap(), junk);
+}
+
+/// Every read of what the person chose says a writer has still to take `f`'s record.
+fn awaited(f: &Fixture, what: &str) {
+    let err = sessions::skipped_in(f.data.path()).expect_err(what);
+    assert!(err.is::<Updating>(), "{what}: {err:#}");
+    let err = sessions::recorded(f.data.path()).expect_err(what);
+    assert!(err.is::<Updating>(), "{what}: {err:#}");
+}
+
+/// A refused folder may leave folders out of past sessions, or have them off, so no reader may
+/// take it that nothing was chosen.
+#[test]
+fn what_was_chosen_is_not_read_as_nothing_before_the_upgrade() {
     for record in [fold::TRANSCRIPTS, fold::STORE] {
         let f = Fixture::new();
         released(&f, &record);
-        let err = sessions::skipped_in(f.data.path()).expect_err(record.file);
-        assert!(err.is::<Updating>(), "{}: {err:#}", record.file);
+        awaited(&f, record.file);
+    }
+    // Nor one whose sessions and store are gone, which shows only by what stands beside them.
+    for sign in [
+        files::HOURS,
+        files::ACTIVITY,
+        files::MADE,
+        files::HOURS_MADE,
+        "work.db",
+        "work.db.unreadable-1",
+        // A start cut before its marker, or a marker lost since.
+        files::BRAIN,
+        "brain-copies/1.2026-12-01.db",
+    ] {
+        let f = Fixture::new();
+        put(&f, sign, b"");
+        awaited(&f, sign);
     }
     let f = Fixture::new();
+    assert!(sessions::recorded(f.data.path()).unwrap().is_none());
     assert!(sessions::skipped_in(f.data.path()).unwrap().is_empty());
 }
