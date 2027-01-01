@@ -163,6 +163,32 @@ fn any_other_number_lost_keeps_a_note_of_release_0_14_1_with_stories() {
 }
 
 #[test]
+fn likes_lost_on_youtube_keep_the_note_though_zernio_says_story() {
+    // Only an Instagram story reports no likes: the word alone excuses nothing on YouTube.
+    let to = r#""publishedAt":"2026-12-15T09:00:06.000Z","#;
+    let story = format!(r#"{to}"platformSpecificData":{{"contentType":"story"}},"#);
+    let booked = POSTS_1.replace(to, &story);
+    assert_ne!(booked, POSTS_1);
+    let fewer = P1_NUMBERS.replace(r#""likes":9,"#, "");
+    assert_ne!(fewer, P1_NUMBERS);
+
+    let count = ALL_READ.to_string();
+    let vault = noted(&[
+        ("numbers_read", count.as_str()),
+        ("cells_read", MARKS_0_14_1),
+    ]);
+    let week = || whole().on(POSTS, 200, &booked);
+    let lost = run(&week().on("/analytics?postId=p1", 200, &fewer), &chosen());
+    assert!(
+        lost.rows.iter().any(|r| r.platform == "youtube" && r.story),
+        "{:?}",
+        lost.rows
+    );
+    kept(vault.path(), &lost);
+    replaced(vault.path(), &run(&week(), &chosen()));
+}
+
+#[test]
 fn a_note_holds_the_marks_and_the_count_release_0_14_1_reads() {
     let text = note_text(&run(&whole(), &chosen()));
     let fm = Split::parse(&text).fm.unwrap().unwrap();

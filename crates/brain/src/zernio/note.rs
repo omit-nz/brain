@@ -12,7 +12,7 @@ use std::path::Path;
 use brain_note::{Frontmatter, Split, holds_secret};
 
 use super::Key;
-use super::client::{LEFT_OUT, kept};
+use super::client::{LEFT_OUT, Numbers, kept};
 use super::pull::{Ask, BUSY, Cut, Got, Pulled, Row, UNREACHED};
 use crate::import::provider::{Outcome, Rendered, id_of, note, sha, write_keeping};
 
@@ -441,7 +441,7 @@ pub(crate) enum Saved {
 }
 
 /// Whether `new` may replace a note that reads `old`: only when `new` has every number `old` has a
-/// mark for, but for the likes and saves of an Instagram story. A note with no marks goes by its
+/// mark for, but for those its row's platform does not report. A note with no marks goes by its
 /// counts by row, and one with neither by its total. The writer asks it of the note as it read it,
 /// and only of one nobody has written in.
 fn replaces(old: &str, new: &Pulled) -> bool {
@@ -450,13 +450,12 @@ fn replaces(old: &str, new: &Pulled) -> bool {
     };
     if let Some(held) = fm.words(CELLS) {
         let mut now = marks(&new.rows);
-        // Release 0.14.1 marked the likes and saves of an Instagram story, which
-        // `Numbers::reported_by` leaves out: no pull has them, so their marks hold nothing.
-        let stories = new
-            .rows
-            .iter()
-            .filter(|r| r.story && r.platform == "instagram");
-        now.extend(stories.flat_map(|r| ["likes", "saves"].map(|metric| mark(r, metric))));
+        // Release 0.14.1 marked the likes and saves of an Instagram story. No pull has what
+        // `Numbers::reported_by` leaves out of a row, so a mark for it holds nothing.
+        now.extend(new.rows.iter().flat_map(|r| {
+            let out = Numbers::left_out_by(&r.platform, r.story);
+            out.into_iter().map(move |metric| mark(r, metric))
+        }));
         return held.split_whitespace().all(|mark| now.contains(mark));
     }
     let Some(held) = counts_in(&fm) else {

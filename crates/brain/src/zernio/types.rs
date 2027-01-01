@@ -257,6 +257,35 @@ impl Numbers {
         self
     }
 
+    /// The metrics `reported_by` leaves out there, whatever Zernio sends: no pull has them.
+    pub(crate) fn left_out_by(platform: &str, story: bool) -> Vec<&'static str> {
+        let every = Numbers {
+            likes: Some(0.0),
+            comments: Some(0.0),
+            views: Some(0.0),
+            reach: Some(0.0),
+            saves: Some(0.0),
+        };
+        let mut out = every.metrics();
+        let reported = every.reported_by(platform, story).metrics();
+        out.retain(|metric| !reported.contains(metric));
+        out
+    }
+
+    /// The metrics this has a number for: every filled cell, a 0 among them, so one lost is seen.
+    pub(crate) fn metrics(&self) -> Vec<&'static str> {
+        [
+            ("likes", self.likes),
+            ("comments", self.comments),
+            ("views", self.views),
+            ("reach", self.reach),
+            ("saves", self.saves),
+        ]
+        .into_iter()
+        .filter_map(|(metric, number)| number.map(|_| metric))
+        .collect()
+    }
+
     pub(crate) fn is_empty(&self) -> bool {
         *self == Numbers::default()
     }
