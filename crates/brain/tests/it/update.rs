@@ -711,37 +711,70 @@ fn an_update_waits_for_one_already_running() {
     assert_eq!(installed(root.path()).0, format!("binary {NEW}"));
 }
 
+/// Run by `waited_while`: an update in a process of its own, whose words another can read.
+#[cfg(unix)]
+#[test]
+#[ignore]
+fn waiting_update_child() {
+    let folder = |name| PathBuf::from(std::env::var_os(name).unwrap());
+    let done = update::run(
+        update::LocalDir(folder("BRAIN_TEST_RELEASES")),
+        &trusting(&[public(&key(1))]),
+        &folder("BRAIN_TEST_CURRENT"),
+        "0.1.0",
+    );
+    let (name, text) = match done {
+        Ok(version) => ("installed", version),
+        Err(e) => ("refused", e.to_string()),
+    };
+    fs::write(folder("BRAIN_TEST_RELEASES").join(name), text).unwrap();
+}
+
 /// What an update says that waits for the lock in an install folder while `before` and then
-/// `meanwhile` are done to its `brain-current` and its lock's file, and that folder.
+/// `meanwhile` are done to its `brain-current` and its lock's file, and that folder. `meanwhile`
+/// starts once the update says it waits, by when it has the lock's file open, so a slow computer
+/// changes nothing.
 #[cfg(unix)]
 fn waited_while(
     before: impl Fn(&Path),
     meanwhile: impl Fn(&Path, &Path),
 ) -> (Result<String, String>, tempfile::TempDir) {
-    let dir = tempfile::tempdir().unwrap();
-    let k = key(1);
-    let a = archive(dir.path(), NEW, std::slice::from_ref(&k));
+    use std::io::BufRead;
+
+    let releases = tempfile::tempdir().unwrap();
+    archive(releases.path(), NEW, &[key(1)]);
     let root = tempfile::tempdir().unwrap();
     let current = root.path().join("brain-current");
     fs::create_dir_all(&current).unwrap();
     let lock = root.path().join("update.lock");
     let held = brain_platform::fs::Lock::acquire(&lock).unwrap();
     before(&current);
-    let name = a.file_name().unwrap().to_string_lossy().to_string();
-    let url = format!("{}/{name}", serve(a.clone(), 4));
-    let (tx, rx) = std::sync::mpsc::channel();
-    let target = current.clone();
-    std::thread::spawn(move || {
-        let assets = vec![(name, url)];
-        let r = update::run(Local { assets }, &trusting(&[public(&k)]), &target, "0.1.0");
-        let _ = tx.send(r.map_err(|e| e.to_string()));
-    });
-    let wait = std::time::Duration::from_secs;
-    let early = rx.recv_timeout(wait(1));
-    assert!(early.is_err(), "it never waited: {early:?}");
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "update::waiting_update_child",
+            "--exact",
+            "--ignored",
+            "--nocapture",
+        ])
+        .env("BRAIN_TEST_RELEASES", releases.path())
+        .env("BRAIN_TEST_CURRENT", &current)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let done = || {
+        let read = |name| fs::read_to_string(releases.path().join(name));
+        read("installed").map_err(|_| read("refused").unwrap_or_default())
+    };
+    let mut lines = std::io::BufReader::new(child.stderr.take().unwrap()).lines();
+    let waits = lines.any(|line| line.unwrap().starts_with("Waiting for another update"));
+    assert!(waits, "it never waited: {:?}", done());
     meanwhile(&current, &lock);
     drop(held);
-    (rx.recv_timeout(wait(20)).unwrap(), root)
+    // Read to its end, so that the child never writes to a closed pipe.
+    let rest: Vec<_> = lines.map_while(Result::ok).collect();
+    assert!(child.wait().unwrap().success(), "{rest:?}");
+    (done(), root)
 }
 
 /// An uninstall holds the lock while it takes the install and the lock's own file away. Either

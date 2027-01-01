@@ -216,14 +216,10 @@ pub fn run(
     // another update's swap moves away for a moment: that one is waited for.
     anyhow::ensure!(install.is_dir(), gone);
     let lock = install.join(UPDATE_LOCK);
-    let held = Lock::try_acquire(&lock).with_context(|| format!("locking {}", lock.display()))?;
-    let _lock = match held {
-        Some(held) => held,
-        None => {
-            eprintln!("Waiting for another update to finish...");
-            Lock::acquire(&lock).context("waiting for another update")?
-        }
-    };
+    let _lock = Lock::acquire_saying(&lock, || {
+        eprintln!("Waiting for another update to finish...");
+    })
+    .with_context(|| format!("locking {}", lock.display()))?;
     anyhow::ensure!(lock.exists(), gone);
     if !current.is_dir() {
         // No uninstall holds this lock, or its file would be gone, so the file is this one's to

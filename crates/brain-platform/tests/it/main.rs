@@ -550,6 +550,23 @@ fn a_lock_is_exclusive_across_processes() {
     assert!(Lock::try_acquire(&lock).unwrap().is_none());
 }
 
+/// An uninstall deletes the lock's file while an update waits for it. Windows deletes no such file.
+#[cfg(unix)]
+#[test]
+fn a_lock_file_deleted_during_the_wait_is_not_made_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let lock = dir.path().join("update.lock");
+    let held = Lock::acquire(&lock).unwrap();
+    let mut waited = false;
+    let taken = Lock::acquire_saying(&lock, || {
+        waited = true;
+        fs::remove_file(&lock).unwrap();
+        drop(held);
+    });
+    assert!(taken.is_ok() && waited);
+    assert!(!lock.exists());
+}
+
 #[test]
 fn a_killed_holder_frees_the_lock() {
     let dir = tempfile::tempdir().unwrap();

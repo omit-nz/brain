@@ -734,20 +734,36 @@ impl Lock {
         Ok(Lock { _file: file })
     }
 
-    /// Takes the lock, or `None` while a writer holds it. A reader's probe holds the lock shared
-    /// for an instant, so a refusal while a shared lock can still be taken is a probe, not a
-    /// writer, and the lock is tried again.
+    /// Waits for the lock, and calls `waiting` first where a writer holds it. The file is opened
+    /// once, so one deleted from then on is not made again.
+    pub fn acquire_saying(path: &Path, waiting: impl FnOnce()) -> io::Result<Lock> {
+        let file = lock_file(path)?;
+        if !Lock::try_lock(&file, path)? {
+            waiting();
+            file.lock()?;
+        }
+        Ok(Lock { _file: file })
+    }
+
+    /// Takes the lock, or `None` while a writer holds it.
     pub fn try_acquire(path: &Path) -> io::Result<Option<Lock>> {
         let file = lock_file(path)?;
+        Ok(Lock::try_lock(&file, path)?.then_some(Lock { _file: file }))
+    }
+
+    /// Locks `file`, opened at `path`, unless a writer holds it. A reader's probe holds the lock
+    /// shared for an instant, so a refusal while a shared lock can still be taken is a probe, not
+    /// a writer, and the lock is tried again.
+    fn try_lock(file: &fs::File, path: &Path) -> io::Result<bool> {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
         loop {
             match file.try_lock() {
-                Ok(()) => return Ok(Some(Lock { _file: file })),
+                Ok(()) => return Ok(true),
                 Err(fs::TryLockError::Error(e)) => return Err(e),
                 Err(fs::TryLockError::WouldBlock) => {
                     let probe = fs::File::open(path)?;
                     if probe.try_lock_shared().is_err() || std::time::Instant::now() > deadline {
-                        return Ok(None);
+                        return Ok(false);
                     }
                     std::thread::sleep(std::time::Duration::from_millis(5));
                 }
