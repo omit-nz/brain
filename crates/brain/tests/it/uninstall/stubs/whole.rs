@@ -10,7 +10,7 @@ use super::*;
 const REPO: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
 
 /// Every file and link under `root` but what is under `except`: a file's bytes, a link's target.
-fn tree(root: &Path, except: &[PathBuf]) -> BTreeMap<PathBuf, Vec<u8>> {
+pub(super) fn tree(root: &Path, except: &[PathBuf]) -> BTreeMap<PathBuf, Vec<u8>> {
     let mut found = BTreeMap::new();
     let mut folders = vec![root.to_path_buf()];
     while let Some(folder) = folders.pop() {
@@ -33,23 +33,27 @@ fn tree(root: &Path, except: &[PathBuf]) -> BTreeMap<PathBuf, Vec<u8>> {
     found
 }
 
-fn script(path: &Path, body: &str) {
+pub(super) fn script(path: &Path, body: &str) {
     put(path, &format!("#!/bin/sh\n{body}\n"));
     fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
 }
 
 /// A person's home with no `BRAIN_HOME`, where brain.pkg puts brain, and stubs of the AI tools
 /// that keep what they are told, each as the real one does.
-struct Person {
-    h: Home,
-    tools: tempfile::TempDir,
+pub(super) struct Person {
+    pub(super) h: Home,
+    pub(super) tools: tempfile::TempDir,
     launchctl: Stub,
 }
 
 impl Person {
-    fn new() -> Person {
+    pub(super) fn new() -> Person {
+        Person::in_home(Home::new())
+    }
+
+    pub(super) fn in_home(h: Home) -> Person {
         let p = Person {
-            h: Home::new(),
+            h,
             tools: tempfile::tempdir().unwrap(),
             launchctl: Stub::new(),
         };
@@ -106,12 +110,12 @@ impl Person {
         p
     }
 
-    fn user(&self) -> &Path {
+    pub(super) fn user(&self) -> &Path {
         self.h.user.path()
     }
 
     /// Where brain keeps its data, and its config, for a person with no `BRAIN_HOME`.
-    fn folders(&self) -> (PathBuf, PathBuf) {
+    pub(super) fn folders(&self) -> (PathBuf, PathBuf) {
         if cfg!(target_os = "macos") {
             let all = self
                 .user()
@@ -125,7 +129,7 @@ impl Person {
         }
     }
 
-    fn brain(&self, args: &[&str]) -> assert_cmd::Command {
+    pub(super) fn brain(&self, args: &[&str]) -> assert_cmd::Command {
         let mut c = self.h.brain();
         c.env_remove("BRAIN_HOME")
             .env("PATH", self.tools.path())
@@ -138,13 +142,13 @@ impl Person {
         c
     }
 
-    fn runs(&self, args: &[&str]) {
+    pub(super) fn runs(&self, args: &[&str]) {
         let out = self.brain(args).output().unwrap();
         assert!(out.status.success(), "{args:?}: {}", said(&out));
     }
 
     /// What brain.pkg leaves: the program, and what its script does after.
-    fn install(&self) {
+    pub(super) fn install(&self) {
         let exe = self.folders().0.join("bin/brain-current/brain");
         // It answers Antigravity's hook as brain does, which connecting asks of it.
         script(&exe, "echo '{}'");
@@ -335,6 +339,45 @@ fn a_gemini_brain_cannot_deal_with_is_not_done() {
     put(&file, "{ not ours");
     let out = s.uninstall("y\n");
     assert!(out.status.success(), "{}", said(&out));
+}
+
+/// Gemini CLI takes comments in its settings, and a file with one and any word of brain's in it
+/// stopped every uninstall.
+#[test]
+fn a_settings_file_with_comments_is_read() {
+    let s = Installed::new();
+    let file = s.h.user.path().join(".gemini/settings.json");
+    taking(&s, "gemini", &file);
+    let before = "// mine: \"brain\"\n{ /* a \" b */ \"site\": \"https://brain.example/*\",\n";
+    for (servers, ours) in [
+        ("\"trusted\": \"/dev/brain\" }".to_string(), false),
+        (servers(&s.exe())[1..].to_string(), true),
+    ] {
+        let text = format!("{before}{servers} // the end");
+        put(&file, &text);
+        put(&s.exe(), "binary");
+        let out = s.uninstall("y\n");
+        assert!(out.status.success(), "{}", said(&out));
+        assert_eq!(s.calls("gemini").contains("mcp remove"), ours);
+        assert_eq!(fs::read_to_string(&file).unwrap() == text, !ours);
+        assert!(!s.exe().exists());
+    }
+}
+
+/// A file that is no JSON even so says where, and what to do about it.
+#[test]
+fn a_settings_file_that_is_not_json_says_how_to_go_on() {
+    let s = Installed::new();
+    let file = s.h.user.path().join(".gemini/settings.json");
+    put(&file, "// one\n{ \"at\": \"/dev/brain\", oops }");
+    let out = s.uninstall("y\n");
+    assert_eq!(out.status.code(), Some(1), "{}", said(&out));
+    for part in [
+        "put it right where this says, then run this again",
+        "line 2",
+    ] {
+        assert!(said(&out).contains(part), "{part}: {}", said(&out));
+    }
 }
 
 /// An Antigravity plugin that runs another program, under the same name.
@@ -537,11 +580,20 @@ fn a_login_item_laid_out_again_is_known() {
 #[test]
 fn a_daemon_no_login_item_runs_is_ended() {
     let s = Installed::new();
-    let mut daemon = s.h.command().arg("daemon").spawn().unwrap();
+    let mut daemon =
+        s.h.command()
+            .env("PATH", s.tools.path())
+            .env("BRAIN_TEST_SECRETS", "1")
+            .arg("daemon")
+            .spawn()
+            .unwrap();
     let held = || brain_platform::fs::Lock::is_held(&s.data(brain_index::files::DAEMON_LOCK));
     let started = std::time::Instant::now();
     while !held() {
-        assert!(started.elapsed().as_secs() < 60, "it never started");
+        if started.elapsed().as_secs() >= 60 {
+            daemon.kill().unwrap();
+            panic!("it never started");
+        }
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
     let out = s.uninstall("y\n");

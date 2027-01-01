@@ -24,6 +24,7 @@ mod stubs {
     use crate::service::Stub;
 
     mod edges;
+    mod places;
     mod whole;
 
     /// brain's entry in `claude plugin marketplace list`: the name, then the folder under it.
@@ -522,7 +523,11 @@ mod stubs {
     fn a_daemon_still_running_keeps_the_program() {
         let s = Installed::new();
         let lock = s.data(brain_index::files::DAEMON_LOCK);
-        let _daemon = brain_platform::fs::Lock::acquire(&lock).unwrap();
+        drop(brain_platform::fs::Lock::acquire(&lock).unwrap());
+        // Open to read only, as no daemon has it: on a Mac the uninstall ends whoever has it open
+        // to write and has the word `daemon` on its command line, as `cargo test daemon` does.
+        let daemon = fs::File::open(&lock).unwrap();
+        daemon.lock().unwrap();
         // `brain stop` would stop the brain this item is for.
         s.login_item(Path::new("/another/brain"));
         let out = s.uninstall("y\n");
@@ -530,6 +535,55 @@ mod stubs {
         assert!(said(&out).contains("still running"), "{}", said(&out));
         assert!(!said(&out).contains("brain stop"), "{}", said(&out));
         assert!(s.exe().exists());
+    }
+
+    /// Who keeps brain because a tool could not be dealt with keeps its keys.
+    #[test]
+    fn a_step_that_fails_keeps_the_zernio_key() {
+        let s = Installed::new();
+        s.tool("claude", &s.exe(), "'mcp get') exit 2 ;;");
+        let out = s.uninstall_with_keychain("y\n", "held");
+        assert_eq!(out.status.code(), Some(1), "{}", said(&out));
+        assert!(!said(&out).contains("Zernio key from"), "{}", said(&out));
+        assert!(s.data("test-secrets/Feed/zernio-key").exists());
+    }
+
+    #[test]
+    fn an_update_under_way_keeps_the_program() {
+        let s = Installed::new();
+        let lock = s.data("bin").join(brain::update::UPDATE_LOCK);
+        let held = brain_platform::fs::Lock::acquire(&lock).unwrap();
+        let out = s.uninstall_with_keychain("y\n", "held");
+        assert_eq!(out.status.code(), Some(1), "{}", said(&out));
+        assert!(said(&out).contains("`brain update` is running"));
+        assert!(s.exe().exists() && lock.exists() && s.link().exists());
+        assert!(s.data("test-secrets/Feed/zernio-key").exists());
+
+        drop(held);
+        let again = s.uninstall("y\n");
+        assert!(again.status.success(), "{}", said(&again));
+        assert!(!s.data("bin").exists(), "{}", said(&again));
+    }
+
+    /// brain-meet holds the lock in a call's folder until its note is written.
+    #[test]
+    fn a_call_being_recorded_stops_the_uninstall_before_it_starts() {
+        let s = Installed::new();
+        let program = s.data("plugins/meet/brain-meet");
+        put(&program, "program");
+        let call = s.data("plugins/meet/work/a-call/lock");
+        let held = brain_platform::fs::Lock::acquire(&call).unwrap();
+        let out = s.uninstall("y\n");
+        assert_eq!(out.status.code(), Some(1), "{}", said(&out));
+        assert!(said(&out).contains("nothing was removed"), "{}", said(&out));
+        assert!(program.exists() && s.exe().exists() && s.plist().exists());
+        assert!(s.calls("claude").is_empty() && s.launchctl.calls().is_empty());
+
+        // A call that was never written up is a record, and holds nothing.
+        drop(held);
+        let out = s.uninstall("y\n");
+        assert!(out.status.success(), "{}", said(&out));
+        assert!(!program.exists() && call.exists());
     }
 
     #[test]

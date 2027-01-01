@@ -10,21 +10,56 @@ use anyhow::Context;
 use brain_platform::dirs::Dirs;
 use serde_json::Value;
 
+use super::places::Place;
 use super::{Server, found, installed, say, unwritten, worked};
 use crate::setup::resolved;
 use crate::{connect, plugin};
 
-pub(super) fn codex_hooks(dirs: &Dirs) -> anyhow::Result<()> {
-    if connect::remove_codex_hooks(Some(&installed(dirs))).with_context(|| {
+pub(super) fn codex_hooks(dirs: &Dirs, at: &Place) -> anyhow::Result<()> {
+    let exe = installed(dirs);
+    if connect::remove_codex_hooks(&at.folder, Some(&exe)).with_context(|| {
         format!(
-            "Codex; look at hooks.json in ~/.codex (or $CODEX_HOME), and take out the hooks that \
-             run this brain, {}",
-            installed(dirs).display()
+            "Codex; look at hooks.json in {}, and take out the hooks that run this brain, {}",
+            at.folder.display(),
+            exe.display()
         )
     })? {
-        say("Removed brain's hooks from Codex.");
+        say(&format!("Removed brain's hooks from {}.", at.of("Codex")));
     }
     Ok(())
+}
+
+/// `text` with a space for each character of a `//` or `/* */` comment, so that an error still
+/// names the right place. Gemini CLI allows comments in its settings.
+fn uncommented(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    let mut quoted = false;
+    while let Some(c) = chars.next() {
+        let comment = match chars.peek() {
+            Some(next @ ('/' | '*')) if c == '/' && !quoted => *next,
+            _ => {
+                out.push(c);
+                match c {
+                    '"' => quoted = !quoted,
+                    '\\' if quoted => out.extend(chars.next()),
+                    _ => {}
+                }
+                continue;
+            }
+        };
+        chars.next();
+        out.push_str("  ");
+        let mut last = ' ';
+        for c in chars.by_ref() {
+            out.push(if c == '\n' { c } else { ' ' });
+            if (comment == '/' && c == '\n') || (comment == '*' && last == '*' && c == '/') {
+                break;
+            }
+            last = c;
+        }
+    }
+    out
 }
 
 /// `file` as JSON: `None` where it is not there, or cannot be read as JSON and never names brain.
@@ -34,10 +69,17 @@ fn json(file: &Path) -> anyhow::Result<Option<Value>> {
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
         text => text.with_context(unread)?,
     };
-    match serde_json::from_str(text.trim_start_matches('\u{feff}')) {
+    let text = uncommented(text.trim_start_matches('\u{feff}'));
+    match serde_json::from_str(&text) {
         Ok(value) => Ok(Some(value)),
         Err(_) if !text.contains("brain") => Ok(None),
-        Err(e) => Err(e).with_context(unread),
+        Err(e) => Err(e).with_context(|| {
+            format!(
+                "{} is not JSON brain can read, so it cannot tell what is in it; put it right \
+                 where this says, then run this again",
+                file.display()
+            )
+        }),
     }
 }
 
@@ -70,7 +112,7 @@ fn take_out(
             "Left {name}'s brain server: it runs another program."
         )),
         Server::Ours => {
-            worked(program, args).with_context(|| {
+            worked(program, args, None).with_context(|| {
                 format!(
                     "{name}; run `{program} {}`, or, if you have removed {name}, \
                      take `brain` out of mcpServers in {}",
@@ -134,7 +176,7 @@ pub(super) fn antigravity(dirs: &Dirs, home: &Path) -> anyhow::Result<()> {
         None => {}
         Some(false) => say("Left Antigravity's brain plugin: it runs another program."),
         Some(true) => {
-            worked(agy, &["plugin", "uninstall", "brain"]).with_context(|| {
+            worked(agy, &["plugin", "uninstall", "brain"], None).with_context(|| {
                 format!(
                     "Antigravity; run `{agy} plugin uninstall brain`, or, if you have removed \
                      Antigravity, delete {}",
@@ -154,4 +196,23 @@ pub(super) fn antigravity(dirs: &Dirs, home: &Path) -> anyhow::Result<()> {
         plugin::unwrite_antigravity,
     )
     .context("Antigravity")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_comments_are_blanked_and_each_place_is_kept() {
+        for (text, left) in [
+            ("{\"a\": \"// b /* c */\"}", "{\"a\": \"// b /* c */\"}"),
+            (r#"{"a\\": "\"//"} // b"#, r#"{"a\\": "\"//"}     "#),
+            ("1 // a\n2", "1     \n2"),
+            ("1 /*/ \"\n**/ 2", "1      \n    2"),
+            ("1 /* open", "1        "),
+            ("a / b", "a / b"),
+        ] {
+            assert_eq!(uncommented(text), left, "{text}");
+        }
+    }
 }

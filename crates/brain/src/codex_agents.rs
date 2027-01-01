@@ -4,7 +4,7 @@
 //! sits between two markers; every line outside them is the person's and is never touched.
 
 use std::ops::Range;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::Context;
 use brain::out;
@@ -34,8 +34,8 @@ pub(crate) fn home() -> anyhow::Result<PathBuf> {
 
 /// The folder and file to write, and whether AGENTS.md is a link, as a person's dotfiles may
 /// make it: a link is followed to the file it names and that file is written in place.
-fn located() -> anyhow::Result<(PathBuf, PathBuf, bool)> {
-    let file = home()?.join("AGENTS.md");
+fn located(home: &Path) -> anyhow::Result<(PathBuf, PathBuf, bool)> {
+    let file = home.join("AGENTS.md");
     let linked = is_link(&file);
     let file = if linked {
         std::fs::canonicalize(&file).with_context(|| format!("following {}", file.display()))?
@@ -107,7 +107,7 @@ fn read(file: &std::path::Path) -> anyhow::Result<String> {
 
 /// Writes the block into Codex's AGENTS.md, and says so.
 pub fn connect() -> anyhow::Result<()> {
-    let (home, file, _) = located()?;
+    let (home, file, _) = located(&home()?)?;
     let text = put(&read(&file)?).with_context(|| file.display().to_string())?;
     if !is_folder(&home) {
         create_dir_private(&home)?;
@@ -124,21 +124,21 @@ pub fn connect() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Whether AGENTS.md holds brain's block. A file that is not there, or a link to none, holds none.
-pub fn connected() -> anyhow::Result<bool> {
-    if !home()?.join("AGENTS.md").try_exists()? {
+/// Whether the AGENTS.md in `home` holds brain's block. A file that is not there, or a link to none, holds none.
+pub fn connected(home: &Path) -> anyhow::Result<bool> {
+    if !home.join("AGENTS.md").try_exists()? {
         return Ok(false);
     }
-    let (_, file, _) = located()?;
+    let (_, file, _) = located(home)?;
     // Lossy: a file that is not all text can still be seen to hold no marker.
     let text = std::fs::read(&file).with_context(|| format!("reading {}", file.display()))?;
     let found = span(&String::from_utf8_lossy(&text));
     Ok(found.with_context(|| file.display().to_string())?.is_some())
 }
 
-/// Takes the block out of Codex's AGENTS.md, and the file too when nothing else was in it (a linked file is emptied, so the link keeps its target).
-pub fn disconnect() -> anyhow::Result<()> {
-    let (home, file, linked) = located()?;
+/// Takes the block out of the AGENTS.md in `home`, and the file too when nothing else was in it (a linked file is emptied, so the link keeps its target).
+pub fn disconnect(home: &Path) -> anyhow::Result<()> {
+    let (home, file, linked) = located(home)?;
     let shown = out::terminal(&file.display().to_string());
     let Some(text) = take(&read(&file)?).with_context(|| file.display().to_string())? else {
         println!("{shown} holds no brain instructions.");

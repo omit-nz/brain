@@ -711,6 +711,37 @@ fn an_update_waits_for_one_already_running() {
     assert_eq!(installed(root.path()).0, format!("binary {NEW}"));
 }
 
+/// An uninstall holds the lock while it takes the install and the lock's own file away.
+#[cfg(unix)]
+#[test]
+fn an_update_that_waited_for_an_uninstall_installs_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let k = key(1);
+    let a = archive(dir.path(), NEW, std::slice::from_ref(&k));
+    let root = tempfile::tempdir().unwrap();
+    let current = root.path().join("brain-current");
+    fs::create_dir_all(&current).unwrap();
+    let lock = root.path().join("update.lock");
+    let held = brain_platform::fs::Lock::acquire(&lock).unwrap();
+    let name = a.file_name().unwrap().to_string_lossy().to_string();
+    let url = format!("{}/{name}", serve(a.clone(), 4));
+    let (tx, rx) = std::sync::mpsc::channel();
+    let target = current.clone();
+    std::thread::spawn(move || {
+        let assets = vec![(name, url)];
+        let r = update::run(Local { assets }, &trusting(&[public(&k)]), &target, "0.1.0");
+        let _ = tx.send(r.map_err(|e| e.to_string()));
+    });
+    let wait = std::time::Duration::from_secs;
+    assert!(rx.recv_timeout(wait(1)).is_err(), "it never waited");
+    fs::remove_dir_all(&current).unwrap();
+    fs::remove_file(&lock).unwrap();
+    drop(held);
+    let said = rx.recv_timeout(wait(20)).unwrap().unwrap_err();
+    assert!(said.contains("uninstalled"), "{said}");
+    assert!(!current.exists());
+}
+
 /// An install whose update is checked against `code`, offered a release of `exe` and `runtime`
 /// signed by the trusted key.
 #[cfg(target_os = "macos")]

@@ -526,8 +526,10 @@ fn unmerge_codex_hooks(existing: &str, exe: Option<&Path>) -> anyhow::Result<Opt
 /// revoke goes first: it only lowers trust.
 pub fn disconnect_codex(dirs: &Dirs) -> anyhow::Result<()> {
     let seat = crate::codex_agents::home().and_then(|home| callers::revoke_seat(dirs, &home));
-    let block = crate::codex_agents::disconnect();
-    let hooks = remove_codex_hooks(None).map(drop);
+    let block = crate::codex_agents::home().and_then(|home| crate::codex_agents::disconnect(&home));
+    let hooks = crate::codex_agents::home()
+        .and_then(|home| remove_codex_hooks(&home, None))
+        .map(drop);
     let server = remove_codex_server();
     every([seat, block, hooks, server])?;
     println!("Codex no longer runs brain.");
@@ -568,11 +570,10 @@ fn every<const N: usize>(results: [anyhow::Result<()>; N]) -> anyhow::Result<()>
 /// What is left of a `hooks.json` brain made once its own hooks are out.
 const NO_HOOKS: &str = "{\n  \"hooks\": {}\n}\n";
 
-/// Takes brain's hooks out of `$CODEX_HOME/hooks.json`, or with `exe` only those that run it, and
+/// Takes brain's hooks out of the `hooks.json` in Codex's folder `home`, or with `exe` only those that run it, and
 /// says whether it held any. A file holding none of them is left alone; one brain cannot read, or
 /// that holds them behind a link, is left and is an error.
-pub(crate) fn remove_codex_hooks(exe: Option<&Path>) -> anyhow::Result<bool> {
-    let home = crate::codex_agents::home()?;
+pub(crate) fn remove_codex_hooks(home: &Path, exe: Option<&Path>) -> anyhow::Result<bool> {
     let file = home.join("hooks.json");
     let unread = || {
         format!(
@@ -588,7 +589,7 @@ pub(crate) fn remove_codex_hooks(exe: Option<&Path>) -> anyhow::Result<bool> {
     let Some(left) = unmerge_codex_hooks(&text, exe).with_context(unread)? else {
         return Ok(false);
     };
-    if let Some(link) = [&home, &file].into_iter().find(|path| is_link(path)) {
+    if let Some(link) = [home, &file].into_iter().find(|path| is_link(path)) {
         anyhow::bail!(
             "{} is a link, so brain left it alone; take brain's hooks out of hooks.json by hand",
             link.display()
@@ -600,7 +601,7 @@ pub(crate) fn remove_codex_hooks(exe: Option<&Path>) -> anyhow::Result<bool> {
         return Ok(true);
     }
     write_atomic(
-        &home,
+        home,
         Path::new("hooks.json"),
         left.as_bytes(),
         Privacy::Normal,

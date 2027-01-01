@@ -218,6 +218,11 @@ pub fn run(
             Lock::acquire(&lock).context("waiting for another update")?
         }
     };
+    // An uninstall takes the lock's file with the program, and what it removed stays removed.
+    anyhow::ensure!(
+        lock.exists(),
+        "brain was uninstalled while this waited, so nothing was installed"
+    );
     // Said once the lock is held, so a wait is never called a download.
     eprintln!("Downloading the newer release and checking it...");
     let status = configure(source, trust, current, version)?.update()?;

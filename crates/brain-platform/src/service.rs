@@ -593,6 +593,13 @@ mod tests {
         assert_eq!(found.unwrap(), [7]);
     }
 
+    /// A look at whether a daemon runs, and a test that stands in for one, have it open to read.
+    #[test]
+    fn a_reader_is_not_named() {
+        let found = asking("printf 'p7\\nf3\\nar\\n'", "echo '    7 cargo test daemon'");
+        assert_eq!(found.unwrap(), [0u32; 0]);
+    }
+
     #[test]
     fn an_lsof_that_fails_is_not_read_as_no_daemon() {
         for failing in ["echo 'lsof: no' >&2; exit 1", "exit 2", "kill -KILL $$"] {
