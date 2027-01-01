@@ -658,10 +658,18 @@ pub(crate) fn open_itself(path: &Path) -> io::Result<fs::File> {
         .open(path)
 }
 
-/// Copies the file at `from` to `to`, a new owner-only file. One already at `to` is an error.
+/// Copies the regular file at `from`, never one a link there names, to `to`, a new owner-only file.
+/// One already at `to` is an error, and a copy that fails leaves none.
 pub fn copy_private(from: &Path, to: &Path) -> io::Result<()> {
-    let mut source = fs::File::open(from)?;
-    io::copy(&mut source, &mut new_file(Privacy::Private).open(to)?).map(drop)
+    let mut source = crate::input::open_regular(from)?;
+    let mut target = new_file(Privacy::Private).open(to)?;
+    let copied = io::copy(&mut source, &mut target).map(drop);
+    if copied.is_err() {
+        // Windows removes no open file.
+        drop(target);
+        let _ = remove(to);
+    }
+    copied
 }
 
 /// Removes the file at `path`; one already gone is no error, so processes clearing the same
