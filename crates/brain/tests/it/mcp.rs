@@ -290,7 +290,10 @@ fn the_server_lists_the_twenty_two_tools() {
             "correct",
             "due",
             "hours",
+            "plugin_remove",
             "plugin_run",
+            "plugin_turn_on",
+            "plugins",
             "report_miss",
             "report_slip",
             "room_join",
@@ -325,6 +328,7 @@ fn the_server_lists_the_twenty_two_tools() {
         read_only(tools),
         [
             "due",
+            "plugins",
             "room_list",
             "search_company",
             "search_my_brain",
@@ -2523,6 +2527,9 @@ fn no_tool_can_flood_a_session() {
         ("share", json!({"folder": huge})),
         ("share_off", json!({})),
         ("plugin_run", json!({"name": huge})),
+        ("plugins", json!({})),
+        ("plugin_turn_on", json!({"name": huge})),
+        ("plugin_remove", json!({"name": huge})),
         ("turn_updating_on", json!({"agreed": false})),
         (
             "clients",
@@ -2598,7 +2605,7 @@ pub(crate) const NOT_SET_UP: &str =
 pub(crate) const SET_UP: &str = "brain is set up. To change a choice, run `brain setup --guided`.";
 
 /// A call of each tool, with `word` wherever the tool takes words.
-fn each_tool(word: &str) -> [(&'static str, Value); 19] {
+fn each_tool(word: &str) -> [(&'static str, Value); 23] {
     [
         ("search_my_brain", json!({"query": word})),
         ("search_company", json!({"query": word})),
@@ -2615,6 +2622,10 @@ fn each_tool(word: &str) -> [(&'static str, Value); 19] {
         ("tutorial", json!({})),
         ("share", json!({"folder": word})),
         ("share_off", json!({})),
+        ("plugins", json!({})),
+        ("plugin_turn_on", json!({"name": word})),
+        ("plugin_run", json!({"name": word})),
+        ("plugin_remove", json!({"name": word})),
         ("turn_updating_on", json!({"agreed": false})),
         (
             "report_miss",

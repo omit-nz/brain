@@ -148,6 +148,7 @@ const INSTRUCTIONS_WINDOW: &str = instructions!(
 
 const NO_DAEMON: &str = "brain's background updating is not running, so notes added or changed since the last index may be missing or out of date here. Say so in plain words if it could affect your answer.";
 const NO_RECORD: &str = "brain needs to update its record of your notes before it can answer, and its background updating is not running. Say so in plain words.";
+const NO_PLUGIN_WINDOW: &str = "brain's background updating is not running, so it cannot ask them on their screen, and no plugin was turned on. Say so in plain words.";
 const NO_WINDOW: &str = "brain's background updating is not running, so it cannot ask them on their screen, and what is shared has not changed. Say so in plain words.";
 
 /// The index still holds another vault's notes, which only a writer rebuilds. A writer at work
@@ -1182,6 +1183,9 @@ struct ShareArgs {
 struct ShareOffArgs {}
 
 #[derive(Serialize, Deserialize, JsonSchema)]
+struct PluginsArgs {}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
 struct PluginArgs {
     /// The plugin's name: its folder under `plugins/` in brain's data folder.
     name: String,
@@ -2057,6 +2061,51 @@ impl Server {
             Config::load(&s.dirs)?;
             share::off(&s.dirs)?;
             Ok(share::OFF.to_string())
+        })
+        .await
+    }
+
+    #[tool(
+        description = "How to write a script plugin for this person, and which are installed and on. Call it before writing one, and after plugin_turn_on to see what they answered.",
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            open_world_hint = false
+        )
+    )]
+    async fn plugins(&self, Parameters(a): Parameters<PluginsArgs>) -> Result<String, String> {
+        self.blocking("plugins", a, |s, _| {
+            let vault = Vault::open(&Config::load(&s.dirs)?.vault)?;
+            script::report(&s.dirs, &vault)
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Ask to turn a script plugin on. Ask them in chat first; a window on their screen then says what it reads and does, and it stays off until they say yes there."
+    )]
+    async fn plugin_turn_on(
+        &self,
+        Parameters(a): Parameters<PluginArgs>,
+    ) -> Result<String, String> {
+        self.blocking("plugin_turn_on", a, |s, a| {
+            let vault = Vault::open(&Config::load(&s.dirs)?.vault)?;
+            script::ask(&s.dirs, &vault, &a.name, s.clock.now(), || {
+                left_stopped(&s.dirs, NO_PLUGIN_WINDOW)
+            })?;
+            Ok("brain is asking them in a window on their screen; the plugin stays off until they say yes. Call plugins to see what they answered.".into())
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Turn a script plugin off and move its folder away. Ask them in chat first."
+    )]
+    async fn plugin_remove(&self, Parameters(a): Parameters<PluginArgs>) -> Result<String, String> {
+        self.blocking("plugin_remove", a, |s, a| {
+            Config::load(&s.dirs)?;
+            script::remove(&s.dirs, &a.name)?;
+            Ok(format!("The plugin {:?} is removed.", a.name))
         })
         .await
     }

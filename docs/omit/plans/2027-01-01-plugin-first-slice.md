@@ -165,8 +165,8 @@ none
 - Consumes: `list`, `ask`, `run`, `remove`.
 - Produces: MCP tools `plugins` (read only; returns the guide and each plugin's state), `plugin_turn_on`, `plugin_run`, `plugin_remove`, each over `name`.
 
-- [ ] **Step 1:** Write failing test `the_example_works_end_to_end_over_mcp`, loading the two fixture files, and `the_guide_example_is_the_fixture`.
-- [ ] **Step 2:** Run them; expect FAIL.
-- [ ] **Step 3:** Implement. The guide is `docs/plugins.md`, compiled in with `include_str!`. Tool descriptions say to ask the person in chat first, as `share` does. The guide says the feature is not in a release yet.
-- [ ] **Step 4:** Run `scripts/test.sh`; expect PASS.
-- [ ] **Step 5:** Commit `feat(plugins): agent tools, the follow ups example and its guide`.
+- [x] **Step 1:** Write failing test `the_example_works_end_to_end_over_mcp`, loading the two fixture files, and `the_guide_example_is_the_fixture`.
+- [x] **Step 2:** Run them; expect FAIL.
+- [x] **Step 3:** Implement. The guide is `docs/plugins.md`, compiled in with `include_str!`. Tool descriptions say to ask the person in chat first, as `share` does. The guide says the feature is not in a release yet.
+- [x] **Step 4:** Run `scripts/test.sh`; expect PASS.
+- [x] **Step 5:** Commit `feat(plugins): agent tools, the follow ups example and its guide`.

@@ -122,13 +122,9 @@ fn a_yes_to_files_changed_while_the_window_was_open_holds_nothing() {
     assert_eq!(yes(&h), "");
 }
 
-/// The example: a line someone promised in a meeting note becomes a step.
-const FOLLOW_UPS: &str = r#"export async function run(brain) {
-  for (const note of await brain.newNotes("meetings/"))
-    for (const line of note.lines.filter((l) => l.startsWith("I will")))
-      await brain.work.add({ title: line, ref: note.id + line });
-}
-"#;
+/// The example: a line someone promised in a meeting note becomes a step. The guide prints it.
+const FOLLOW_UPS: &str = include_str!("fixtures/follow-ups/main.js");
+const FOLLOW_UPS_MANIFEST: &str = include_str!("fixtures/follow-ups/plugin.toml");
 
 /// A home with one meeting note, indexed, and the plugin `script` installed and said yes to.
 fn granted(script: &str) -> Home {
@@ -370,4 +366,63 @@ fn a_step_with_no_title_is_refused() {
     let (said, err) = run(&h);
     assert!(err && said.contains("has a title"), "{said}");
     assert!(!open_steps(&h).contains("undefined"));
+}
+
+#[test]
+fn the_guide_example_is_the_fixture() {
+    let guide = include_str!("../../../../docs/plugins.md");
+    assert!(guide.contains(&format!("```toml\n{FOLLOW_UPS_MANIFEST}```")));
+    assert!(guide.contains(&format!("```js\n{FOLLOW_UPS}```")));
+}
+
+/// macOS only: asking opens a window.
+#[cfg(target_os = "macos")]
+#[test]
+fn the_example_works_end_to_end_over_mcp() {
+    let h = two();
+    h.put("meetings/a.md", "I will send it\nother\n");
+    h.run(&["index"]);
+    let folder = h.home.path().join("data/plugins/follow-ups");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("plugin.toml"), FOLLOW_UPS_MANIFEST).unwrap();
+    fs::write(folder.join("main.js"), FOLLOW_UPS).unwrap();
+    let d = asking(&h, &window(&h, "exit 0"), &[]);
+    let mut m = Mcp::start(&h);
+    let (said, err) = m.text("plugins", json!({}));
+    assert!(!err && said.contains("follow-ups: off"), "{said}");
+    assert!(said.contains("# Script plugins"), "{said}");
+    let name = json!({"name": "follow-ups"});
+    let (said, err) = m.text("plugin_turn_on", name.clone());
+    assert!(!err && said.contains("window on their screen"), "{said}");
+    until("the yes kept", || !yes(&h).is_empty(), || d.stderr());
+    let (said, _) = m.text("plugins", json!({}));
+    assert!(said.contains("follow-ups: on"), "{said}");
+    assert!(said.contains("The last window: yes"), "{said}");
+    let (said, err) = m.text("plugin_run", name.clone());
+    assert!(
+        !err && said.contains(r#""added":["I will send it"]"#),
+        "{said}"
+    );
+    let (said, err) = m.text("plugin_remove", name.clone());
+    assert!(!err, "{said}");
+    assert_eq!(yes(&h), "");
+    let (said, _) = m.text("plugins", json!({}));
+    assert!(said.contains("None is installed"), "{said}");
+    let (said, err) = m.text("plugin_run", name);
+    assert!(err && said.contains("no plugin named"), "{said}");
+}
+
+#[test]
+fn a_plugin_that_cannot_load_says_why_in_the_list() {
+    let h = granted(FOLLOW_UPS);
+    fs::write(
+        h.home.path().join("data/plugins/follow-ups/plugin.toml"),
+        format!("{FOLLOW_UPS_MANIFEST}ask = \"x\"\n"),
+    )
+    .unwrap();
+    let (said, err) = Mcp::start(&h).text("plugins", json!({}));
+    assert!(
+        !err && said.contains("follow-ups: cannot be used") && said.contains("ask"),
+        "{said}"
+    );
 }

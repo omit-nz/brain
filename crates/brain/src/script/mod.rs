@@ -1,6 +1,7 @@
 //! Script plugins: one script run inside brain, which reaches notes and the work list only by
 //! what brain hands it. Programs a person installs are `extension`.
 
+use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -21,6 +22,12 @@ mod notes;
 mod steps;
 
 pub use manifest::Loaded;
+
+/// How to write a plugin, as an agent reads it.
+const GUIDE: &str = include_str!("../../../../docs/plugins.md");
+/// The list is kept to a reply's size.
+const MOST_LISTED: usize = 20;
+const LONGEST_WHY: usize = 300;
 
 /// Where a removed plugin's folder goes, in brain's data folder.
 const REMOVED: &str = "plugins-removed";
@@ -69,7 +76,6 @@ pub fn approved(dirs: &Dirs, vault: &Vault, loaded: &Loaded) -> anyhow::Result<b
 }
 
 /// The folders under `plugins/` that hold a manifest.
-#[allow(dead_code)] // The tool that lists them is not in yet.
 pub fn list(dirs: &Dirs) -> anyhow::Result<Vec<String>> {
     let entries = match fs::read_dir(dirs.data.join("plugins")) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -89,8 +95,39 @@ pub fn list(dirs: &Dirs) -> anyhow::Result<Vec<String>> {
     Ok(names)
 }
 
+/// What an agent is told of plugins: where they go, which are installed and on, what the last
+/// window came to, and how to write one.
+pub fn report(dirs: &Dirs, vault: &Vault) -> anyhow::Result<String> {
+    let short = |why: &str| why.chars().take(LONGEST_WHY).collect::<String>();
+    let names = list(dirs)?;
+    let mut said = format!(
+        "Plugins go in {}{}.\n",
+        dirs.data.join("plugins").display(),
+        std::path::MAIN_SEPARATOR
+    );
+    if names.is_empty() {
+        said.push_str("None is installed.\n");
+    }
+    for name in names.iter().take(MOST_LISTED) {
+        let state = match named(dirs, vault, name).and_then(|p| approved(dirs, vault, &p)) {
+            Ok(true) => "on".to_string(),
+            Ok(false) => "off: not turned on, or changed since".to_string(),
+            Err(e) => format!("cannot be used: {}", short(&format!("{e:#}"))),
+        };
+        writeln!(said, "{name}: {state}")?;
+    }
+    if names.len() > MOST_LISTED {
+        writeln!(said, "and {} more", names.len() - MOST_LISTED)?;
+    }
+    if let Some(last) = Store::open(&dirs.data)?.meta(share::PLUGIN.result)? {
+        writeln!(said, "The last window: {}", short(&last))?;
+    }
+    said.push('\n');
+    said.push_str(GUIDE);
+    Ok(said)
+}
+
 /// Takes back the yes and moves the plugin's folder out of the way.
-#[allow(dead_code)] // The tool that removes one is not in yet.
 pub fn remove(dirs: &Dirs, name: &str) -> anyhow::Result<()> {
     ensure!(
         list(dirs)?.iter().any(|held| held == name),
@@ -103,7 +140,6 @@ pub fn remove(dirs: &Dirs, name: &str) -> anyhow::Result<()> {
 }
 
 /// Leaves a request for the daemon to ask the person about, replacing any older one.
-#[allow(dead_code)] // The tool that asks is not in yet.
 pub fn ask(
     dirs: &Dirs,
     vault: &Vault,
