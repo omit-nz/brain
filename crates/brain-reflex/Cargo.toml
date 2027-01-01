@@ -18,7 +18,6 @@ serde.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
-brain-note = { path = "../brain-note" }
 tempfile.workspace = true
 
 [[test]]
