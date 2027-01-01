@@ -327,6 +327,58 @@ fn a_setup_that_cannot_upgrade_writes_no_choice_of_past_sessions() {
     assert!(status.contains("reading: off"), "{status}");
 }
 
+/// The folders left out are of auto-memory too, so while they cannot be read nothing is followed
+/// unasked, and a yes to it is refused before the config is written.
+#[test]
+fn a_setup_that_cannot_read_what_is_left_out_follows_no_memory() {
+    for args in [&[][..], &["--memory", "on"]] {
+        let h = Home::new();
+        fs::create_dir_all(h.user.path().join(".claude/projects/p/memory")).unwrap();
+        sessions_of(&h, "INSERT INTO skips(folder) VALUES ('/work/kiln');");
+        let lock = data(&h).join(files::WRITER_LOCK);
+        let held = brain_platform::fs::Lock::try_acquire(&lock).unwrap();
+        assert!(held.is_some());
+        let args = [&["--me", "Ann Example"], args].concat();
+
+        let out = super::setup::setup(&h, &args, "");
+
+        let why = String::from_utf8_lossy(&out.stderr);
+        let config = fs::read_to_string(h.home.path().join("config/config.toml"));
+        if args.contains(&"--memory") {
+            assert_eq!(out.status.code(), Some(1), "{why}");
+            assert!(why.contains("auto-memory was not turned on"), "{why}");
+            assert!(config.is_err(), "{config:?}");
+        } else {
+            assert!(out.status.success(), "{why}");
+            assert!(!config.unwrap().contains("projects"));
+        }
+
+        // Once it can be read, the same command follows.
+        drop(held);
+        let out = super::setup::setup(&h, &args, "");
+        assert!(out.status.success(), "{out:?}");
+        let config = fs::read_to_string(h.home.path().join("config/config.toml")).unwrap();
+        assert!(config.contains("projects"), "{config}");
+    }
+}
+
+/// An import ledger that cannot be read stops setup before the record is taken up or a folder made.
+#[test]
+fn a_setup_stopped_by_the_ledger_has_written_nothing() {
+    let h = Home::new();
+    fs::create_dir_all(h.user.path().join(".claude/projects/p/memory")).unwrap();
+    hours(&data(&h).join(files::HOURS));
+    fs::write(data(&h).join("import-ledger.json"), "{nope").unwrap();
+    let before = held(&data(&h));
+
+    let out = super::setup::setup(&h, &["--me", "Ann Example"], "");
+
+    let why = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{why}");
+    assert!(why.contains("import-ledger.json"), "{why}");
+    assert_eq!(held(&data(&h)), before);
+}
+
 /// What the person chose is never dropped unsaid: with the folder held, setup says it was not
 /// taken and ends as a failure before it records anything, auto-memory as followed included.
 #[test]

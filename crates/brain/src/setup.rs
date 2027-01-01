@@ -111,6 +111,23 @@ pub fn run(dirs: &Dirs, clock: &dyn Clock, args: SetupArgs) -> anyhow::Result<()
     };
     let vault_given = given.is_some();
     let root = notes_folder(&home, given, configured.clone())?;
+    let followed = before.as_ref().is_some_and(|c| c.memory.projects.is_some());
+    let said_no = before.as_ref().is_some_and(|c| c.memory.off);
+    let memory_folder = followable(&projects);
+    // What an unanswered question comes to: what is followed stays, else follow where nothing
+    // speaks against it. A copied memory with nothing followed cannot be told from an unfollow.
+    // A broken record never blocks saying no: it is not read once the person has answered, and
+    // guided setup still asks over it, offering off. Else one that cannot be read stops here, with
+    // nothing written.
+    let unsettled = args.memory.is_none() && !followed && !said_no && memory_folder.is_some();
+    let copied = match unsettled.then(|| import::memory_was_copied(dirs)) {
+        Some(Err(e)) if guided => {
+            eprintln!("{}", terminal(&format!("brain: {e:#}")));
+            true
+        }
+        read => read.transpose()?.unwrap_or(false),
+    };
+
     let recorded = take_folder(dirs, clock.now(), &root, true, configured.as_deref())?;
     // What an earlier release recorded is taken up before anything is asked, so each question
     // shows the choice that stands and no default is written over it. A folder the upgrade refuses
@@ -134,22 +151,10 @@ pub fn run(dirs: &Dirs, clock: &dyn Clock, args: SetupArgs) -> anyhow::Result<()
         return Err(not_taken("your choices were not taken", &e));
     }
 
-    let followed = before.as_ref().is_some_and(|c| c.memory.projects.is_some());
-    let said_no = before.as_ref().is_some_and(|c| c.memory.off);
-    let memory_folder = followable(&projects);
-    // What an unanswered question comes to: what is followed stays, else follow where nothing
-    // speaks against it. A copied memory with nothing followed cannot be told from an unfollow.
-    // A broken record never blocks saying no: it is not read once the person has answered, and
-    // guided setup still asks over it, offering off.
-    let unsettled = args.memory.is_none() && !followed && !said_no && memory_folder.is_some();
-    let copied = match unsettled.then(|| import::memory_was_copied(dirs)) {
-        Some(Err(e)) if guided => {
-            eprintln!("{}", terminal(&format!("brain: {e:#}")));
-            true
-        }
-        read => read.transpose()?.unwrap_or(false),
-    };
-    let follows_unasked = args.memory.is_none() && (followed || (unsettled && !copied));
+    // Nothing new is followed while what is left out cannot be read, as `brain memory follow` holds.
+    let left_out = sessions::left_out(dirs);
+    let follows_unasked =
+        args.memory.is_none() && (followed || (unsettled && !copied && left_out.is_ok()));
     let memory = match args.memory {
         // Enter on a shown `off` is the person taking it, so it is recorded as their no.
         None if guided => ask_switch(
@@ -159,6 +164,13 @@ pub fn run(dirs: &Dirs, clock: &dyn Clock, args: SetupArgs) -> anyhow::Result<()
         )?,
         memory => memory,
     };
+    if let (Some(Switch::On), Err(e)) = (memory, &left_out) {
+        // The words alone, as in `not_taken`.
+        bail!(
+            "auto-memory was not turned on ({e:#}). Restart brain, then run `brain setup` again \
+             with the same choices"
+        );
+    }
     let sending = before.as_ref().is_none_or(|c| c.usage.send);
     let send = match args.usage {
         None if guided => ask_switch("Send the day's usage counts to omit?", sending, None)?,
