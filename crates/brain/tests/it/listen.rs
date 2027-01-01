@@ -242,19 +242,30 @@ fn a_follow_written_before_the_listener_starts_is_heard() {
 #[test]
 fn a_follow_added_while_listening_is_heard() {
     let h = home();
+    post_in(&h, "board", "manager", "makes the board");
     post_in(&h, "squads", "manager", "makes the room");
-    let l = Listener::start(&h, Some("s1"), NO_REREAD);
+    follow(&h, "s1", "board", "lane");
+    hold(&h, "board", "lane", "s1");
     hold(&h, "squads", "lane", "s1");
-    follow(&h, "s1", "squads", "lane");
-    // The follow is read on its file's event; a post made once it has had time to land is heard.
-    std::thread::sleep(Duration::from_millis(500));
+    let l = Listener::start(&h, Some("s1"), NO_REREAD);
+    // A post its event woke says the watch is live, so the one write below has an event.
     woken(
         &|d| l.next(d),
-        &|t| {
-            // The follows file's own event is lost too if it lands while the watch is armed.
-            follow(&h, "s1", "squads", "lane");
-            post_in(&h, "squads", "manager", t);
-        },
+        &|t| post_in(&h, "board", "manager", t),
+        "the watch is live",
+        "the watch is live",
+    );
+    // Written once, and nothing is posted until it is heard: only this write's own event can have
+    // the post already in the room printed.
+    let room = |name| json!({"kind": "room", "room": name, "as": "lane", "named": false});
+    follows(&h, "s1", json!([room("board"), room("squads")]));
+    assert!(
+        hears(&l, "makes the room", 1, Instant::now() + BOUND),
+        "the first write of the follows was not heard"
+    );
+    woken(
+        &|d| l.next(d),
+        &|t| post_in(&h, "squads", "manager", t),
         "after the join",
         "after the join",
     );
@@ -614,49 +625,139 @@ fn room_leave_stops_the_push() {
     assert_eq!(again, "This session was not following squads.");
 }
 
+/// Whether `times` lines holding `want` are printed by `until`.
+fn hears(l: &Listener, want: &str, times: usize, until: Instant) -> bool {
+    let mut left = times;
+    while left > 0 {
+        match l.next(until.saturating_duration_since(Instant::now())) {
+            Some(line) => left -= usize::from(line.contains(want)),
+            None => return false,
+        }
+    }
+    true
+}
+
+/// How long the leave tests hold the follows file unwatched each time the watch is set.
+const GAP: Duration = Duration::from_secs(4);
+const GAP_MS: &str = "4000";
+
+/// Joins squads as the lane, which will leave, and as a witness, which stays: a post heard once
+/// was heard by the witness alone, and twice by a lane still followed too.
+fn joins_both(m: &mut super::mcp::Mcp) {
+    for reader in ["lane", "witness"] {
+        let (text, err) = m.text("room_join", json!({"room": "squads", "as": reader}));
+        assert!(!err, "{text}");
+    }
+}
+
+/// Has the lane leave while the follows file is unwatched, and fails where it cannot prove that
+/// it did. The gap should have begun by `begun`, and cannot end before `ends`.
+fn leaves_in_the_gap(
+    h: &Home,
+    l: &Listener,
+    m: &mut super::mcp::Mcp,
+    begun: Instant,
+    ends: Instant,
+) -> Result<(), &'static str> {
+    let middle = begun + ends.saturating_duration_since(begun) / 2;
+    std::thread::sleep(middle.saturating_duration_since(Instant::now()));
+    let from = Instant::now();
+    let (left, _) = m.text("room_leave", json!({"room": "squads", "as": "lane"}));
+    let done = Instant::now();
+    assert_eq!(left, "Left squads.");
+    // Nothing is read in the gap, so the witness prints this once it is over. The gap lasts at
+    // least `GAP`, so it had begun by `GAP` before the line.
+    post_in(h, "squads", "manager", "the gap is over");
+    if !hears(l, "the gap is over", 1, Instant::now() + BOUND) {
+        return Err("the witness did not hear the gap end");
+    }
+    let over = Instant::now();
+    if over < ends || from + GAP < over {
+        return Err("the leave may have come before the gap");
+    }
+    if done > ends {
+        return Err("the leave may have come after the gap");
+    }
+    Ok(())
+}
+
+/// Posts once the lane has left, and holds that the witness alone hears it. Fails where the
+/// witness has not heard it by `until`, when a re-read could have put a missed leave right.
+fn only_the_witness_hears(h: &Home, l: &Listener, until: Instant) -> Result<(), &'static str> {
+    post_in(h, "squads", "manager", "after leaving");
+    if !hears(l, "after leaving", 1, until) {
+        return Err("the witness did not hear the post after the leave in time");
+    }
+    while let Some(line) = l.next(QUIET) {
+        assert!(
+            !line.contains("after leaving"),
+            "the lane still hears: {line}"
+        );
+    }
+    Ok(())
+}
+
+/// Runs `attempt` until its leave is proven to have landed in the gap, as a slow machine can miss
+/// it, and fails when none of three did: a pass without that proof would say nothing.
+fn until_proven(attempt: impl Fn() -> Result<(), &'static str>) {
+    let mut missed = Vec::new();
+    while missed.len() < 3 {
+        match attempt() {
+            Ok(()) => return,
+            Err(why) => missed.push(why),
+        }
+    }
+    panic!("no attempt proved what it tests: {missed:?}");
+}
+
 #[test]
 fn a_leave_while_the_watch_is_set_again_is_heard() {
-    let h = home();
-    // The room is there already: a post that makes it has the follows read again.
-    post_in(&h, "squads", "manager", "makes the room");
-    // The first re-read sets the watch again about six seconds after the ready line, and takes two
-    // over it. The next comes after the test, as it would put a missed leave right.
+    const REREAD: Duration = Duration::from_secs(9);
     let env = [
-        ("BRAIN_TEST_REREAD_MS", "8000"),
-        ("BRAIN_TEST_REARM_MS", "2000"),
+        ("BRAIN_TEST_REREAD_MS", "9000"),
+        ("BRAIN_TEST_REARM_MS", GAP_MS),
     ];
-    let l = Listener::start(&h, Some("s1"), &env);
-    let ready = Instant::now();
-    let at = |ms| {
-        let due = ready + Duration::from_millis(ms);
-        std::thread::sleep(due.saturating_duration_since(Instant::now()));
-    };
-    let mut m = server(&h, "s1");
-    m.text("room_join", json!({"room": "squads"}));
-    at(7000);
-    m.text("room_leave", json!({"room": "squads"}));
-    at(9500);
-    post_in(&h, "squads", "manager", "after leaving");
-    assert_eq!(l.next(QUIET), None);
+    until_proven(|| {
+        let h = home();
+        // The room is there already: a post that makes it has the follows read again.
+        post_in(&h, "squads", "manager", "makes the room");
+        let mut m = server(&h, "s1");
+        // The listener counts to its first re-read from before it first sets the watch, which
+        // takes it a gap, and that is after `started` and a gap before `ready`.
+        let started = Instant::now();
+        let l = Listener::start(&h, Some("s1"), &env);
+        let ready = Instant::now();
+        joins_both(&mut m);
+        post_in(&h, "squads", "manager", "joined");
+        // Before the re-read, only the joins' own events can have the room heard.
+        if !hears(&l, "joined", 2, started + REREAD) {
+            return Err("the joins were not heard before the re-read");
+        }
+        leaves_in_the_gap(
+            &h,
+            &l,
+            &mut m,
+            ready + (REREAD - GAP),
+            started + REREAD + GAP,
+        )?;
+        only_the_witness_hears(&h, &l, started + REREAD * 2)
+    });
 }
 
 #[test]
 fn a_leave_as_the_room_is_first_made_is_heard() {
-    let h = home();
-    let env = [NO_REREAD[0], ("BRAIN_TEST_REARM_MS", "1500")];
-    let l = Listener::start(&h, Some("s1"), &env);
-    let mut m = server(&h, "s1");
-    m.text("room_join", json!({"room": "squads"}));
-    std::thread::sleep(Duration::from_millis(4000));
-    // The first post makes the rooms folder, so the watch is set again.
-    post_in(&h, "squads", "manager", "first");
-    std::thread::sleep(Duration::from_millis(500));
-    m.text("room_leave", json!({"room": "squads"}));
-    std::thread::sleep(Duration::from_millis(4000));
-    post_in(&h, "squads", "manager", "after leaving");
-    while let Some(line) = l.next(QUIET) {
-        assert!(!line.contains("after leaving"), "{line}");
-    }
+    let env = [NO_REREAD[0], ("BRAIN_TEST_REARM_MS", GAP_MS)];
+    until_proven(|| {
+        let h = home();
+        let mut m = server(&h, "s1");
+        let l = Listener::start(&h, Some("s1"), &env);
+        joins_both(&mut m);
+        // The first post makes the rooms folder, so the watch is set again.
+        let posting = Instant::now();
+        post_in(&h, "squads", "manager", "first");
+        leaves_in_the_gap(&h, &l, &mut m, Instant::now(), posting + GAP)?;
+        only_the_witness_hears(&h, &l, Instant::now() + BOUND)
+    });
 }
 
 #[test]
