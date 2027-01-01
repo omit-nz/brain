@@ -28,15 +28,18 @@ const CELLS: &str = "cells_read";
 /// `digest.count` apart by spaces: read, never written.
 const ROWS: &str = "numbers_by_row";
 
-/// A mark for each number `rows` hold, by its post, platform, account and metric: short, the same
-/// at every pull, and nothing of Zernio's. Another way to make one would keep every note there is.
+/// The mark of one number, by its post, platform, account and metric: short, the same at every
+/// pull, and nothing of Zernio's. Another way to make one would keep every note there is.
+fn mark(r: &Row, metric: &str) -> String {
+    let of = format!("{}\n{}\n{}\n{metric}", r.post, r.platform, r.account_id);
+    id_of(&of).replace('-', "")[..16].to_string()
+}
+
+/// A mark for each number `rows` hold.
 fn marks(rows: &[Row]) -> BTreeSet<String> {
     rows.iter()
         .flat_map(|r| r.got.metrics().into_iter().map(move |metric| (r, metric)))
-        .map(|(r, metric)| {
-            let of = format!("{}\n{}\n{}\n{metric}", r.post, r.platform, r.account_id);
-            id_of(&of).replace('-', "")[..16].to_string()
-        })
+        .map(|(r, metric)| mark(r, metric))
         .collect()
 }
 
@@ -438,14 +441,22 @@ pub(crate) enum Saved {
 }
 
 /// Whether `new` may replace a note that reads `old`: only when `new` has every number `old` has a
-/// mark for. A note with no marks goes by its counts by row, and one with neither by its total.
-/// The writer asks it of the note as it read it, and only of one nobody has written in.
+/// mark for, but for the likes and saves of an Instagram story. A note with no marks goes by its
+/// counts by row, and one with neither by its total. The writer asks it of the note as it read it,
+/// and only of one nobody has written in.
 fn replaces(old: &str, new: &Pulled) -> bool {
     let Some(fm) = Split::parse(old).fm.ok().flatten() else {
         return true;
     };
     if let Some(held) = fm.words(CELLS) {
-        let now = marks(&new.rows);
+        let mut now = marks(&new.rows);
+        // Release 0.14.1 marked the likes and saves of an Instagram story, which
+        // `Numbers::reported_by` leaves out: no pull has them, so their marks hold nothing.
+        let stories = new
+            .rows
+            .iter()
+            .filter(|r| r.story && r.platform == "instagram");
+        now.extend(stories.flat_map(|r| ["likes", "saves"].map(|metric| mark(r, metric))));
         return held.split_whitespace().all(|mark| now.contains(mark));
     }
     let Some(held) = counts_in(&fm) else {

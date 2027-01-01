@@ -102,6 +102,8 @@ pub(crate) struct Row {
     /// Its name, as shown.
     pub account: String,
     pub account_id: String,
+    /// Whether Zernio says the post is a story there.
+    pub story: bool,
     pub origin: Origin,
     pub excerpt: String,
     pub got: Got,
@@ -489,6 +491,7 @@ pub(crate) fn pull(ask: &Ask) -> anyhow::Result<Pulled> {
                 platform: t.platform.clone(),
                 account: names[t.account.as_str()].clone(),
                 account_id: t.account.clone(),
+                story: t.story,
                 origin: item.origin,
                 excerpt: excerpt(t.content.as_deref(), key),
                 got,
