@@ -123,7 +123,7 @@ private struct Nothing: Transcriber, Diariser {
     #expect(folders.sessions == ["a"])
     let terminal = FakeTerminal(["y"])
     #expect(await drop(env: folders.env, terminal: terminal) == 0)
-    #expect(terminal.said.contains("Delete 1 recording? [y/N] "))
+    #expect(terminal.said.contains("Delete 1 recording, 1 never written up? [y/N] "))
     #expect(folders.sessions.isEmpty)
 }
 
@@ -148,9 +148,9 @@ private struct Nothing: Transcriber, Diariser {
     let folder = folders.env.work.appendingPathComponent("broken")
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
     try Data("{".utf8).write(to: folder.appendingPathComponent("session.json"))
-    expire(in: folders.env.work, now: Date() + 6 * 86400, terminal: FakeTerminal())
+    expire(folders.env, now: Date() + 6 * 86400, terminal: FakeTerminal())
     #expect(folders.sessions == ["broken"])
-    expire(in: folders.env.work, now: Date() + 8 * 86400, terminal: FakeTerminal())
+    expire(folders.env, now: Date() + 8 * 86400, terminal: FakeTerminal())
     #expect(folders.sessions.isEmpty)
 }
 

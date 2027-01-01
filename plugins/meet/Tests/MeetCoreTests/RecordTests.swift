@@ -183,10 +183,10 @@ func retryWritesAWrittenUpCallAgainOnlyOnAYes(_ answer: String, _ writes: Int) a
     let clock = Clock()
     _ = await run(folders, FakeTerminal(["y", ""]), FakeCapture(), FakeFinisher(), clock: clock)
     clock.advance(6 * 86400)
-    expire(in: folders.env.work, now: clock.now(), terminal: FakeTerminal())
+    expire(folders.env, now: clock.now(), terminal: FakeTerminal())
     #expect(folders.sessions.count == 1)
     clock.advance(2 * 86400)
-    expire(in: folders.env.work, now: clock.now(), terminal: FakeTerminal())
+    expire(folders.env, now: clock.now(), terminal: FakeTerminal())
     #expect(folders.sessions.isEmpty)
 }
 
@@ -214,7 +214,7 @@ func retryWritesAWrittenUpCallAgainOnlyOnAYes(_ answer: String, _ writes: Int) a
     let clock = Clock()
     try folders.left("old", started: clock.now() - 8 * 86400)
     try folders.left("recent", started: clock.now() - 6 * 86400)
-    expire(in: folders.env.work, now: clock.now(), terminal: FakeTerminal())
+    expire(folders.env, now: clock.now(), terminal: FakeTerminal())
     #expect(folders.sessions == ["recent"])
 }
 
@@ -445,7 +445,7 @@ private func switchToAirPods(after events: [CaptureEvent]) async throws -> (earl
     let folder = try folders.left("live", started: clock.now() - 9 * 86400)
     let held = try #require(FileLock(folder))
     #expect(unfinished(in: folders.env.work).isEmpty)
-    expire(in: folders.env.work, now: clock.now(), terminal: FakeTerminal())
+    expire(folders.env, now: clock.now(), terminal: FakeTerminal())
     #expect(await drop(env: folders.env, terminal: FakeTerminal()) == 0)
     #expect(folders.sessions == ["live"])
     _ = held
@@ -522,4 +522,61 @@ private func switchToAirPods(after events: [CaptureEvent]) async throws -> (earl
         try? await Task.sleep(for: .milliseconds(20))
     })
     #expect(code == 0)
+}
+
+@Test(arguments: [(["retry"], ["unwritten"]), (["drop"], ["unwritten"]), (["check"], ["unwritten"]), ([], ["unwritten", "written"])])
+func aCommandExpiresOnlyWrittenUpSound(_ arguments: [String], _ kept: [String]) throws {
+    let folders = try Folders()
+    let clock = Clock()
+    let old = clock.now() - 8 * 86400
+    let written = try folders.left("written", started: old)
+    var session = try Session.read(written)
+    session.writtenUp = true
+    try session.save(written)
+    try folders.left("unwritten", started: old)
+    expire(before: arguments, folders.env, now: clock.now(), terminal: FakeTerminal())
+    #expect(folders.sessions == kept)
+}
+
+@Test func dropSaysHowManyWereNeverWrittenUp() async throws {
+    let folders = try Folders()
+    _ = await run(folders, FakeTerminal(["y", ""]), FakeCapture(), FakeFinisher())
+    try folders.left("unwritten", started: Clock().now())
+    let terminal = FakeTerminal([""])
+    #expect(await drop(env: folders.env, terminal: terminal) == 0)
+    #expect(terminal.said.contains("Delete 2 recordings, 1 never written up? [y/N] "))
+}
+
+/// A run killed while telling voices apart leaves the diariser's copy of the call behind.
+@Test func theDiarisersLeftCopyIsDeleted() async throws {
+    let folders = try Folders()
+    let clock = Clock()
+    let left = folders.env.temp.appendingPathComponent("fluidaudio-streaming-left.raw")
+    let inUse = folders.env.temp.appendingPathComponent("fluidaudio-streaming-writing.raw")
+    let other = folders.env.temp.appendingPathComponent("another.raw")
+    for (file, age) in [(left, 7200.0), (inUse, 60.0), (other, 7200.0)] {
+        try Data("synthetic".utf8).write(to: file)
+        try FileManager.default.setAttributes([.modificationDate: clock.now() - age], ofItemAtPath: file.path)
+    }
+    _ = await run(folders, FakeTerminal(interactive: false), FakeCapture(), FakeFinisher(), clock: clock)
+    #expect(!FileManager.default.fileExists(atPath: left.path))
+    #expect(FileManager.default.fileExists(atPath: inUse.path))
+    #expect(FileManager.default.fileExists(atPath: other.path))
+    // The person asked for the sound to go, however fresh the copy.
+    #expect(await drop(env: folders.env, terminal: FakeTerminal()) == 0)
+    #expect(!FileManager.default.fileExists(atPath: inUse.path))
+    #expect(FileManager.default.fileExists(atPath: other.path))
+}
+
+/// It is marked already, so there is nothing to save and nothing to fail.
+@Test func writingACallAgainLeavesItsMarkAlone() async throws {
+    let folders = try Folders()
+    let finisher = FakeFinisher()
+    _ = await run(folders, FakeTerminal(["y", ""]), FakeCapture(), finisher)
+    finisher.afterNote = { try setWritable($0, false) }
+    let terminal = FakeTerminal(["y"])
+    let code = await retry(env: folders.env, terminal: terminal, finisher: finisher)
+    try setWritable(folders.env.work.appendingPathComponent(try #require(folders.sessions.first)), true)
+    #expect(code == 0)
+    #expect(!terminal.said.contains { $0.hasPrefix("The note is saved, but ") })
 }

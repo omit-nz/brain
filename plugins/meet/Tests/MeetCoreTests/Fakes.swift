@@ -159,10 +159,11 @@ struct Folders {
         root = FileManager.default.temporaryDirectory.appendingPathComponent("meet-tests-\(UUID().uuidString)")
         let notes = root.appendingPathComponent("notes")
         let work = root.appendingPathComponent("work")
-        for folder in [notes, work] {
+        let temp = root.appendingPathComponent("temp")
+        for folder in [notes, work, temp] {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         }
-        env = Env(notes: notes, work: work, me: "riley")
+        env = Env(notes: notes, work: work, me: "riley", temp: temp)
     }
 
     var sessions: [String] {

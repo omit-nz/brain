@@ -59,7 +59,7 @@ public func record(
     env: Env, terminal: Terminal, capture: Capture, finisher: Finisher,
     now: @escaping @Sendable () -> Date, tick: Duration = .seconds(1)
 ) async -> Int32 {
-    expire(in: env.work, now: now(), terminal: terminal)
+    expire(env, now: now(), terminal: terminal)
     guard terminal.interactive else {
         terminal.say("brain meet asks for consent, so run it in a terminal.")
         return 1
@@ -207,10 +207,13 @@ public func drop(env: Env, terminal: Terminal) async -> Int32 {
     }
     let folders = recordings(in: env.work)
     let plural = folders.count == 1 ? "" : "s"
-    if !folders.isEmpty && !yes(terminal.ask("Delete \(folders.count) recording\(plural)? [y/N] ")) {
+    let left = unfinished(in: env.work).count
+    let never = left == 0 ? "" : ", \(left) never written up"
+    if !folders.isEmpty && !yes(terminal.ask("Delete \(folders.count) recording\(plural)\(never)? [y/N] ")) {
         terminal.say("Nothing was deleted.")
         return 0
     }
+    clearDiariserCopies(env.temp, before: .distantFuture)
     var dropped = 0
     for folder in folders {
         do {
@@ -247,6 +250,8 @@ private func finish(_ folder: URL, _ session: Session, terminal: Terminal, finis
     }
     terminal.say("Saved. Open it with: brain meetings open")
     terminal.say(soundKept)
+    // A call being written again is marked already.
+    if session.writtenUp == true { return 0 }
     var written = session
     written.writtenUp = true
     do {
