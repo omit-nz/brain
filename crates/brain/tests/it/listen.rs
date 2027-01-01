@@ -615,6 +615,51 @@ fn room_leave_stops_the_push() {
 }
 
 #[test]
+fn a_leave_while_the_watch_is_set_again_is_heard() {
+    let h = home();
+    // The room is there already: a post that makes it has the follows read again.
+    post_in(&h, "squads", "manager", "makes the room");
+    // The first re-read sets the watch again about six seconds after the ready line, and takes two
+    // over it. The next comes after the test, as it would put a missed leave right.
+    let env = [
+        ("BRAIN_TEST_REREAD_MS", "8000"),
+        ("BRAIN_TEST_REARM_MS", "2000"),
+    ];
+    let l = Listener::start(&h, Some("s1"), &env);
+    let ready = Instant::now();
+    let at = |ms| {
+        let due = ready + Duration::from_millis(ms);
+        std::thread::sleep(due.saturating_duration_since(Instant::now()));
+    };
+    let mut m = server(&h, "s1");
+    m.text("room_join", json!({"room": "squads"}));
+    at(7000);
+    m.text("room_leave", json!({"room": "squads"}));
+    at(9500);
+    post_in(&h, "squads", "manager", "after leaving");
+    assert_eq!(l.next(QUIET), None);
+}
+
+#[test]
+fn a_leave_as_the_room_is_first_made_is_heard() {
+    let h = home();
+    let env = [NO_REREAD[0], ("BRAIN_TEST_REARM_MS", "1500")];
+    let l = Listener::start(&h, Some("s1"), &env);
+    let mut m = server(&h, "s1");
+    m.text("room_join", json!({"room": "squads"}));
+    std::thread::sleep(Duration::from_millis(4000));
+    // The first post makes the rooms folder, so the watch is set again.
+    post_in(&h, "squads", "manager", "first");
+    std::thread::sleep(Duration::from_millis(500));
+    m.text("room_leave", json!({"room": "squads"}));
+    std::thread::sleep(Duration::from_millis(4000));
+    post_in(&h, "squads", "manager", "after leaving");
+    while let Some(line) = l.next(QUIET) {
+        assert!(!line.contains("after leaving"), "{line}");
+    }
+}
+
+#[test]
 fn a_post_during_the_join_is_never_lost() {
     let h = home();
     let l = Listener::start(&h, Some("s1"), &[]);
