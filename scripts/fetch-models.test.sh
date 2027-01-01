@@ -3,6 +3,8 @@
 # in it. Runs on Linux and macOS.
 #
 # Usage: fetch-models.test.sh
+# The stubs are written with single quotes on purpose: their dollar signs are the stubs' own.
+# shellcheck disable=SC2016
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -25,7 +27,17 @@ while [ \$# -gt 0 ]; do
   url=\$1
   shift
 done
+[ ! -f "\$box/killed" ] || { rm "\$box/killed"; printf half >"\$out"; kill -9 \$PPID; exit 0; }
 [ ! -f "\$box/reset" ] || { printf half >"\$out"; exit 18; }
+if [ -f "\$box/meanwhile" ]; then
+  # Another whole run, while this download is half written.
+  rm "\$box/meanwhile"
+  exec 3>"\$out"
+  printf %s ${model:0:9} >&3
+  bash '$here/fetch-models.sh' "\$box/models" || : >"\$box/other-failed"
+  printf %s ${model:9} >&3
+  exit 0
+fi
 [ ! -f "\$box/wrong" ] || { printf wrong >"\$out"; exit 0; }
 case \$url in
   */model_quantized.onnx) printf %s $model >"\$out" ;;
@@ -34,13 +46,13 @@ esac
 STUB
 chmod +x "$box/bin/curl" "$box/bin/sha256sum"
 
-fetch() { PATH="$box/bin:$PATH" bash "$here/fetch-models.sh" "$box/models" 2>"$box/err"; }
+fetch() { PATH="$box/bin:$PATH" bash "$here/fetch-models.sh" "$box/models" "$@" 2>"$box/err"; }
 fail() {
   echo "FAIL: $1" >&2
   cat "$box/err" >&2
   exit 1
 }
-clear_all() { rm -rf "$box/models" "$box/calls" "$box/reset" "$box/wrong"; }
+clear_all() { rm -rf "$box/models" "$box/calls" "$box/reset" "$box/wrong" "$box/killed" "$box/meanwhile" "$box/other-failed"; }
 both() { [ "$(cat "$dir/model_quantized.onnx")" = "$model" ] && [ "$(cat "$dir/tokenizer.json")" = "$tokens" ]; }
 
 clear_all
@@ -84,10 +96,39 @@ clear_all
 [ -z "$(ls "$dir")" ] || fail "a half download is left behind"
 echo "ok: a failed download leaves nothing"
 
+clear_all
+fetch 0 || fail "a fetch with no retry fails"
+[ "$(grep -cF -e '--retry 0 ' "$box/calls")" = 2 ] || fail "a download that ignores the retries it was given"
+echo "ok: the retries can be given"
+
+clear_all
+: >"$box/killed"
+! fetch || fail "a killed run passes"
+[ "$(find "$dir" -name '*.part*' | wc -l | tr -d ' ')" = 1 ] || fail "a killed run leaves no download to remove"
+# One of a run this machine cannot see, and one by the name an older script gave.
+: >"$dir/tokenizer.json.99999999.part"
+: >"$dir/model_quantized.onnx.part.4242"
+fetch || fail "a run after a killed one fails"
+both || fail "a run after a killed one does not place both files"
+[ "$(find "$dir" -name '*.part*' | wc -l | tr -d ' ')" = 3 ] || fail "a download that may still be running is removed"
+touch -t 202001010000 "$dir"/*.part*
+fetch || fail "a run beside old downloads fails"
+both || fail "a run that removes old downloads does not keep both files"
+[ "$(find "$dir" -type f | wc -l | tr -d ' ')" = 2 ] || fail "an old download is never removed"
+echo "ok: a download left behind is removed once it is old, and not before"
+
+clear_all
+: >"$box/meanwhile"
+fetch || fail "a run fails when another runs in the middle of its download"
+[ ! -e "$box/other-failed" ] || fail "the run in the middle of another's download fails"
+both || fail "two runs at once do not place both files"
+[ "$(find "$dir" -type f | wc -l | tr -d ' ')" = 2 ] || fail "two runs at once leave a download behind"
+echo "ok: two runs at once both place the files"
+
 # A computer with shasum and no sha256sum: only the tools the script runs are on the PATH.
 clear_all
 mkdir "$box/bare"
-for tool in bash sh cat cut basename mkdir mv rm; do ln -s "$(command -v "$tool")" "$box/bare/$tool"; done
+for tool in bash sh cat cut basename find mkdir mv rm; do ln -s "$(command -v "$tool")" "$box/bare/$tool"; done
 ln -s "$box/bin/curl" "$box/bare/curl"
 cat >"$box/bare/shasum" <<'STUB'
 #!/bin/sh
