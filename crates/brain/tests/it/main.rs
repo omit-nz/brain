@@ -1034,23 +1034,61 @@ fn a_gone_note_is_not_marked_purged_while_a_copy_refuses_its_scrub() {
 }
 
 /// Posts with `post` and gives the line holding `want`, for a watch with no timed re-read to fall
-/// back on. A post made while the watch is being armed has no event, so each two quiet seconds
-/// another post is made: its event reads both. A watch that hears no event gives nothing.
+/// back on and one reader that prints. A post made while the watch is being armed has no event, so
+/// each two quiet seconds another post is made: its event reads both. Every such nudge is heard
+/// before this returns, so none is left to break a quiet check after it. A watch that hears no
+/// event gives nothing.
 fn woken(
     next: &dyn Fn(std::time::Duration) -> Option<String>,
     post: &dyn Fn(&str),
     text: &str,
     want: &str,
 ) -> String {
+    let mut heard = None;
+    let mut owed = std::collections::BTreeSet::new();
     post(text);
-    for nudges in 0..10 {
-        while let Some(line) = next(std::time::Duration::from_secs(2)) {
-            if line.contains(want) {
-                while nudges > 0 && next(std::time::Duration::from_secs(1)).is_some() {}
-                return line;
+    for n in 0..10 {
+        while heard.is_none() || !owed.is_empty() {
+            let Some(line) = next(std::time::Duration::from_secs(2)) else {
+                break;
+            };
+            owed.retain(|nudge: &String| !line.contains(nudge.as_str()));
+            if heard.is_none() && line.contains(want) {
+                heard = Some(line);
             }
         }
-        post("nudge");
+        if owed.is_empty()
+            && let Some(line) = heard.take()
+        {
+            return line;
+        }
+        post(&format!("nudge {n}"));
+        owed.insert(format!(">nudge {n}</post>"));
     }
-    panic!("no event woke the watch for {want}");
+    panic!("no event woke the watch for {want}: heard {heard:?}, nudges not heard {owed:?}");
+}
+
+/// A nudge printed well after the post it was made for is heard before `woken` returns.
+#[test]
+fn a_slow_nudge_is_not_left_for_the_next_check() {
+    let (tx, lines) = std::sync::mpsc::channel();
+    let posts = std::cell::Cell::new(0);
+    let post = |text: &str| {
+        posts.set(posts.get() + 1);
+        // The first post has no event, so the nudge's event prints it, and the nudge itself late.
+        if posts.get() == 2 {
+            let (tx, nudge) = (tx.clone(), format!("<post>{text}</post>"));
+            tx.send("<post>wanted</post>".to_string()).unwrap();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(1500));
+                let _ = tx.send(nudge);
+            });
+        }
+    };
+    let next = |within| lines.recv_timeout(within).ok();
+    assert_eq!(
+        woken(&next, &post, "wanted", ">wanted</post>"),
+        "<post>wanted</post>"
+    );
+    assert_eq!(next(std::time::Duration::from_secs(3)), None);
 }

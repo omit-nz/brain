@@ -104,8 +104,9 @@ fn new_titles(h: &Home, reader: &str) -> String {
     h.run(&["room", "new", "--as", reader])
 }
 
-/// A timed re-read would hear the post too, so a test of the event's wake names one past its wait.
-const NO_REREAD: &[(&str, &str)] = &[("BRAIN_TEST_REREAD_MS", "60000")];
+/// A timed re-read would hear the post too, so a test of the event's wake names one no
+/// test lasts long enough to reach.
+const NO_REREAD: &[(&str, &str)] = &[("BRAIN_TEST_REREAD_MS", "600000")];
 
 /// The line of a post of `text`, made in the room `w` watches and heard by its event.
 fn heard(h: &Home, w: &Watch, text: &str) -> String {

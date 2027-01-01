@@ -564,9 +564,7 @@ pub(crate) fn hear(
         }
         if let Some(at) = also_in {
             let _ = w.unwatch(at);
-            if let Some(gap) = test_ms("BRAIN_TEST_REARM_MS") {
-                std::thread::sleep(gap);
-            }
+            brain_platform::fs::wait_at_gate("BRAIN_TEST_REARM_GATE");
             watch_if_there(w, at, RecursiveMode::NonRecursive, &told);
         }
     };
