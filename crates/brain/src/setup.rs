@@ -119,6 +119,18 @@ pub fn run(dirs: &Dirs, clock: &dyn Clock, args: SetupArgs) -> anyhow::Result<()
     {
         crate::daemon::writer_index(dirs, &make_vault(&root)?, clock.now())?;
     }
+    let past = Choices {
+        switch: args.sessions,
+        days: args.session_days,
+        leave_out: args.leave_out,
+        agents: args.agent_sessions,
+    };
+    // A choice that could not be kept is never dropped unsaid, and nothing is followed without
+    // what they left out. With none given there is none to lose, and the report says the rest.
+    let chosen = guided || past.any();
+    if chosen && let Err(e) = sessions::recorded(dirs) {
+        return Err(not_taken(&e));
+    }
 
     let followed = before.as_ref().is_some_and(|c| c.memory.projects.is_some());
     let said_no = before.as_ref().is_some_and(|c| c.memory.off);
@@ -149,12 +161,6 @@ pub fn run(dirs: &Dirs, clock: &dyn Clock, args: SetupArgs) -> anyhow::Result<()
     let send = match args.usage {
         None if guided => ask_switch("Send the day's usage counts to omit?", sending, None)?,
         send => send,
-    };
-    let past = Choices {
-        switch: args.sessions,
-        days: args.session_days,
-        leave_out: args.leave_out,
-        agents: args.agent_sessions,
     };
     // What is left out is left out of auto-memory too, so it is asked when that will be copied.
     let copies = memory.map_or(follows_unasked, |m| matches!(m, Switch::On));
@@ -204,11 +210,13 @@ pub fn run(dirs: &Dirs, clock: &dyn Clock, args: SetupArgs) -> anyhow::Result<()
     let copied_from = kept_from
         .or_else(|| memory_folder.clone())
         .filter(|_| copies);
-    let past_line = past
-        .and_then(|past| {
-            sessions::choose(dirs, clock.now(), &sources, copied_from.as_deref(), &past)
-        })
-        .unwrap_or_else(|e| sessions::unreadable(&e));
+    let past_line = match past.and_then(|past| {
+        sessions::choose(dirs, clock.now(), &sources, copied_from.as_deref(), &past)
+    }) {
+        Ok(line) => line,
+        Err(e) if chosen => return Err(not_taken(&e)),
+        Err(e) => sessions::unreadable(&e),
+    };
     let found = memory_folder.clone();
     let mut sent = true;
     let config = Config::update(dirs, |before| {
@@ -299,6 +307,16 @@ pub fn run(dirs: &Dirs, clock: &dyn Clock, args: SetupArgs) -> anyhow::Result<()
         }
     }
     Ok(())
+}
+
+/// What a setup ends with when it could not keep what the person chose of past sessions. Its words
+/// alone are passed on: an `Updating` in the chain would be told as no failure.
+fn not_taken(why: &anyhow::Error) -> anyhow::Error {
+    anyhow::anyhow!(
+        "your choices were not taken: brain cannot write down what you choose about past sessions \
+         and the folders left out ({why:#}). Restart brain, then run `brain setup` again with the \
+         same choices"
+    )
 }
 
 /// Whether Antigravity's MCP config already holds a `brain` entry, made by hand or by an earlier

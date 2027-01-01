@@ -810,6 +810,16 @@ pub struct Choices {
     pub agents: Option<cli::Switch>,
 }
 
+impl Choices {
+    /// Whether the person gave any.
+    pub fn any(&self) -> bool {
+        self.switch.is_some()
+            || self.days.is_some()
+            || !self.leave_out.is_empty()
+            || self.agents.is_some()
+    }
+}
+
 /// Stores what setup chose, everything before the switch, so no pass reads what was just left
 /// out, and says what comes of it. `followed` is the folder whose memory is copied, if one is.
 pub fn choose(

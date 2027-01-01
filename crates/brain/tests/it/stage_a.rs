@@ -271,6 +271,45 @@ fn a_setup_that_cannot_upgrade_writes_no_choice_of_past_sessions() {
     assert!(status.contains("reading: off"), "{status}");
 }
 
+/// What the person chose is never dropped unsaid: with the folder held, setup says it was not
+/// taken and ends as a failure before it records anything, auto-memory as followed included.
+#[test]
+fn a_setup_that_cannot_keep_a_choice_says_so_and_fails() {
+    let given: [(&[&str], &str); 5] = [
+        (&["--sessions", "off"], ""),
+        (&["--leave-out", "/work/kiln"], ""),
+        (&["--session-days", "30"], ""),
+        (&["--agent-sessions", "on"], ""),
+        (&["--guided"], "\n\n\noff\n\n\n\n\n"),
+    ];
+    for (args, answers) in given {
+        let h = Home::new();
+        fs::create_dir_all(h.user.path().join(".claude/projects/p/memory")).unwrap();
+        sessions_of(&h, "INSERT INTO meta VALUES ('days', '90');");
+        let lock = data(&h).join(files::WRITER_LOCK);
+        let held = brain_platform::fs::Lock::try_acquire(&lock).unwrap();
+        assert!(held.is_some());
+        let args = [&["--me", "Ann Example"], args].concat();
+
+        let out = super::setup::setup(&h, &args, answers);
+
+        let said = String::from_utf8_lossy(&out.stdout);
+        let why = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{args:?}: {said}{why}");
+        for words in ["were not taken", "Restart brain", "run `brain setup` again"] {
+            assert!(why.contains(words), "{args:?}: {why}");
+        }
+        assert!(!said.contains("brain is set up"), "{args:?}: {said}");
+        let config = h.home.path().join("config/config.toml");
+        assert!(!config.exists(), "{args:?}: nothing is recorded as chosen");
+
+        // Once the folder is let go, the same command is taken.
+        drop(held);
+        let out = super::setup::setup(&h, &args, answers);
+        assert!(out.status.success(), "{args:?}: {out:?}");
+    }
+}
+
 /// Verdicts are a cache's, so a damaged file of them refuses no folder: it is kept under another
 /// name, and what the records hold comes through.
 #[test]
