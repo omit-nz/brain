@@ -34,6 +34,15 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           fetch-depth: 0
+      # Right after checkout, and nothing may skip it: while the file is there, each of its lines names
+      # a piece a release from main still lacks. The change that brings the last one deletes the file.
+      - name: No release while a piece is missing
+        run: |
+          if [ -e scripts/release-hold ]; then
+            echo "no release while these are missing (scripts/release-hold):" >&2
+            cat scripts/release-hold >&2
+            exit 1
+          fi
       - name: Toolchain
         run: rustup show active-toolchain || rustup toolchain install
       # The copy main's test job saved, restored and never saved: this job holds less than it.
