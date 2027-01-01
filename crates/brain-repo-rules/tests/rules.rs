@@ -3080,9 +3080,9 @@ if [ -e scripts/release-hold ]; then
 fi
 ";
 
-/// The build every other job of a release waits for asks for the hold right after checkout, in a step
-/// that says nothing but its name and its script, so nothing can skip it, pass over it or run it
-/// elsewhere.
+/// The build asks for the hold right after checkout, in a step that says nothing but its name and its
+/// script, so nothing can skip it, pass over it or run it elsewhere, and every other job of a release
+/// waits for the build.
 fn a_held_release_builds_nothing(workflow: &str) -> Result<(), String> {
     let docs = YamlLoader::load_from_str(workflow).map_err(|e| e.to_string())?;
     let build = &docs[0]["jobs"]["build"];
@@ -3111,7 +3111,27 @@ fn a_held_release_builds_nothing(workflow: &str) -> Result<(), String> {
     if !plain {
         return Err("the hold runs with a setting of its own".into());
     }
-    Ok(())
+    let jobs = docs[0]["jobs"].as_hash().ok_or("no jobs")?;
+    // What waits for the build, a job further from it each round.
+    let mut waits = vec!["build"];
+    while let Some(next) = jobs.iter().find_map(|(name, job)| {
+        let name = name.as_str().filter(|name| !waits.contains(name))?;
+        let needs = &job["needs"];
+        let mut needed = needs.as_vec().into_iter().flatten().chain([needs]);
+        needed
+            .any(|on| on.as_str().is_some_and(|on| waits.contains(&on)))
+            .then_some(name)
+    }) {
+        waits.push(next);
+    }
+    match jobs
+        .keys()
+        .filter_map(Yaml::as_str)
+        .find(|name| !waits.contains(name))
+    {
+        Some(name) => Err(format!("{name} does not wait for the build")),
+        None => Ok(()),
+    }
 }
 
 #[test]
@@ -3146,6 +3166,16 @@ fn a_held_release_stops_right_after_checkout() {
             format!("{build}    continue-on-error: true\n"),
         ),
         ("no checkout", "actions/checkout@", "actions/other@".into()),
+        (
+            "a job that waits for nothing",
+            build,
+            format!("  other:\n    runs-on: ubuntu-24.04\n{build}"),
+        ),
+        (
+            "jobs that wait for one that waits for nothing",
+            "    needs: build\n    runs-on: macos-15\n",
+            "    runs-on: macos-15\n".to_string(),
+        ),
     ]
     .into_iter()
     .filter(|(_, from, to)| a_held_release_builds_nothing(&planted(&workflow, from, to)).is_ok())
