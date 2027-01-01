@@ -339,6 +339,9 @@ fn with_no_store() {
     let home = tempfile::tempdir().unwrap();
     let dirs = Dirs::from_home(home.path());
     std::fs::create_dir_all(&dirs.data).unwrap();
+    // Asked once as the user first, so that what refuses below is the store itself.
+    #[cfg(windows)]
+    secret::load_in(Service::Team, &dirs, "seed").unwrap();
     #[cfg(windows)]
     let anonymous = Anonymous::new();
     // A Mac's test binary may use the login keychain, so only team sync's items have no store

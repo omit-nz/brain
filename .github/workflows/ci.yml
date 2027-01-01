@@ -43,6 +43,7 @@ jobs:
     env: &test_env
       LL_MODEL_CACHE_DIR: ${{ github.workspace }}/.model-cache
       LL_MODELS_DIR: ${{ github.workspace }}/.model-cache/models
+      ORT_BUILT: ${{ github.workspace }}/.ort-built
     steps: &test_steps
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       - name: Toolchain
@@ -80,6 +81,19 @@ jobs:
       # Once and with retries, whatever the cache held: a test that finds no model fetches its own.
       - name: Models
         run: scripts/fetch-models.sh "$LL_MODELS_DIR"
+      # On Windows build-ort.sh builds the library, which takes long, so the build is kept, under a
+      # name that has the toolset too: a runner that lost it fails here, not on the release's tag.
+      - if: runner.os == 'Windows'
+        id: toolset
+        run: |
+          version=$(scripts/build-ort.sh toolset)
+          echo "version=$version" >>"$GITHUB_OUTPUT"
+      - if: runner.os == 'Windows'
+        id: ort
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: .ort-built
+          key: ort-${{ matrix.os }}-${{ steps.toolset.outputs.version }}-${{ hashFiles('scripts/build-ort.sh', 'scripts/fetch-ort.sh') }}
       # The tests load it and no build reads it. Linux's tests that do are the shards': the lint entry
       # runs none of them, and the slips replay gives brain no runtime.
       - name: ONNX Runtime
@@ -91,6 +105,15 @@ jobs:
           esac
           lib=$(scripts/fetch-ort.sh "$target" "$RUNNER_TEMP/ort")
           echo "ORT_DYLIB_PATH=$lib" >>"$GITHUB_ENV"
+      # Every pull request and the queue read the copy main saves, so a push the queue passed, which
+      # runs no test, still builds what that copy lacks.
+      - if: runner.os == 'Windows' && steps.queue.outputs.proved == 'true' && steps.ort.outputs.cache-hit != 'true'
+        run: scripts/fetch-ort.sh x86_64-pc-windows-msvc "$RUNNER_TEMP/ort"
+      - if: runner.os == 'Windows' && steps.ort.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: .ort-built
+          key: ort-${{ matrix.os }}-${{ steps.toolset.outputs.version }}-${{ hashFiles('scripts/build-ort.sh', 'scripts/fetch-ort.sh') }}
       # The tests make their homes in the temporary folder, and a flushed save costs far more on
       # the runner's C: than on its D:.
       - name: Temporary files on D
@@ -210,14 +233,18 @@ jobs:
       # the library that breaks one.
       - if: matrix.os == 'ubuntu-24.04'
         run: cargo check --locked --manifest-path crates/brain-seal/fuzz/Cargo.toml
-      # The release's own step, against this runner's Visual Studio.
-      - if: matrix.os == 'windows-2025' && steps.queue.outputs.proved != 'true'
+      # The release's own step. It refuses a file with no notice and, on Windows, a program or a
+      # library that a Windows with no Visual C++ runtime cannot load. Built again first, as
+      # release.yml builds it: the brain the tests left has team sync in it. macOS packs for brain.pkg.
+      - name: Pack as the release does
+        if: matrix.os != 'macos-15' && steps.queue.outputs.proved != 'true'
         run: |
-          dir="$RUNNER_TEMP/runtime-check"
-          mkdir -p "$dir/lib"
-          cp target/debug/brain.exe "$dir/"
-          cp "$ORT_DYLIB_PATH" "$dir/lib/"
-          python3 -I scripts/windows-runtime.py "$dir"
+          case "${{ matrix.os }}" in
+            ubuntu-*) target=x86_64-unknown-linux-gnu; exe=brain ;;
+            windows-*) target=x86_64-pc-windows-msvc; exe=brain.exe ;;
+          esac
+          cargo build --locked -p brain
+          scripts/pack-release.sh "$target" "target/debug/$exe" "$RUNNER_TEMP/packed"
       # brain.pkg, unsigned, built from pkg/ and installed the way a person installs it: into the
       # runner's own home, with no admin password. Last, so the install is in no test's way, and
       # built again because team sync's tests left their own brain in target/.
@@ -228,21 +255,24 @@ jobs:
         run: |
           set -euo pipefail
           release="$RUNNER_TEMP/brain-0.0.1"
-          mkdir -p "$release/lib"
-          cp target/debug/brain "$release/"
+          scripts/pack-release.sh aarch64-apple-darwin target/debug/brain "$release"
           scripts/build-pkg.sh "$release" 0.0.1 "$RUNNER_TEMP/brain.pkg"
           pkgutil --expand "$RUNNER_TEMP/brain.pkg" "$RUNNER_TEMP/expanded"
           if lsbom "$RUNNER_TEMP/expanded/brain-component.pkg/Bom" | grep -q '/\._'; then
             echo "the payload carries ._ files" >&2
             exit 1
           fi
+          # As the release's verify job reads what brain.pkg installs.
+          pkgutil --expand-full "$RUNNER_TEMP/brain.pkg" "$RUNNER_TEMP/pkg"
+          python3 -I scripts/check-notices.py files \
+            "$RUNNER_TEMP/pkg/brain-component.pkg/Payload/Library/Application Support/nz.omit.brain/bin/brain-current"
           installer -pkg "$RUNNER_TEMP/brain.pkg" -target CurrentUserHomeDirectory
           grep -q 'added by brain.pkg' "$HOME/.zprofile"
           "$HOME/.local/bin/brain" --version
           test "$("$HOME/.local/bin/brain" install-dir)" = "$HOME/Library/Application Support/nz.omit.brain/bin/brain-current"
       # The package over a running brain leaves one daemon: a new process, running the installed
       # file. First over a daemon run in a terminal, then over the one the runner's own launchd
-      # runs. The payload gets the runtime here, since a daemon the installer starts has none named.
+      # runs.
       # The build gets the placeholder release key, with which it asks for no release: main's
       # version can be behind the newest, and an installed daemon would replace itself mid-step.
       - if: matrix.os == 'macos-15' && steps.queue.outputs.proved != 'true'
@@ -271,7 +301,6 @@ jobs:
           head -c 32 /dev/zero >crates/brain/src/keys/release.pub
           cargo build --locked -p brain
           cp target/debug/brain "$release/"
-          cp "$ORT_DYLIB_PATH" "$release/lib/"
           scripts/build-pkg.sh "$release" 0.0.2 "$RUNNER_TEMP/brain-again.pkg"
           # A build outside the install starts no daemon of its own.
           mkdir "$RUNNER_TEMP/vault"
@@ -421,6 +450,9 @@ jobs:
         run: |
           lib=$(scripts/fetch-ort.sh x86_64-unknown-linux-gnu "$RUNNER_TEMP/ort")
           echo "ORT_DYLIB_PATH=$lib" >>"$GITHUB_ENV"
+      # The check of the daemon's loop (crates/brain/tests/it/loop_work.rs) counts with it.
+      - name: strace
+        run: scripts/install-strace.sh
       - if: needs.linux-build.outputs.proved != 'true'
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
@@ -639,10 +671,15 @@ jobs:
       - run: bash scripts/install.test.sh
       - run: sh scripts/postinstall.test.sh
       - run: bash scripts/fetch-ort.test.sh
+      - run: bash scripts/build-ort.test.sh
+      - run: bash scripts/pack-release.test.sh
+      - run: bash scripts/crate-notices.test.sh
       - run: bash scripts/fetch-models.test.sh
+      - run: sh scripts/install-strace.test.sh
       - run: python3 -I scripts/throwaway.test.py
       - run: python3 -I scripts/push-wake.test.py
       - run: python3 -I scripts/windows-runtime.test.py
+      - run: python3 -I scripts/check-notices.test.py
       - run: bash scripts/ci-queue.test.sh
       - run: node --test scripts/web-views.test.mjs
       - run: sh scripts/changed.test.sh
@@ -661,6 +698,18 @@ jobs:
       - run: sh scripts/keep-macs.test.sh
       - run: python3 -I scripts/hide-link-spam.test.py
       - run: sh scripts/mac-second-try.test.sh
+      # The notices of the crates brain is built from, for all three release targets, asked here
+      # because this job is a required check: a change of dependencies cannot merge with stale ones.
+      - name: Toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - run: python3 -I scripts/check-notices.py crates
+      # cargo-about is built from source, which takes over a minute, so the built tool is kept under
+      # its version. The script builds it when it is not there.
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: target/cargo-about-0.9.3
+          key: cargo-about-0.9.3-${{ runner.os }}
+      - run: scripts/crate-notices.sh check
 
   # A pull request's own commits, or the queue's: a leak pushed on another branch fails that branch's
   # pull request, not every one. gitleaks-history.yml scans every commit on main and nightly.
