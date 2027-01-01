@@ -255,7 +255,7 @@ fn fold(
         let read = format!("read:{}", l.file);
         // One made before the work graph was folded may hold a graph of its own, which is never
         // replaced.
-        let own_graph = l.file == files::WORK && has_nodes(&tx)?;
+        let own_graph = l.file == files::WORK && has_batches(&tx)?;
         if upgraded && (folded.iter().any(|f| f == l.file) || own_graph) {
             // Its rows stay in the archive.
             let (read_fences, all) = fences(&tx, |fence| {
@@ -1102,9 +1102,9 @@ fn clear_temporary(data: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Whether `brain.db` holds a node of the work graph.
-fn has_nodes(conn: &Connection) -> rusqlite::Result<bool> {
-    conn.query_row("SELECT EXISTS (SELECT 1 FROM main.work_nodes)", [], |r| {
+/// Whether `brain.db`'s write door has logged a batch, which only the work graph's writes do.
+fn has_batches(conn: &Connection) -> rusqlite::Result<bool> {
+    conn.query_row("SELECT EXISTS (SELECT 1 FROM main.batches)", [], |r| {
         r.get(0)
     })
 }
