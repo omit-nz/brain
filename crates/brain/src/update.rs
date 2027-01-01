@@ -212,8 +212,9 @@ pub fn run(
     // Said of an install gone since this began, or while it waited: an uninstall takes the lock's
     // file with the program, and what it removed stays removed.
     let gone = "brain was uninstalled meanwhile, so nothing was installed";
-    // Looked at first, because opening the lock makes the folder it is in.
-    anyhow::ensure!(current.is_dir(), gone);
+    // Looked at first, because opening the lock makes the folder it is in. Not `current`, which
+    // another update's swap moves away for a moment: that one is waited for.
+    anyhow::ensure!(install.is_dir(), gone);
     let lock = install.join(UPDATE_LOCK);
     let held = Lock::try_acquire(&lock).with_context(|| format!("locking {}", lock.display()))?;
     let _lock = match held {
@@ -225,7 +226,8 @@ pub fn run(
     };
     anyhow::ensure!(lock.exists(), gone);
     if !current.is_dir() {
-        // It went between that look and the lock, so the lock and its folder are this one's own.
+        // No uninstall holds this lock, or its file would be gone, so the file is this one's to
+        // take away, and the folder where nothing else is in it.
         let _ = brain_platform::fs::remove(&lock);
         let _ = brain_platform::fs::remove_empty_dir(install);
         anyhow::bail!(gone);

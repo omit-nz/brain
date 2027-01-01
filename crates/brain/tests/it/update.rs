@@ -711,10 +711,13 @@ fn an_update_waits_for_one_already_running() {
     assert_eq!(installed(root.path()).0, format!("binary {NEW}"));
 }
 
-/// An uninstall holds the lock while it takes the install and the lock's own file away.
+/// What an update says that waits for the lock in an install folder while `before` and then
+/// `meanwhile` are done to its `brain-current` and its lock's file, and that folder.
 #[cfg(unix)]
-#[test]
-fn an_update_that_waited_for_an_uninstall_installs_nothing() {
+fn waited_while(
+    before: impl Fn(&Path),
+    meanwhile: impl Fn(&Path, &Path),
+) -> (Result<String, String>, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
     let k = key(1);
     let a = archive(dir.path(), NEW, std::slice::from_ref(&k));
@@ -723,6 +726,7 @@ fn an_update_that_waited_for_an_uninstall_installs_nothing() {
     fs::create_dir_all(&current).unwrap();
     let lock = root.path().join("update.lock");
     let held = brain_platform::fs::Lock::acquire(&lock).unwrap();
+    before(&current);
     let name = a.file_name().unwrap().to_string_lossy().to_string();
     let url = format!("{}/{name}", serve(a.clone(), 4));
     let (tx, rx) = std::sync::mpsc::channel();
@@ -733,13 +737,53 @@ fn an_update_that_waited_for_an_uninstall_installs_nothing() {
         let _ = tx.send(r.map_err(|e| e.to_string()));
     });
     let wait = std::time::Duration::from_secs;
-    assert!(rx.recv_timeout(wait(1)).is_err(), "it never waited");
-    fs::remove_dir_all(&current).unwrap();
-    fs::remove_file(&lock).unwrap();
+    let early = rx.recv_timeout(wait(1));
+    assert!(early.is_err(), "it never waited: {early:?}");
+    meanwhile(&current, &lock);
     drop(held);
-    let said = rx.recv_timeout(wait(20)).unwrap().unwrap_err();
-    assert!(said.contains("uninstalled"), "{said}");
-    assert!(!current.exists());
+    (rx.recv_timeout(wait(20)).unwrap(), root)
+}
+
+/// An uninstall holds the lock while it takes the install and the lock's own file away. Either
+/// one gone is enough.
+#[cfg(unix)]
+#[test]
+fn an_update_that_waited_for_an_uninstall_installs_nothing() {
+    for (install_goes, lock_goes) in [(true, true), (true, false), (false, true)] {
+        let case = format!("install goes: {install_goes}, lock goes: {lock_goes}");
+        let (said, root) = waited_while(
+            |_| {},
+            |current, lock| {
+                if install_goes {
+                    fs::remove_dir_all(current).unwrap();
+                }
+                if lock_goes {
+                    fs::remove_file(lock).unwrap();
+                }
+            },
+        );
+        let said = said.expect_err(&case);
+        assert!(said.contains("uninstalled"), "{case}: {said}");
+        assert!(!root.path().join("update.lock").exists(), "{case}");
+        let current = root.path().join("brain-current");
+        assert_eq!(current.exists(), !install_goes, "{case}");
+        if !install_goes {
+            assert_eq!(fs::read_dir(&current).unwrap().count(), 0, "{case}");
+        }
+    }
+}
+
+/// A swap moves the install away and puts the new one in its place, by two renames.
+#[cfg(unix)]
+#[test]
+fn an_update_that_starts_between_anothers_two_renames_waits_for_it() {
+    let aside = |current: &Path| current.with_file_name("aside");
+    let (done, root) = waited_while(
+        |current| fs::rename(current, aside(current)).unwrap(),
+        |current, _| fs::rename(aside(current), current).unwrap(),
+    );
+    assert_eq!(done.unwrap(), NEW);
+    assert_eq!(installed(root.path()).0, format!("binary {NEW}"));
 }
 
 /// A whole uninstall can come and go while an update still lists the releases.
