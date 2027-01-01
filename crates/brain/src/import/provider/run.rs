@@ -171,8 +171,6 @@ pub fn run(
 ) -> anyhow::Result<()> {
     let config = Config::load(dirs)?;
     let vault = Vault::open(&config.vault)?;
-    // No note is written for a folder whose upgrade may be refused.
-    crate::sessions::left_out(dirs)?;
     let made = notes(provider, file, pasted, &config.me)?;
     let lock = Lock::try_acquire(&writer_lock(dirs))?;
     let outcome = write(&vault.root, &made.notes)?;

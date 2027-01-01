@@ -58,10 +58,6 @@ pub const SCREEN_KEY_LOCK: &str = "screen/key.lock";
 /// Held by `brain-tray` while it shows that capture is on.
 pub const TRAY_LOCK: &str = "tray.lock";
 
-/// Where the look before an upgrade rolls back a copy of a record a cut write left a journal
-/// beside. There only while it looks.
-pub const LOOK_COPIES: &str = "look-copies";
-
 /// The name `file` is built under before it is put in place whole.
 pub fn building(file: &str) -> String {
     format!("{file}.building")

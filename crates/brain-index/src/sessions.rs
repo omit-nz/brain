@@ -27,7 +27,7 @@ use crate::reindex::abort_at;
 use crate::rerank::{Reranker, best_first};
 use crate::search::passage;
 use crate::search::{every_word, is_topic};
-use crate::{RERANK_FLOOR, db, files, look, scrub};
+use crate::{RERANK_FLOOR, db, files, scrub};
 
 /// The session steps of brain 0.9.0's own file, frozen as that release shipped them.
 pub const LEGACY_SESSIONS_MIGRATIONS: &db::Migrations = &db::Migrations {
@@ -1089,8 +1089,10 @@ fn read_store(path: &Path, said: &mut Vec<Said>) -> anyhow::Result<()> {
     // The scrub writes to the store and its logs. Tried before SQLite sees them: it gives the
     // files it makes to read a store that store's own mode, and they outlast a change of it.
     for end in [""].into_iter().chain(db::LOGS) {
-        let file = db::beside(path, end);
-        fs::can_write(&file).with_context(|| format!("{} cannot be written", file.display()))?;
+        let mut file = path.as_os_str().to_owned();
+        file.push(end);
+        let file = Path::new(&file);
+        fs::can_write(file).with_context(|| format!("{} cannot be written", file.display()))?;
     }
     let conn = match db::open_plain_to_read(path)? {
         PlainTarget::Skip => return Ok(()),
@@ -1244,33 +1246,17 @@ fn cache(data: &Path) -> anyhow::Result<Connection> {
     )
 }
 
-/// Whether a writer has made the record in `data`. `Updating` where none has and the folder holds
-/// one all the same, or shows it did: a release before `brain.db` kept it, or a start was cut
-/// short. What the person chose is in there, and is never taken for nothing chosen.
-fn made(data: &Path) -> anyhow::Result<bool> {
-    if data.join(files::BRAIN_MADE).exists() {
-        return Ok(true);
-    }
-    if look::has_or_had_brain(data) || look::awaits_upgrade(data)? {
-        return Err(crate::store::Updating.into());
-    }
-    Ok(false)
-}
-
-/// What the person chose, `None` in a data folder with no record yet: nothing is made. `Updating`
-/// where there is one a writer has still to take.
+/// What the person chose, `None` in a data folder no writer has made: nothing is made.
 pub fn recorded(data: &Path) -> anyhow::Result<Option<Settings>> {
-    if !made(data)? {
+    if !data.join(files::BRAIN_MADE).exists() {
         return Ok(None);
     }
     Ok(Some(settings(&truth(data)?)?))
 }
 
-/// The folders left out: none in a data folder with no record yet. `Updating` where there is one a
-/// writer has still to take: it may leave some out, and no note may be written for a folder the
-/// upgrade may refuse.
+/// The folders left out: none in a data folder no writer has made.
 pub fn skipped_in(data: &Path) -> anyhow::Result<Vec<PathBuf>> {
-    if !made(data)? {
+    if !data.join(files::BRAIN_MADE).exists() {
         return Ok(Vec::new());
     }
     skips(&truth(data)?)
