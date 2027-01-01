@@ -53,6 +53,7 @@ mod service;
 mod sessions;
 mod setup;
 // The windows in the tests are shell scripts.
+mod script;
 #[cfg(unix)]
 mod setup_window;
 mod share;

@@ -15,22 +15,63 @@ use brain_platform::fs::{
     Privacy, file_id, is_link, remove, remove_any, rename_within, write_atomic,
 };
 use jiff::{SignedDuration, Timestamp};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::daemon;
 use crate::import::wait_at_gate;
 
 pub const REQUESTS: &str = "requests";
-pub const REQUEST: &str = "share.json";
-/// A request the daemon is reading.
-const TAKING: &str = "share.taking";
 /// How old a request can be and still open a window.
 const STALE: SignedDuration = SignedDuration::from_mins(10);
-/// The store's key for what the last window did.
-pub const RESULT: &str = "share.result";
-/// The store's key that is not empty while a window waits for its answer.
-pub const OPEN: &str = "share.open";
-/// What `RESULT` starts with when the last window did not work.
+/// One kind of request a window is asked about: its files in `REQUESTS`, and the store's keys for
+/// what the last window did and for one still waiting for its answer.
+pub struct Queue {
+    /// What it is called where it is said.
+    pub label: &'static str,
+    pub request: &'static str,
+    /// A request the daemon is reading.
+    taking: &'static str,
+    pub result: &'static str,
+    /// Not empty while a window waits for its answer.
+    pub open: &'static str,
+}
+
+pub const SHARE: Queue = Queue {
+    label: "share",
+    request: "share.json",
+    taking: "share.taking",
+    result: "share.result",
+    open: "share.open",
+};
+
+pub const PLUGIN: Queue = Queue {
+    label: "plugin",
+    request: "plugin.json",
+    taking: "plugin.taking",
+    result: "plugin.result",
+    open: "plugin.open",
+};
+
+impl Queue {
+    /// What closing a window writes: its result, and that none waits for an answer any more.
+    pub fn closed<'a>(&self, result: &'a str) -> [(&'static str, &'a str); 2] {
+        [(self.result, result), (self.open, "")]
+    }
+}
+
+/// A request says when it was asked.
+pub trait Dated {
+    fn at(&self) -> Timestamp;
+}
+
+impl Dated for Request {
+    fn at(&self) -> Timestamp {
+        self.at
+    }
+}
+
+/// What a queue's `result` starts with when the last window did not work.
 const FAILED: &str = "failed: ";
 /// What a person is told once their request is left.
 pub const ASKED: &str =
@@ -136,21 +177,27 @@ pub fn ask(
     if !daemon::running(dirs) {
         bail!(no_daemon());
     }
-    let request = serde_json::to_vec(&Request {
+    let request = Request {
         vault: vault.root.clone(),
         folder,
         at: now,
         offs: store.share_offs()?,
-    })?;
-    let rel = Path::new(REQUESTS).join(REQUEST);
-    write_atomic(&dirs.data, &rel, &request, Privacy::Private)?;
+    };
+    leave(dirs, &SHARE, &request)
+}
+
+/// Writes `request` where the daemon looks, replacing any older one of its queue.
+pub fn leave(dirs: &Dirs, queue: &Queue, request: &impl Serialize) -> anyhow::Result<()> {
+    let rel = Path::new(REQUESTS).join(queue.request);
+    let raw = serde_json::to_vec(request)?;
+    write_atomic(&dirs.data, &rel, &raw, Privacy::Private)?;
     Ok(())
 }
 
 /// Whether there is anything for `take` to read or clear away.
-pub fn waiting(dirs: &Dirs) -> bool {
+pub fn waiting(dirs: &Dirs, queue: &Queue) -> bool {
     let folder = dirs.data.join(REQUESTS);
-    [REQUEST, TAKING]
+    [queue.request, queue.taking]
         .iter()
         .any(|name| fs::symlink_metadata(folder.join(name)).is_ok())
 }
@@ -158,60 +205,59 @@ pub fn waiting(dirs: &Dirs) -> bool {
 /// The waiting request, moved aside before it is read, so one left meanwhile is a new file. It
 /// stays moved aside until `done`, so a stop before the window is on record is said next serve as a
 /// request lost. An error is a request that opens no window, and is gone.
-pub fn take(dirs: &Dirs, now: Timestamp) -> anyhow::Result<Option<Request>> {
+pub fn take<T: Dated + DeserializeOwned>(
+    dirs: &Dirs,
+    queue: &Queue,
+    now: Timestamp,
+) -> anyhow::Result<Option<T>> {
     let folder = dirs.data.join(REQUESTS);
-    let taken = folder.join(TAKING);
+    let taking = folder.join(queue.taking);
+    let label = queue.label;
     // Only the daemon takes, one at a time, so one found here is from a daemon that stopped.
-    if fs::symlink_metadata(&taken).is_ok() {
-        remove_any(&taken)?;
-        bail!("a share request was lost when brain stopped; ask again");
+    if fs::symlink_metadata(&taking).is_ok() {
+        remove_any(&taking)?;
+        bail!("a {label} request was lost when brain stopped; ask again");
     }
-    match rename_within(&folder, Path::new(REQUEST), Path::new(TAKING)) {
+    match rename_within(&folder, Path::new(queue.request), Path::new(queue.taking)) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         moved => moved?,
     }
     wait_at_gate("BRAIN_TEST_SHARE_GATE");
-    let read = fs::read(&taken);
+    let read = fs::read(&taking);
     let request = read.map_err(Into::into).and_then(|read| {
-        let request: Request =
-            serde_json::from_slice(&read).context("a share request could not be read")?;
+        let request: T = serde_json::from_slice(&read)
+            .with_context(|| format!("a {label} request could not be read"))?;
+        let at = request.at();
         ensure!(
-            request.at <= now,
-            "a share request from the future ({}) was dropped",
-            request.at
+            at <= now,
+            "a {label} request from the future ({at}) was dropped"
         );
         ensure!(
-            now.duration_since(request.at) <= STALE,
-            "a share request from {} was too old to ask about",
-            request.at
+            now.duration_since(at) <= STALE,
+            "a {label} request from {at} was too old to ask about"
         );
         Ok(request)
     });
     // Why it was dropped is what the person is told, even when clearing it away fails too.
     if request.is_err() {
-        let _ = remove(&taken);
+        let _ = remove(&taking);
     }
     request.map(Some)
 }
 
-/// What `RESULT` keeps of a window that came to `outcome` at `now`.
+/// What a queue's `result` keeps of a window that came to `outcome` at `now`.
 pub fn result(outcome: &str, now: Timestamp) -> String {
     format!("{outcome} ({now})")
 }
 
-/// What closing a window writes: its result, and that none waits for an answer any more.
-pub fn closed(result: &str) -> [(&str, &str); 2] {
-    [(RESULT, result), (OPEN, "")]
-}
-
 /// Whether a request is kept taken, which `take` says was lost if no window was put on record.
-pub fn taken(dirs: &Dirs) -> bool {
-    fs::symlink_metadata(dirs.data.join(REQUESTS).join(TAKING)).is_ok()
+pub fn taken(dirs: &Dirs, queue: &Queue) -> bool {
+    fs::symlink_metadata(dirs.data.join(REQUESTS).join(queue.taking)).is_ok()
 }
 
 /// Lets go of the request `take` kept, once what came of it is on record.
-pub fn done(dirs: &Dirs) -> anyhow::Result<()> {
-    Ok(remove(&dirs.data.join(REQUESTS).join(TAKING))?)
+pub fn done(dirs: &Dirs, queue: &Queue) -> anyhow::Result<()> {
+    Ok(remove(&dirs.data.join(REQUESTS).join(queue.taking))?)
 }
 
 /// The title, text and button of the window asking to share `count` notes in `folder`.
@@ -233,14 +279,14 @@ pub fn window(count: usize, folder: &str) -> (&'static str, String, &'static str
     ("Share these notes?", text, "Share")
 }
 
-/// What `RESULT` keeps of a window that did not work.
+/// What a queue's `result` keeps of a window that did not work.
 pub fn failed(why: &anyhow::Error) -> String {
     format!("{FAILED}{why:#}")
 }
 
 /// What to say of a last window that did not work.
 pub fn last_failure(dirs: &Dirs) -> anyhow::Result<Option<String>> {
-    let held = Store::open(&dirs.data)?.meta(RESULT)?;
+    let held = Store::open(&dirs.data)?.meta(SHARE.result)?;
     Ok(held
         .as_deref()
         .and_then(|r| r.strip_prefix(FAILED))
@@ -251,6 +297,6 @@ pub fn last_failure(dirs: &Dirs) -> anyhow::Result<Option<String>> {
 /// request still waiting.
 pub fn off(dirs: &Dirs) -> anyhow::Result<()> {
     Store::open(&dirs.data)?.clear_share()?;
-    remove(&dirs.data.join(REQUESTS).join(REQUEST))?;
+    remove(&dirs.data.join(REQUESTS).join(SHARE.request))?;
     Ok(())
 }

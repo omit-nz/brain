@@ -49,9 +49,10 @@ use crate::import::{self, Archive, Followed, Written};
 use crate::memory_trim::Trimmer;
 use crate::names_seen;
 use crate::out::terminal;
+use crate::script;
 use crate::sessions;
 use crate::setup::resolved;
-use crate::share;
+use crate::share::{self, Queue};
 use crate::{gaps, hours_bridge, hours_cmd, plugin, room, scheduled, slips, usage};
 
 /// A routine full pass comes this long after the last at the latest, for whatever the watcher
@@ -163,12 +164,33 @@ fn requests_every() -> Duration {
     test_ms("BRAIN_TEST_REQUEST_EVERY_MS").unwrap_or(REQUESTS_EVERY)
 }
 
-/// The window open about a share request.
+/// What the open window asks about.
+enum About {
+    Share {
+        vault: String,
+        folder: String,
+        /// How often sharing had been turned off when it was asked for.
+        offs: u64,
+    },
+    Plugin {
+        vault: String,
+        name: String,
+        hash: String,
+    },
+}
+
+impl About {
+    fn queue(&self) -> &'static Queue {
+        match self {
+            About::Share { .. } => &share::SHARE,
+            About::Plugin { .. } => &share::PLUGIN,
+        }
+    }
+}
+
+/// The window open about a request.
 struct Asking {
-    vault: String,
-    folder: String,
-    /// How often sharing had been turned off when it was asked for.
-    offs: u64,
+    about: About,
     answer: Receiver<io::Result<Answer>>,
 }
 
@@ -187,8 +209,8 @@ fn give_way(job: &str) {
     told(&format!("{job} gave way: {lowered}"));
 }
 
-/// One look at the share requests, which never waits: the open window's answer, or else the next
-/// request's window. What came of either is kept for the person to be told.
+/// One look at the requests a window is asked about, which never waits: the open window's answer,
+/// or else the next request's window. What came of either is kept for the person to be told.
 fn share_turn(
     dirs: &Dirs,
     vault: &Vault,
@@ -196,7 +218,7 @@ fn share_turn(
     now: jiff::Timestamp,
     open: &mut Option<Asking>,
 ) {
-    let outcome = match open.take() {
+    let (queue, outcome) = match open.take() {
         Some(asking) => match asking.answer.try_recv() {
             Err(TryRecvError::Empty) => {
                 *open = Some(asking);
@@ -204,10 +226,10 @@ fn share_turn(
             }
             got => match got
                 .context("the window's thread stopped")
-                .and_then(|answer| answered(dirs, &asking, answer?, now))
+                .and_then(|answer| answered(dirs, vault, &asking.about, answer?, now))
                 .transpose()
             {
-                Some(outcome) => outcome,
+                Some(outcome) => (asking.about.queue(), outcome),
                 None => return,
             },
         },
@@ -216,93 +238,106 @@ fn share_turn(
                 *open = window;
                 return;
             }
-            Err(e) => Err(e),
+            Err((queue, e)) => (queue, Err(e)),
         },
     };
-    keep(dirs, outcome, now);
+    keep(dirs, queue, outcome, now);
 }
 
 /// Keeps what came of a request for the person to be told, with no window waiting any more.
-fn keep(dirs: &Dirs, outcome: anyhow::Result<&str>, now: jiff::Timestamp) {
+fn keep(dirs: &Dirs, queue: &Queue, outcome: anyhow::Result<&str>, now: jiff::Timestamp) {
     let held = outcome
         .as_ref()
         .map_or_else(share::failed, |o| o.to_string());
     // One commit: a stop between the two would be told next serve as a window left unanswered.
     let result = share::result(&held, now);
-    let kept = Store::open(&dirs.data).and_then(|s| s.set_metas(&share::closed(&result)));
+    let kept = Store::open(&dirs.data).and_then(|s| s.set_metas(&queue.closed(&result)));
     // Kept before it is said, so whoever reads the line finds it.
     for e in [kept.err(), outcome.err()].into_iter().flatten() {
-        eprintln!("{}", terminal(&format!("share: {e:#}")));
+        eprintln!("{}", terminal(&format!("{}: {e:#}", queue.label)));
     }
 }
 
 /// Says that a window open when an earlier serve ended was never answered: its request is gone,
 /// and nothing reads what it answers now.
 fn say_unanswered(dirs: &Dirs, now: jiff::Timestamp) {
-    // A request kept taken is said lost when it is taken, and that is the one thing to say.
-    if share::taken(dirs) {
-        return;
-    }
-    match Store::open(&dirs.data).and_then(|s| s.meta(share::OPEN)) {
-        Ok(Some(open)) if !open.is_empty() => keep(
-            dirs,
-            Err(anyhow::anyhow!("it was left unanswered; ask again")),
-            now,
-        ),
-        Ok(_) => {}
-        Err(e) => eprintln!("{}", terminal(&format!("share: {e:#}"))),
+    for queue in [&share::SHARE, &share::PLUGIN] {
+        // A request kept taken is said lost when it is taken, and that is the one thing to say.
+        if share::taken(dirs, queue) {
+            continue;
+        }
+        match Store::open(&dirs.data).and_then(|s| s.meta(queue.open)) {
+            Ok(Some(open)) if !open.is_empty() => keep(
+                dirs,
+                queue,
+                Err(anyhow::anyhow!("it was left unanswered; ask again")),
+                now,
+            ),
+            Ok(_) => {}
+            Err(e) => eprintln!("{}", terminal(&format!("{}: {e:#}", queue.label))),
+        }
     }
 }
 
-/// The window for the waiting request, on a thread of its own, once it is on record as open.
+/// The window for the next waiting request, a share before a plugin. An error names its queue.
 fn open_window(
     dirs: &Dirs,
     vault: &Vault,
     idx: &Index,
     now: jiff::Timestamp,
+) -> Result<Option<Asking>, (&'static Queue, anyhow::Error)> {
+    let queue = &share::SHARE;
+    let request = share::take(dirs, queue, now);
+    let opened = on_thread(dirs, queue, request, |r| on_record(dirs, vault, idx, r));
+    if let Some(asking) = opened.map_err(|e| (queue, e))? {
+        return Ok(Some(asking));
+    }
+    let queue = &share::PLUGIN;
+    let request = share::take(dirs, queue, now);
+    on_thread(dirs, queue, request, |r| plugin_on_record(dirs, vault, r)).map_err(|e| (queue, e))
+}
+
+/// The window for a request taken from `queue`, on a thread of its own, once `record` has put it
+/// on record as open.
+fn on_thread<R>(
+    dirs: &Dirs,
+    queue: &Queue,
+    request: anyhow::Result<Option<R>>,
+    record: impl FnOnce(R) -> anyhow::Result<Opened>,
 ) -> anyhow::Result<Option<Asking>> {
-    let Some(request) = share::take(dirs, now)? else {
+    let Some(request) = request? else {
         return Ok(None);
     };
-    let opened = on_record(dirs, vault, idx, request);
+    let opened = record(request);
     // The request stays taken until the window is on record, so a stop between is said next serve.
     wait_at_gate("BRAIN_TEST_SHARE_OPEN_GATE");
-    let cleared = share::done(dirs);
+    let cleared = share::done(dirs, queue);
     let opened = match opened {
         Ok(opened) => opened,
         Err(e) => {
             if let Err(c) = cleared {
-                eprintln!("{}", terminal(&format!("share: {c:#}")));
+                eprintln!("{}", terminal(&format!("{}: {c:#}", queue.label)));
             }
             return Err(e);
         }
     };
     cleared?;
     let Opened {
-        vault,
-        folder,
-        offs,
+        about,
         window: (title, text, yes),
     } = opened;
     let (tx, answer) = mpsc::channel();
     std::thread::spawn(move || {
-        let (text, yes) = (&text, yes);
+        let (title, text) = (&title, &text);
         let _ = tx.send(dialog::ask(&Ask::Confirm { title, text, yes }));
     });
-    Ok(Some(Asking {
-        vault,
-        folder,
-        offs,
-        answer,
-    }))
+    Ok(Some(Asking { about, answer }))
 }
 
 /// A window put on record as open: what it is for and what it asks.
 struct Opened {
-    vault: String,
-    folder: String,
-    offs: u64,
-    window: (&'static str, String, &'static str),
+    about: About,
+    window: (String, String, &'static str),
 }
 
 /// Puts the window for `request` on record as open. The folder is resolved again here, since
@@ -322,39 +357,88 @@ fn on_record(
         .vault_id(&vault.root)?
         .context("brain has no record of this vault")?;
     let folder = share::resolve(vault, &store.save_folder(&id)?, &request.folder)?;
-    let window = share::window(idx.shared_count(&folder)?, &folder);
-    store.set_meta(share::OPEN, "yes")?;
+    let (title, text, yes) = share::window(idx.shared_count(&folder)?, &folder);
+    store.set_meta(share::SHARE.open, "yes")?;
     Ok(Opened {
-        vault: id,
-        folder,
-        offs: request.offs,
+        about: About::Share {
+            vault: id,
+            folder,
+            offs: request.offs,
+        },
+        window: (title.to_string(), text, yes),
+    })
+}
+
+/// `on_record` for a plugin: the window is worded from the files as they are, which must be the
+/// ones the request was left for.
+fn plugin_on_record(
+    dirs: &Dirs,
+    vault: &Vault,
+    request: script::Request,
+) -> anyhow::Result<Opened> {
+    ensure!(
+        request.vault == vault.root,
+        "a plugin request left for another notes folder was dropped; ask again"
+    );
+    let store = Store::open(&dirs.data)?;
+    let id = store
+        .vault_id(&vault.root)?
+        .context("brain has no record of this vault")?;
+    let loaded = script::named(dirs, vault, &request.name)?;
+    ensure!(
+        loaded.hash == request.hash,
+        "the plugin changed after it was asked about; ask again"
+    );
+    let window = script::window(&loaded);
+    store.set_meta(share::PLUGIN.open, "yes")?;
+    Ok(Opened {
+        about: About::Plugin {
+            vault: id,
+            name: loaded.name,
+            hash: loaded.hash,
+        },
         window,
     })
 }
 
-/// Acts on a window's answer: the one place a folder becomes shared. A yes is kept in the commit
-/// that grants it, so it is `None`: nothing is left to keep.
+/// Acts on a window's answer: the one place a folder becomes shared or a plugin is turned on. A yes
+/// is kept in the commit that grants it, so it is `None`: nothing is left to keep.
 fn answered(
     dirs: &Dirs,
-    asking: &Asking,
+    vault: &Vault,
+    about: &About,
     answer: Answer,
     now: jiff::Timestamp,
 ) -> anyhow::Result<Option<&'static str>> {
-    let result = share::result("yes", now);
-    if answer == Answer::No
-        || !Store::open(&dirs.data)?.grant_share(
-            &asking.vault,
-            &asking.folder,
-            asking.offs,
-            &share::closed(&result),
-        )?
-    {
+    if answer == Answer::No {
         return Ok(Some("no"));
     }
-    let said = format!(
-        "share: sharing {:?}, as the window was answered",
-        asking.folder
-    );
+    let result = share::result("yes", now);
+    let closed = about.queue().closed(&result);
+    let said = match about {
+        About::Share {
+            vault: id,
+            folder,
+            offs,
+        } => {
+            if !Store::open(&dirs.data)?.grant_share(id, folder, *offs, &closed)? {
+                return Ok(Some("no"));
+            }
+            format!("share: sharing {folder:?}, as the window was answered")
+        }
+        About::Plugin {
+            vault: id,
+            name,
+            hash,
+        } => {
+            ensure!(
+                script::named(dirs, vault, name)?.hash == *hash,
+                "the plugin changed while the window was open; ask again"
+            );
+            Store::open(&dirs.data)?.grant_plugin(name, &script::yes(id, hash), &closed)?;
+            format!("plugin: {name:?} is on, as the window was answered")
+        }
+    };
     eprintln!("{}", terminal(&said));
     Ok(None)
 }
@@ -1213,7 +1297,9 @@ fn serve(
         let request = polled
             && asking.is_none()
             && !(trimmer.is_asking() || hours.is_asking() || naming.is_asking())
-            && share::waiting(dirs);
+            && [&share::SHARE, &share::PLUGIN]
+                .iter()
+                .any(|queue| share::waiting(dirs, queue));
         due |= request;
         routine &= !request;
         if due {
@@ -2445,7 +2531,7 @@ mod tests {
         let root = dir.path().canonicalize().unwrap();
         let (dirs, _, _) = recorded(&root);
         let store = Store::open(&dirs.data).unwrap();
-        store.set_meta(share::OPEN, "yes").unwrap();
+        store.set_meta(share::SHARE.open, "yes").unwrap();
         // A stop between the two writes, as a window that cannot clear.
         brain_index::db::open(
             &dirs.data.join(brain_index::files::BRAIN),
@@ -2458,9 +2544,12 @@ mod tests {
                  BEGIN SELECT RAISE(ABORT, 'stopped'); END",
         )
         .unwrap();
-        keep(&dirs, Ok("no"), SystemClock.now());
-        assert_eq!(store.meta(share::RESULT).unwrap(), None);
-        assert_eq!(store.meta(share::OPEN).unwrap().as_deref(), Some("yes"));
+        keep(&dirs, &share::SHARE, Ok("no"), SystemClock.now());
+        assert_eq!(store.meta(share::SHARE.result).unwrap(), None);
+        assert_eq!(
+            store.meta(share::SHARE.open).unwrap().as_deref(),
+            Some("yes")
+        );
     }
 
     #[test]
@@ -2469,7 +2558,7 @@ mod tests {
         let root = dir.path().canonicalize().unwrap();
         let (dirs, id, _) = recorded(&root);
         let store = Store::open(&dirs.data).unwrap();
-        store.set_meta(share::OPEN, "yes").unwrap();
+        store.set_meta(share::SHARE.open, "yes").unwrap();
         let conn = brain_index::db::open(
             &dirs.data.join(brain_index::files::BRAIN),
             brain_index::store::MIGRATIONS,
@@ -2482,27 +2571,33 @@ mod tests {
              BEGIN SELECT RAISE(ABORT, 'stopped'); END",
         )
         .unwrap();
-        let asking = Asking {
+        let about = About::Share {
             vault: id,
             folder: String::new(),
             offs: 0,
-            answer: mpsc::channel().1,
         };
+        let vault = Vault::open(&root).unwrap();
         let shared = || -> Option<String> {
             conn.query_row("SELECT shared_folder FROM vaults", [], |r| r.get(0))
                 .unwrap()
         };
         let now = SystemClock.now();
-        assert!(answered(&dirs, &asking, Answer::Yes, now).is_err());
+        assert!(answered(&dirs, &vault, &about, Answer::Yes, now).is_err());
         assert_eq!(shared(), None);
-        assert_eq!(store.meta(share::OPEN).unwrap().as_deref(), Some("yes"));
+        assert_eq!(
+            store.meta(share::SHARE.open).unwrap().as_deref(),
+            Some("yes")
+        );
         conn.execute_batch("DROP TRIGGER stop").unwrap();
-        assert_eq!(answered(&dirs, &asking, Answer::Yes, now).unwrap(), None);
+        assert_eq!(
+            answered(&dirs, &vault, &about, Answer::Yes, now).unwrap(),
+            None
+        );
         assert_eq!(shared().as_deref(), Some(""));
-        assert_eq!(store.meta(share::OPEN).unwrap().as_deref(), Some(""));
+        assert_eq!(store.meta(share::SHARE.open).unwrap().as_deref(), Some(""));
         assert!(
             store
-                .meta(share::RESULT)
+                .meta(share::SHARE.result)
                 .unwrap()
                 .is_some_and(|r| r.starts_with("yes ("))
         );
@@ -2525,24 +2620,36 @@ mod tests {
             let bytes = serde_json::to_vec(&asked).unwrap();
             write_atomic(
                 &requests,
-                Path::new(share::REQUEST),
+                Path::new(share::SHARE.request),
                 &bytes,
                 Privacy::Private,
             )
             .unwrap();
         };
         write();
-        assert!(share::take(&dirs, now).unwrap().is_some());
+        assert!(
+            share::take::<share::Request>(&dirs, &share::SHARE, now)
+                .unwrap()
+                .is_some()
+        );
         // A stop here: the next serve says the request was lost, as it does a half read one.
-        let lost = share::take(&dirs, now).unwrap_err();
+        let lost = share::take::<share::Request>(&dirs, &share::SHARE, now).unwrap_err();
         assert!(
             lost.to_string().contains("lost when brain stopped"),
             "{lost}"
         );
         write();
-        assert!(share::take(&dirs, now).unwrap().is_some());
-        share::done(&dirs).unwrap();
-        assert!(share::take(&dirs, now).unwrap().is_none());
+        assert!(
+            share::take::<share::Request>(&dirs, &share::SHARE, now)
+                .unwrap()
+                .is_some()
+        );
+        share::done(&dirs, &share::SHARE).unwrap();
+        assert!(
+            share::take::<share::Request>(&dirs, &share::SHARE, now)
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[test]
@@ -3005,5 +3112,39 @@ mod tests {
             "{said}"
         );
         assert!(!said.contains("secret"), "{said}");
+    }
+
+    #[test]
+    fn an_edit_to_either_file_ends_the_yes() {
+        let temp = tempfile::tempdir().unwrap();
+        let (dirs, id, _) = recorded(&temp.path().canonicalize().unwrap());
+        let root = temp.path().canonicalize().unwrap().join("old");
+        create_dir_private(&root.join("meetings")).unwrap();
+        let store = Store::open(&dirs.data).unwrap();
+        let folder = dirs.data.join("plugins/follow-ups");
+        create_dir_private(&folder).unwrap();
+        let write = |name: &str, text: &str| {
+            write_atomic(&folder, Path::new(name), text.as_bytes(), Privacy::Private).unwrap();
+        };
+        write(
+            "plugin.toml",
+            "api = 1\nname = \"follow-ups\"\nreads = [\"meetings\"]\n",
+        );
+        write("main.js", "1\n");
+        let vault = Vault::open(&root).unwrap();
+        let approved = || {
+            let loaded = script::named(&dirs, &vault, "follow-ups").unwrap();
+            script::approved(&dirs, &vault, &loaded).unwrap()
+        };
+        for (name, edit) in [("plugin.toml", "# x\n"), ("main.js", "2\n")] {
+            let hash = script::named(&dirs, &vault, "follow-ups").unwrap().hash;
+            store
+                .grant_plugin("follow-ups", &script::yes(&id, &hash), &[])
+                .unwrap();
+            assert!(approved(), "{name}");
+            let held = std::fs::read_to_string(folder.join(name)).unwrap();
+            write(name, &(held + edit));
+            assert!(!approved(), "{name}");
+        }
     }
 }

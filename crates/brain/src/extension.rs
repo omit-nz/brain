@@ -22,14 +22,18 @@ pub fn home(dirs: &Dirs, name: &str) -> PathBuf {
     dirs.data.join("plugins").join(name)
 }
 
-/// The program `brain <name>` runs, when one is installed. brain's own commands always win.
-pub fn find(dirs: &Dirs, name: &str) -> Option<PathBuf> {
-    let plain = !name.is_empty()
+/// Whether `name` can name a folder under `plugins/`.
+pub fn plain(name: &str) -> bool {
+    !name.is_empty()
         && !name.starts_with('-')
         && name
             .chars()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
-    if !plain || cli::is_command(name) {
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+}
+
+/// The program `brain <name>` runs, when one is installed. brain's own commands always win.
+pub fn find(dirs: &Dirs, name: &str) -> Option<PathBuf> {
+    if !plain(name) || cli::is_command(name) {
         return None;
     }
     let program = home(dirs, name).join(format!("brain-{name}"));

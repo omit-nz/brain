@@ -101,15 +101,15 @@ none
 
 **Interfaces:**
 - Consumes: `load`.
-- Produces: `pub fn approved(dirs: &Dirs, loaded: &Loaded) -> anyhow::Result<bool>`, over store meta key `plugin.approved.<name>`.
+- Produces: `pub fn approved(dirs: &Dirs, loaded: &Loaded) -> anyhow::Result<bool>`, over store meta key `plugin.approved.<name>`, which holds the notes folder's id and the hash, so a yes for one notes folder does not carry to another.
 - Produces: `pub fn list(dirs: &Dirs) -> anyhow::Result<Vec<String>>` (folders holding a `plugin.toml`), `pub fn remove(dirs: &Dirs, name: &str) -> anyhow::Result<()>` (clears the yes, archives the folder).
 - Produces: `pub fn ask(dirs: &Dirs, vault: &Vault, name: &str, now: Timestamp, no_daemon: impl FnOnce() -> String) -> anyhow::Result<()>`, leaving a plugin request file, beside the share one, with name, hash and time.
 
-- [ ] **Step 1:** Write failing tests: `an_edit_to_either_file_ends_the_yes`, `a_yes_turns_a_plugin_on`, `a_no_leaves_it_off`, `a_yes_to_files_changed_while_the_window_was_open_holds_nothing`, `only_the_daemon_turns_a_plugin_on` (the meta key is written only in `daemon.rs`, with a planted case).
-- [ ] **Step 2:** Run them; expect FAIL.
-- [ ] **Step 3:** Implement. Move the take, stale and lost request handling of `share::take` into one function over a file name and use it for both. The window's words are brain's alone: `Turn on the plugin "follow-ups"?` then `It can read the notes in meetings/ and add steps to your work list. It cannot reach the network or your files.` The yes button is `Turn on`. The daemon stores the hash from the request only if the files still hash to it. One window at a time, as now.
-- [ ] **Step 4:** Run `scripts/test.sh -p brain -p brain-repo-rules`; expect PASS.
-- [ ] **Step 5:** Commit `feat(plugins): the daemon asks before a plugin is turned on`.
+- [x] **Step 1:** Write failing tests: `an_edit_to_either_file_ends_the_yes`, `a_yes_turns_a_plugin_on`, `a_no_leaves_it_off`, `a_yes_to_files_changed_while_the_window_was_open_holds_nothing`, `only_the_daemon_turns_a_plugin_on` (the meta key is written only in `daemon.rs`, with a planted case).
+- [x] **Step 2:** Run them; expect FAIL.
+- [x] **Step 3:** Implement. Move the take, stale and lost request handling of `share::take` into one function over a file name and use it for both. The window's words are brain's alone: `Turn on the plugin "follow-ups"?` then `It can read the notes in meetings/ and add steps to your work list. It cannot reach the network or your files.` The yes button is `Turn on`. The daemon stores the hash from the request only if the files still hash to it. One window at a time, as now.
+- [x] **Step 4:** Run `scripts/test.sh -p brain -p brain-repo-rules`; expect PASS.
+- [x] **Step 5:** Commit `feat(plugins): the daemon asks before a plugin is turned on`.
 
 ### Task 3: The reading door
 

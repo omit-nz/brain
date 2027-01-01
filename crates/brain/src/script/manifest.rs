@@ -10,7 +10,7 @@ use brain_note::Vault;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
-use crate::share;
+use crate::{extension, share};
 
 pub const MANIFEST: &str = "plugin.toml";
 pub const SCRIPT: &str = "main.js";
@@ -40,6 +40,7 @@ pub struct Loaded {
     /// The folders it may read, relative to the vault and spelled as the disk spells them.
     pub reads: Vec<String>,
     pub adds: bool,
+    #[allow(dead_code)] // Nothing runs it yet.
     pub script: String,
     pub hash: String,
 }
@@ -54,6 +55,11 @@ pub fn load(vault: &Vault, save: &Path, folder: &Path) -> anyhow::Result<Loaded>
         read.api == 1,
         "this brain runs plugins of api 1, not {}",
         read.api
+    );
+    ensure!(
+        extension::plain(&read.name),
+        "{:?} is not a plugin's name: small letters, digits and dashes",
+        read.name
     );
     ensure!(
         folder
@@ -106,6 +112,8 @@ mod tests {
     use std::fs;
     use std::path::PathBuf;
 
+    use brain_platform::fs::{Privacy, create_dir_private, write_atomic};
+
     use super::*;
 
     const ASKS: &str =
@@ -117,16 +125,20 @@ mod tests {
         folder: PathBuf,
     }
 
+    fn write(folder: &Path, name: &str, text: &str) {
+        write_atomic(folder, Path::new(name), text.as_bytes(), Privacy::Private).unwrap();
+    }
+
     fn made(manifest: &str) -> Made {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("vault");
         for folder in ["meetings", "private", "inbox"] {
-            fs::create_dir_all(root.join(folder)).unwrap();
+            create_dir_private(&root.join(folder)).unwrap();
         }
         let folder = temp.path().join("follow-ups");
-        fs::create_dir(&folder).unwrap();
-        fs::write(folder.join(MANIFEST), manifest).unwrap();
-        fs::write(folder.join(SCRIPT), "export async function run() {}\n").unwrap();
+        create_dir_private(&folder).unwrap();
+        write(&folder, MANIFEST, manifest);
+        write(&folder, SCRIPT, "export async function run() {}\n");
         Made {
             vault: Vault::open(&root).unwrap(),
             _temp: temp,
@@ -165,8 +177,8 @@ mod tests {
         let m = made(ASKS);
         let mut last = m.load().unwrap().hash;
         for name in [MANIFEST, SCRIPT] {
-            let path = m.folder.join(name);
-            fs::write(&path, fs::read_to_string(&path).unwrap() + "\n").unwrap();
+            let held = fs::read_to_string(m.folder.join(name)).unwrap();
+            write(&m.folder, name, &(held + "\n"));
             let now = m.load().unwrap().hash;
             assert_ne!(now, last, "{name}");
             last = now;
@@ -192,9 +204,21 @@ mod tests {
     }
 
     #[test]
+    fn a_name_that_is_not_plain_is_refused() {
+        let m = made(&ASKS.replace("follow-ups", "Follow Ups"));
+        let folder = m.folder.with_file_name("Follow Ups");
+        create_dir_private(&folder).unwrap();
+        for file in [MANIFEST, SCRIPT] {
+            let held = fs::read_to_string(m.folder.join(file)).unwrap();
+            write(&folder, file, &held);
+        }
+        assert!(load(&m.vault, &m.vault.layout.inbox, &folder).is_err());
+    }
+
+    #[test]
     fn a_file_too_large_is_refused() {
         let m = made(ASKS);
-        fs::write(m.folder.join(SCRIPT), "/".repeat(LARGEST as usize + 1)).unwrap();
+        write(&m.folder, SCRIPT, &"/".repeat(LARGEST as usize + 1));
         assert!(m.load().is_err());
     }
 }

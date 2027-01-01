@@ -276,6 +276,10 @@ pub(crate) fn gone(conn: &Connection, notes: &str) -> anyhow::Result<Vec<Gone>> 
     .collect()
 }
 
+fn plugin_key(name: &str) -> String {
+    format!("plugin.approved.{name}")
+}
+
 pub struct Store {
     pub(crate) conn: Connection,
     pub(crate) data: PathBuf,
@@ -518,6 +522,22 @@ impl Store {
         }
         tx.commit()?;
         Ok(())
+    }
+
+    /// The person's yes to the script plugin `name`, as `grant_plugin` kept it.
+    pub fn plugin_yes(&self, name: &str) -> anyhow::Result<Option<String>> {
+        self.meta(&plugin_key(name))
+    }
+
+    /// Keeps the person's yes to a plugin, in one commit with `also`. Only the daemon calls this,
+    /// after its window.
+    pub fn grant_plugin(&self, name: &str, yes: &str, also: &[(&str, &str)]) -> anyhow::Result<()> {
+        let key = plugin_key(name);
+        self.set_metas(&[&[(key.as_str(), yes)], also].concat())
+    }
+
+    pub fn revoke_plugin(&self, name: &str) -> anyhow::Result<()> {
+        self.set_meta(&plugin_key(name), "")
     }
 
     /// Records that the traces of these notes were purged, so no later pass asks again.

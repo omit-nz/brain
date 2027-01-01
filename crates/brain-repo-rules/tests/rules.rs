@@ -2127,6 +2127,48 @@ fn only_the_daemon_grants_a_share() {
     assert_eq!(granting(&planted).len(), 4);
 }
 
+/// The files that could record a yes to a plugin outside the two that may: the store writes it, and
+/// only the daemon asks the store to, after a person's yes.
+fn turning_on(files: &[(PathBuf, String)]) -> Vec<String> {
+    let mut found = Vec::new();
+    for (path, text) in files {
+        let name = path.to_string_lossy().replace('\\', "/");
+        let store = name.ends_with("brain-index/src/store.rs");
+        let daemon = name.ends_with("brain/src/daemon.rs");
+        if !store && (text.contains("plugin.approved") || !daemon && text.contains("grant_plugin("))
+        {
+            found.push(name);
+        }
+    }
+    found
+}
+
+#[test]
+fn only_the_daemon_turns_a_plugin_on() {
+    let mut files = Vec::new();
+    for entry in fs::read_dir(root().join("crates")).unwrap() {
+        let src = entry.unwrap().path().join("src");
+        if src.is_dir() {
+            rust_files(&src, &mut files);
+        }
+    }
+    assert!(files.len() > 20);
+    assert_eq!(turning_on(&files), Vec::<String>::new());
+    let planted = [
+        (
+            "crates/brain/src/mcp.rs",
+            "store.grant_plugin(name, yes, &[])?;",
+        ),
+        (
+            "crates/brain/src/cli.rs",
+            "store.set_meta(\"plugin.approved.x\", y)?;",
+        ),
+        ("crates/brain/src/daemon.rs", "\"plugin.approved.x\""),
+    ]
+    .map(|(p, t)| (PathBuf::from(p), t.to_string()));
+    assert_eq!(turning_on(&planted).len(), 3);
+}
+
 /// The work tables, read from the migrations that make them.
 fn work_tables() -> Vec<String> {
     let mut files = Vec::new();
