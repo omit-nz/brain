@@ -21,8 +21,8 @@ const EXCERPT: usize = 60;
 /// The frontmatter key that holds how many numbers the rows hold, each filled cell (a 0 among
 /// them, no data not). A note with this alone is judged by it.
 const READ: &str = "numbers_read";
-/// The key that holds the mark of each of those cells, apart by spaces. Release 0.14.1 writes and
-/// reads the same key and marks.
+/// The key that holds the mark of each of those cells, apart by spaces. Releases 0.14.0 and
+/// 0.14.1 write and read the same key and marks.
 const CELLS: &str = "cells_read";
 /// The key a build before the marks held its counts under, for each row with any, as
 /// `digest.count` apart by spaces: read, never written.
@@ -450,8 +450,8 @@ fn replaces(old: &str, new: &Pulled) -> bool {
     };
     if let Some(held) = fm.words(CELLS) {
         let mut now = marks(&new.rows);
-        // Release 0.14.1 marked the likes and saves of an Instagram story. No pull has what
-        // `Numbers::reported_by` leaves out of a row, so a mark for it holds nothing.
+        // Releases 0.14.0 and 0.14.1 marked the likes and saves of an Instagram story. No pull has
+        // what `Numbers::reported_by` leaves out of a row, so a mark for it holds nothing.
         now.extend(new.rows.iter().flat_map(|r| {
             let out = Numbers::left_out_by(&r.platform, r.story);
             out.into_iter().map(move |metric| mark(r, metric))

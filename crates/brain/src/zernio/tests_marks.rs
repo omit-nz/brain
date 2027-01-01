@@ -1,6 +1,6 @@
 //! Which numbers a week's note holds, told one by one: a pull takes its place only with every one
-//! of them, in a note of this build, of release 0.14.1 and of a build that counted by row. Every
-//! value is invented, as in `tests`.
+//! of them, in a note of this build, of releases 0.14.0 and 0.14.1 and of a build that counted by
+//! row. Every value is invented, as in `tests`.
 
 use std::path::{Path, PathBuf};
 
@@ -16,14 +16,14 @@ use crate::import::provider::{Rendered, id_of, note, sha, write};
 const POSTS: &str = "/posts?limit=100&page=1&includeHidden=true";
 const NATIVE: &str = "/external-posts?accountId=acc_ig&includeZernioPosts=true&limit=100";
 
-/// The marks in the note release 0.14.1 wrote of `whole`, as it wrote them.
+/// The marks in the note releases 0.14.0 and 0.14.1 write of `whole`, as they write them.
 const MARKS_0_14_1: &str = "0cefd2e4f33c4619 14fb4a38c2da4c79 233efe8fa29242ab 5c7db5578c0a491c \
                             6c8187e2a54b43e3 7b1e8609b53b4d01 847f6f1b6c704adc b740036651ec46f0 \
                             cdd0ec3790534ee5 d57eb1037ccd418a dc5c8ed7b8fe4331 dd3c65e87e3947ec \
                             e39d4cc2d0d24442 f6c704ead785408b";
 
-/// The marks in the note release 0.14.1 wrote of `stories(STORY)`, as it wrote them: the likes and
-/// saves of both stories among them, which this build does not read.
+/// The marks in the note releases 0.14.0 and 0.14.1 write of `stories(STORY)`, as they write them:
+/// the likes and saves of both stories among them, which this build does not read.
 const STORY_MARKS_0_14_1: &str = "0cefd2e4f33c4619 107eb807d844458f 14fb4a38c2da4c79 233efe8fa29242ab \
                                   2fcb66470b85455f 5c7db5578c0a491c 6c8187e2a54b43e3 7b1e8609b53b4d01 \
                                   847f6f1b6c704adc b740036651ec46f0 cdd0ec3790534ee5 d57eb1037ccd418a \
