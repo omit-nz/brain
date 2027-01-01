@@ -113,8 +113,9 @@ pub fn run(dirs: &Dirs, clock: &dyn Clock, args: SetupArgs) -> anyhow::Result<()
     let recorded = take_folder(dirs, clock.now(), &root, true, configured.as_deref())?;
     // What an earlier release recorded is taken up before anything is asked, so each question
     // shows the choice that stands and no default is written over it. A folder the upgrade refuses
-    // stops here. `take_folder` did it unless the record is still to be made from the notes.
-    if sessions::recorded(dirs).is_err_and(|e| e.is::<Updating>())
+    // stops here, and a damaged record is mended. `take_folder` did it unless the record is still
+    // to be made from the notes.
+    if sessions::recorded(dirs).is_err()
         && let Some(_writer) = Lock::try_acquire(&writer_lock(dirs))?
     {
         crate::daemon::writer_index(dirs, &make_vault(&root)?, clock.now())?;
@@ -129,7 +130,7 @@ pub fn run(dirs: &Dirs, clock: &dyn Clock, args: SetupArgs) -> anyhow::Result<()
     // what they left out. With none given there is none to lose, and the report says the rest.
     let chosen = guided || past.any();
     if chosen && let Err(e) = sessions::recorded(dirs) {
-        return Err(not_taken(&e));
+        return Err(not_taken("your choices were not taken", &e));
     }
 
     let followed = before.as_ref().is_some_and(|c| c.memory.projects.is_some());
@@ -214,7 +215,8 @@ pub fn run(dirs: &Dirs, clock: &dyn Clock, args: SetupArgs) -> anyhow::Result<()
         sessions::choose(dirs, clock.now(), &sources, copied_from.as_deref(), &past)
     }) {
         Ok(line) => line,
-        Err(e) if chosen => return Err(not_taken(&e)),
+        // The record may have moved with the folder by now, and some choices may be kept.
+        Err(e) if chosen => return Err(not_taken("not all of your choices were taken", &e)),
         Err(e) => sessions::unreadable(&e),
     };
     let found = memory_folder.clone();
@@ -309,11 +311,11 @@ pub fn run(dirs: &Dirs, clock: &dyn Clock, args: SetupArgs) -> anyhow::Result<()
     Ok(())
 }
 
-/// What a setup ends with when it could not keep what the person chose of past sessions. Its words
-/// alone are passed on: an `Updating` in the chain would be told as no failure.
-fn not_taken(why: &anyhow::Error) -> anyhow::Error {
+/// What a setup ends with when it could not keep `what` the person chose of past sessions. The
+/// words of `why` alone are passed on: an `Updating` in the chain would be told as no failure.
+fn not_taken(what: &str, why: &anyhow::Error) -> anyhow::Error {
     anyhow::anyhow!(
-        "your choices were not taken: brain cannot write down what you choose about past sessions \
+        "{what}: brain cannot write down what you choose about past sessions \
          and the folders left out ({why:#}). Restart brain, then run `brain setup` again with the \
          same choices"
     )
@@ -552,7 +554,8 @@ pub fn check_reach(root: &Path, named: bool) -> anyhow::Result<()> {
 /// What brain's record says of `root`, once it is a folder brain may take, for `brain setup` and
 /// `brain init`: the store is opened as setup opens it, which can bring it up to date, an earlier
 /// release's is taken up first when no other process writes, and a folder in doubt is asked about
-/// at the terminal. Nothing of the folder is written.
+/// at the terminal. Nothing of the folder is written. An error when `root` is not the folder
+/// `configured` and the record cannot be read: it may be that folder, moved.
 pub(crate) fn take_folder(
     dirs: &Dirs,
     now: jiff::Timestamp,
@@ -562,20 +565,42 @@ pub(crate) fn take_folder(
 ) -> anyhow::Result<Recorded> {
     // First: recognition can read every note under the folder.
     check_reach(root, named)?;
+    let other = configured.is_some_and(|old| resolved(root) != resolved(old));
     // Else a folder that moved since reads as one brain has no record of.
-    if sessions::recorded(dirs).is_err_and(|e| e.is::<Updating>())
-        && let Some(_writer) = Lock::try_acquire(&writer_lock(dirs))?
-    {
-        crate::daemon::writer_record(dirs, now)?;
+    let mut updated = false;
+    if let Err(e) = sessions::recorded(dirs) {
+        if let Some(_writer) = Lock::try_acquire(&writer_lock(dirs))? {
+            crate::daemon::writer_record(dirs, now)?;
+            // Not where it is still to be made from the notes.
+            updated = sessions::recorded(dirs).is_ok();
+        } else if other {
+            return Err(folder_not_taken(&e));
+        }
     }
-    let recorded = recorded(dirs, root)?;
+    let recorded = recorded(dirs, root, other, updated)?;
     // A folder on record is brain's already, wherever it is now.
     let ours = match recorded {
         Recorded::No | Recorded::Fresh => configured,
         _ => Some(root),
     };
-    check_vault(root, ours)?;
+    check_vault(root, ours).map_err(|e| match updated {
+        true => anyhow::anyhow!("{e:#}. {UPDATED}"),
+        false => e,
+    })?;
     Ok(recorded)
+}
+
+/// Said in place of "left everything as it was" once the record has been taken up.
+const UPDATED: &str = "brain updated its record of your notes and left only the notes folder as \
+                       it was";
+
+/// What naming another notes folder ends with while the record cannot be read. The words of `why`
+/// alone are passed on, as in `not_taken`.
+fn folder_not_taken(why: &anyhow::Error) -> anyhow::Error {
+    anyhow::anyhow!(
+        "your notes folder was not changed: brain cannot read which folder its record of your \
+         notes is of ({why:#}). Restart brain, then run the same command again"
+    )
 }
 
 /// Refuses a folder that is not there to be made, or that is the person's own, unless it is
@@ -703,14 +728,17 @@ pub(crate) fn would_take(dirs: &Dirs, root: &Path) -> anyhow::Result<()> {
 }
 
 /// What brain has on record of the folder `root`, asking the person when only they can say. A
-/// store that cannot be read has nothing on record; its writer says what is wrong with it.
-pub(crate) fn recorded(dirs: &Dirs, root: &Path) -> anyhow::Result<Recorded> {
+/// store that cannot be read has nothing on record, and its writer says what is wrong with it,
+/// unless `root` is `other` than the configured folder. `updated` when this command has just
+/// taken the record up.
+fn recorded(dirs: &Dirs, root: &Path, other: bool, updated: bool) -> anyhow::Result<Recorded> {
     let Ok(root) = root.canonicalize() else {
         return Ok(Recorded::No);
     };
     let store = match Store::open(&dirs.data) {
         Ok(store) => store,
         Err(e) if e.is::<Updating>() => return Ok(Recorded::No),
+        Err(e) if other => return Err(folder_not_taken(&e)),
         Err(e) => {
             eprintln!("{}", terminal(&format!("brain: {e:#}")));
             return Ok(Recorded::No);
@@ -730,7 +758,8 @@ pub(crate) fn recorded(dirs: &Dirs, root: &Path) -> anyhow::Result<Recorded> {
         Some("yes" | "y") => Ok(Recorded::Said(vault)),
         // Only a no in words: Enter, or no more input, answers nothing.
         Some("no" | "n") if moved => Ok(Recorded::Fresh),
-        _ => anyhow::bail!("brain left everything as it was"),
+        _ if updated => bail!(UPDATED),
+        _ => bail!("brain left everything as it was"),
     }
 }
 

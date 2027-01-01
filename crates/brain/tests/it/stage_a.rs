@@ -362,6 +362,67 @@ fn a_setup_that_cannot_keep_a_choice_says_so_and_fails() {
     }
 }
 
+/// A damaged record is mended by this setup before what it was told is judged, so no choice is
+/// refused for the damage and the folder is not left with it.
+#[test]
+fn a_setup_with_a_choice_mends_a_damaged_record_and_keeps_the_choice() {
+    for (args, answers) in [
+        (&["--sessions", "off"][..], ""),
+        (&["--guided"], "\n\n\n\noff\n\n\n\n\n"),
+    ] {
+        let h = configured();
+        let data = data(&h);
+        for end in ["-wal", "-shm"] {
+            let _ = fs::remove_file(data.join(format!("{}{end}", files::BRAIN)));
+        }
+        junk(&data, files::BRAIN);
+
+        let out = super::setup::setup(&h, args, answers);
+
+        let said = String::from_utf8_lossy(&out.stdout);
+        let why = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{args:?}: {said}{why}");
+        assert!(said.contains("Past sessions: not read"), "{args:?}: {said}");
+        let fresh = why.matches("started a fresh one").count();
+        assert_eq!(fresh, 1, "{args:?}: {why}");
+        assert_eq!(copies::set_aside(&data, files::BRAIN).len(), 1, "{args:?}");
+        let status = h.run(&["transcripts", "status"]);
+        assert!(status.contains("reading: off"), "{args:?}: {status}");
+    }
+}
+
+/// By the time the choices are written the record may have moved with the folder, so a setup that
+/// stops there does not say that nothing was taken.
+#[test]
+fn a_setup_that_stops_while_it_writes_the_choices_says_not_all_were_taken() {
+    let h = configured();
+    let data = data(&h);
+    for end in ["-wal", "-shm"] {
+        let _ = fs::remove_file(data.join(format!("{}{end}", files::CACHE)));
+    }
+    junk(&data, files::CACHE);
+    let lock = data.join(files::WRITER_LOCK);
+    let held = brain_platform::fs::Lock::try_acquire(&lock).unwrap();
+    assert!(held.is_some());
+
+    let out = super::setup::setup(&h, &["--sessions", "off"], "");
+
+    let said = String::from_utf8_lossy(&out.stdout);
+    let why = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{said}{why}");
+    // Past the first check: the record was reached and is kept.
+    assert!(said.contains("kept your record of these notes"), "{said}");
+    assert!(why.contains("not all of your choices were taken"), "{why}");
+    assert!(!why.contains("your choices were not taken"), "{why}");
+    assert!(!said.contains("brain is set up"), "{said}");
+
+    drop(held);
+    let out = super::setup::setup(&h, &["--sessions", "off"], "");
+    assert!(out.status.success(), "{out:?}");
+    let status = h.run(&["transcripts", "status"]);
+    assert!(status.contains("reading: off"), "{status}");
+}
+
 /// Verdicts are a cache's, so a damaged file of them refuses no folder: it is kept under another
 /// name, and what the records hold comes through.
 #[test]

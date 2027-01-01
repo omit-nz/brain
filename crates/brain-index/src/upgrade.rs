@@ -199,6 +199,7 @@ fn record(
                 eprintln!("brain restored its record of your notes from its copy of {day}");
             }
             // U2 walks the vault, so each note keeps the id its file holds.
+            store::Restored::Fresh if vault.is_none() => {}
             store::Restored::Fresh => {
                 eprintln!("brain could not read its record of your notes and started a fresh one")
             }

@@ -726,6 +726,10 @@ fn as_0_14_1(h: &Home) {
     let _ = fs::remove_dir_all(data.join(files::BRAIN_COPIES));
 }
 
+/// What setup and init say when they have taken the record up and then stop.
+const UPDATED: &str =
+    "brain updated its record of your notes and left only the notes folder as it was";
+
 /// The record is read once it is taken up, so a folder moved before the update is asked about as
 /// any other, by setup and by init.
 #[test]
@@ -757,6 +761,10 @@ fn a_folder_moved_before_the_upgrade_is_asked_about() {
         assert_eq!(out.status.code(), Some(1), "{command}: {said}{err}");
         let asks = "Is this your notes folder, moved?";
         assert!(said.contains(asks), "{command}: {said}{err}");
+        // The record is brought up to date by now, so it is not said to be as it was.
+        assert!(err.contains(UPDATED), "{command}: {err}");
+        assert!(!err.contains("everything"), "{command}: {err}");
+        assert!(h.store_db().exists(), "{command}");
         assert_eq!(config_text(&h), before, "{command}");
         assert_eq!(fs::read_dir(&copy).unwrap().count(), 3, "nothing is made");
 
@@ -795,7 +803,13 @@ fn a_folder_named_before_the_upgrade_is_told_from_one_brain_never_had() {
     let err = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(1), "{err}");
     assert!(err.contains("notes you already keep"), "{err}");
+    assert!(err.contains(UPDATED), "{err}");
     assert_eq!(fs::read_dir(&other).unwrap().count(), 1, "nothing is made");
+    // Once it is up to date, a refusal changes nothing and says nothing of an update.
+    let out = crate::setup::setup(&h, &["--auto", "--vault", other.to_str().unwrap()], "");
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("notes you already keep"), "{err}");
+    assert!(!err.contains("updated"), "{err}");
     let rows = vault_rows(&h);
     assert!(rows.len() == 1 && rows[0].ends_with("old"), "{rows:?}");
 
@@ -808,6 +822,64 @@ fn a_folder_named_before_the_upgrade_is_told_from_one_brain_never_had() {
     let rows = vault_rows(&h);
     assert!(rows.len() == 1 && rows[0].ends_with("new"), "{rows:?}");
     assert_eq!(record_ids(&h), ids);
+}
+
+/// While another process holds a record that cannot be read, a folder named in place of the
+/// configured one may be that one moved, so it is not taken unasked. Once it is let go the same
+/// command is.
+#[test]
+fn another_folder_is_not_taken_while_the_record_cannot_be_read() {
+    type Plant = fn(&Home);
+    let junk: Plant = |h| {
+        for end in ["-wal", "-shm"] {
+            let _ = fs::remove_file(format!("{}{end}", h.store_db().display()));
+        }
+        fs::write(h.store_db(), "not a database ".repeat(400)).unwrap();
+    };
+    let cases: [(&str, Plant); 2] = [("before the upgrade", as_0_14_1), ("damaged", junk)];
+    for (what, plant) in cases {
+        for command in ["setup", "init"] {
+            let h = Home::new();
+            let root = init_over_old(&h);
+            let new = root.join("new");
+            // Notes with ids, which nothing but the record tells from a folder brain may take.
+            for word in ["alpha", "beta", "gamma", "delta", "epsilon"] {
+                let id = uuid::Uuid::now_v7();
+                let text = format!("---\nid: {id}\n---\n{word} words\n");
+                fs::write(root.join(format!("old/{word}.md")), text).unwrap();
+            }
+            h.run(&["index"]);
+            fs::rename(root.join("old"), &new).unwrap();
+            plant(&h);
+            let lock = h.home.path().join("data").join(files::WRITER_LOCK);
+            let held = brain_platform::fs::Lock::try_acquire(&lock).unwrap();
+            assert!(held.is_some());
+            let before = (config_text(&h), fs::read_dir(&new).unwrap().count());
+            let take = || match command {
+                "setup" => {
+                    crate::setup::setup(&h, &["--auto", "--vault", new.to_str().unwrap()], "")
+                }
+                _ => init_in(&h, &new, ""),
+            };
+
+            let out = take();
+
+            let said = String::from_utf8_lossy(&out.stdout);
+            let err = String::from_utf8_lossy(&out.stderr);
+            assert_eq!(out.status.code(), Some(1), "{what}, {command}: {said}{err}");
+            for words in ["notes folder was not changed", "Restart brain"] {
+                assert!(err.contains(words), "{what}, {command}: {err}");
+            }
+            let after = (config_text(&h), fs::read_dir(&new).unwrap().count());
+            assert_eq!(after, before, "{what}, {command}");
+
+            drop(held);
+            let out = take();
+            let err = String::from_utf8_lossy(&out.stderr);
+            assert!(out.status.success(), "{what}, {command}: {err}");
+            assert!(config_text(&h).contains("new"), "{what}, {command}");
+        }
+    }
 }
 
 #[test]
