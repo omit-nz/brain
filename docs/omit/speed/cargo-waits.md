@@ -95,7 +95,7 @@ This branch had `.cargo/config.toml` name `target/models` and had the first test
 
 - **What it saved.** On a machine with no folder named, a 59 test sample, 19 of which load the model, went from 29.4 s to 20.9 s. Some of those tests also failed when the host answered 429 (too many requests), and that stopped. CI gained nothing, since it stages the model first.
 - **What it cost.** Every start of a brain with the runtime waited on one lock and hashed 33 MB. The lock file was left in the folder CI caches and the upgrade check copies. A lock that could not be taken was passed over in silence. The `brain-index` tests used the same folder without the lock. None of it had run on Windows.
-- **What is left.** The harness as it is on main. A developer gets the same saving by staging the model once and naming the folder, as CI does: `scripts/fetch-models.sh "$HOME/.cache/brain-models"`, then `export LL_MODELS_DIR="$HOME/.cache/brain-models"`. Without that, each test that loads the model fetches it, as on main.
+- **What is left.** The harness as it is on main. A developer gets the same saving by staging the model once and naming the folder, as CI does: `scripts/fetch-models.sh "$HOME/.cache/brain-models"`, then `export LL_MODELS_DIR="$HOME/.cache/brain-models"`. Without that, each test that loads the model fetched it, as on main at the time. Since 2027-01-01 `scripts/test.sh` stages the model itself under `target/test-models`, and no test home downloads anything.
 
 One fault there was older and is fixed: `LL_MODELS_DIR` set to nothing was read as the folder the tests run in.
 

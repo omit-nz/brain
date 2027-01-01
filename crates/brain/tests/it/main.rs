@@ -118,7 +118,9 @@ pub(crate) fn built() -> PathBuf {
 
 /// `program` as every test starts brain: `user` as its home folder, brain's folders under it and
 /// no launchd, so no run reads or changes anything of whoever runs the tests. Windows finds no
-/// data folder under a made-up profile, so `BRAIN_HOME` is always set.
+/// data folder under a made-up profile, so `BRAIN_HOME` is always set. Nothing is downloaded: ll-core
+/// is given a runtime folder that cannot be made, below a file, and no HTTPS request gets past a
+/// proxy that is not there.
 pub(crate) fn confined(program: &Path, user: &Path) -> std::process::Command {
     let mut c = std::process::Command::new(program);
     c.env("HOME", user)
@@ -130,8 +132,12 @@ pub(crate) fn confined(program: &Path, user: &Path) -> std::process::Command {
         // Where the store is on Linux when a test takes BRAIN_HOME away.
         .env_remove("XDG_DATA_HOME")
         .env_remove("XDG_CONFIG_HOME")
-        // The tests' own runtime folder, from .cargo/config.toml, is not one an install has.
-        .env_remove("LL_ORT_DIR")
+        // Nor the tests' own runtime folder, from .cargo/config.toml, which no install has.
+        .env("LL_ORT_DIR", built().join("no-runtime"))
+        .env("https_proxy", "http://127.0.0.1:9")
+        .env("HTTPS_PROXY", "http://127.0.0.1:9")
+        .env_remove("no_proxy")
+        .env_remove("NO_PROXY")
         // Codex's own folder wins over HOME, so a developer's would take the block a connect writes.
         .env_remove("CODEX_HOME")
         // Nor the seat of a Claude Code that is running the tests: an id is tied to its folder.
@@ -207,7 +213,7 @@ impl Home {
     }
 
     /// `brain` with the ONNX Runtime at `ort`, and the shared model linked in where this run has
-    /// one, so the first search does not fetch it into this home.
+    /// one, since no home fetches it.
     fn brain_with_runtime(&self, ort: impl AsRef<std::ffi::OsStr>) -> Command {
         seed_models_from_env(self.home.path());
         let mut c = self.brain();
@@ -372,16 +378,16 @@ impl Home {
 }
 
 /// brain sets ll-core's models folder to its own `data/models` under `home`, so a shared folder
-/// named by the test run's `LL_MODELS_DIR` never reaches it and every test would fetch the 33 MB
-/// model into its own home. The shared copy is linked in instead; where it cannot be linked, copied.
+/// named by the test run's `LL_MODELS_DIR` never reaches it, and `confined` lets no test fetch the
+/// 33 MB model. The shared copy is linked in instead; where it cannot be linked, copied.
 pub(crate) fn seed_models(home: &Path, shared: Option<&Path>) {
     let Some(shared) = shared else { return };
     let (from, to) = (
         shared.join("bge-small-en-v1.5"),
         home.join("data/models/bge-small-en-v1.5"),
     );
-    // Only the two files ll-core reads, and only those the shared folder has yet: on a cold cache
-    // another test may still be fetching, and a file that is not there is fetched here instead.
+    // Only the two files ll-core reads, and only those the shared folder has: a home without one
+    // searches by words alone, and says so.
     for name in ["model_quantized.onnx", "tokenizer.json"] {
         let (src, dst) = (from.join(name), to.join(name));
         if !src.is_file() || dst.exists() {
@@ -1041,15 +1047,48 @@ fn index_with_no_runtime_downloads_none() {
         .brain()
         .arg("index")
         .env("LL_ORT_DIR", &staged)
-        // A download that is tried fails here at once, so this test needs no network.
-        .env("https_proxy", "http://127.0.0.1:9")
-        .env("HTTPS_PROXY", "http://127.0.0.1:9")
         .output()
         .unwrap();
     let said = String::from_utf8_lossy(&out.stderr);
     assert!(out.status.success(), "{said}");
     assert!(!said.contains("Downloading"), "{said}");
     assert!(!staged.exists(), "it made a folder for a runtime: {said}");
+}
+
+/// ll-core makes its runtime folder before it asks for anything, so one that cannot be made ends a
+/// fetch before it starts.
+#[test]
+fn a_confined_brain_can_fetch_no_runtime() {
+    let user = tempfile::tempdir().unwrap();
+    let c = confined(Path::new("brain"), user.path());
+    let told = c.get_envs().find(|(k, _)| *k == "LL_ORT_DIR");
+    let dir = told.and_then(|(_, v)| v).expect("no LL_ORT_DIR is set");
+    assert!(fs::create_dir_all(dir).is_err(), "{dir:?} can be made");
+}
+
+/// A home the shared model was not put in says it has none, rather than fetch 33 MB of its own.
+#[test]
+fn a_test_home_with_no_model_downloads_none() {
+    let ort = std::env::var_os("ORT_DYLIB_PATH")
+        .expect("set ORT_DYLIB_PATH (scripts/fetch-ort.sh); CI does");
+    let h = Home::new();
+    h.init();
+    h.put("a.md", "orchard pruning schedule\n");
+    h.run(&["index"]);
+    let out = h
+        .brain()
+        .env("ORT_DYLIB_PATH", ort)
+        .args(["search", "orchard"])
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{said}");
+    let model = "data/models/bge-small-en-v1.5/model_quantized.onnx";
+    assert!(
+        !h.home.path().join(model).exists(),
+        "it fetched one: {said}"
+    );
+    assert!(said.contains(WORDS_ONLY), "{said}");
 }
 
 /// A pass whose scrub of the copies fails leaves the purge of a gone note owed.
