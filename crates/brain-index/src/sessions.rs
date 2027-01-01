@@ -27,7 +27,7 @@ use crate::reindex::abort_at;
 use crate::rerank::{Reranker, best_first};
 use crate::search::passage;
 use crate::search::{every_word, is_topic};
-use crate::{RERANK_FLOOR, db, files, scrub};
+use crate::{RERANK_FLOOR, db, files, fold, scrub};
 
 /// The session steps of brain 0.9.0's own file, frozen as that release shipped them.
 pub const LEGACY_SESSIONS_MIGRATIONS: &db::Migrations = &db::Migrations {
@@ -1254,9 +1254,15 @@ pub fn recorded(data: &Path) -> anyhow::Result<Option<Settings>> {
     Ok(Some(settings(&truth(data)?)?))
 }
 
-/// The folders left out: none in a data folder no writer has made.
+/// The folders left out: none in a data folder no writer has made. `Updating` where a release
+/// before `brain.db` kept records and no writer has taken them yet, since those may leave some out.
 pub fn skipped_in(data: &Path) -> anyhow::Result<Vec<PathBuf>> {
     if !data.join(files::BRAIN_MADE).exists() {
+        for file in [files::TRANSCRIPTS, files::STORE] {
+            if fold::holds_records(&data.join(file))? {
+                return Err(crate::store::Updating.into());
+            }
+        }
         return Ok(Vec::new());
     }
     skips(&truth(data)?)
