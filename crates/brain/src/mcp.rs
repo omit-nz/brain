@@ -2534,6 +2534,14 @@ fn newer_message(e: &anyhow::Error) -> Option<String> {
     ))
 }
 
+/// What goes in front of a printed command so that it acts on this brain: empty without a
+/// `BRAIN_HOME`.
+pub(crate) fn brain_home() -> String {
+    std::env::var_os("BRAIN_HOME")
+        .map(|h| format!("BRAIN_HOME={} ", posix_word(&h.to_string_lossy())))
+        .unwrap_or_default()
+}
+
 /// The command that hears a room in the background, as this server would run it.
 fn watch_command(
     name: &str,
@@ -2542,9 +2550,7 @@ fn watch_command(
     batch_minutes: Option<u32>,
 ) -> anyhow::Result<String> {
     let exe = undeleted(std::env::current_exe()?);
-    let home = std::env::var_os("BRAIN_HOME")
-        .map(|h| format!("BRAIN_HOME={} ", posix_word(&h.to_string_lossy())))
-        .unwrap_or_default();
+    let home = brain_home();
     Ok(format!(
         "{home}{} room watch --room={} --as={}{}{}",
         posix_word(&exe.to_string_lossy()),

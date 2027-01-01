@@ -321,7 +321,7 @@ fn a_gemini_brain_cannot_deal_with_is_not_done() {
     for (text, says) in [
         (
             servers(&s.exe()),
-            "run `gemini mcp remove --scope user brain`",
+            "run `gemini mcp remove --scope user brain`, or, if you have removed Gemini CLI",
         ),
         ("{ brain".to_string(), "look at its `brain` server"),
     ] {
@@ -421,7 +421,9 @@ fn team_syncs_keys_go_and_a_store_that_refuses_counts_only_with_a_team() {
         }
         let out = s.uninstall("y\n");
         assert_eq!(out.status.success(), !joined, "{}", said(&out));
-        assert_eq!(said(&out).contains("team sync's keys; delete"), joined);
+        let item = said(&out).contains(" item with account ")
+            && said(&out).contains("/ticket in Keychain");
+        assert_eq!(item, joined, "{}", said(&out));
         assert_eq!(s.exe().exists(), joined);
     }
 }
@@ -504,6 +506,26 @@ fn a_brain_in_another_home_leaves_the_accounts_login_item_loaded() {
         // With no word of which file is loaded, this one is kept.
         assert_eq!(s.plist().exists(), loaded.is_none(), "{}", said(&out));
         assert_eq!(out.status.success(), loaded.is_some(), "{}", said(&out));
+    }
+}
+
+/// A login item laid out again, as `plutil` does, still names the brain it is.
+#[test]
+fn a_login_item_laid_out_again_is_known() {
+    for theirs in [true, false] {
+        let s = Installed::new();
+        let home = if theirs {
+            Path::new("/another")
+        } else {
+            s.h.home.path()
+        };
+        let text = brain_platform::service::plist(&s.exe(), Path::new("/log"), Some(home));
+        let (key, tab) = ("<key>BRAIN_HOME</key>", "\t\t\n");
+        assert!(text.contains(key));
+        put(&s.plist(), &text.replace(key, &format!("{key}{tab}")));
+        let out = s.uninstall("y\n");
+        assert!(out.status.success(), "{}", said(&out));
+        assert_eq!(s.plist().exists(), theirs, "{}", said(&out));
     }
 }
 

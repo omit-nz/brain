@@ -4,7 +4,7 @@
 
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output};
 use std::time::Duration;
 
 use crate::fs::{Privacy, create_dir_private, write_atomic};
@@ -49,7 +49,10 @@ fn load_apart() -> Duration {
 
 /// What precedes `BRAIN_HOME` in the property list, written by `plist` and read back by
 /// `Launchctl::item_home`.
-const HOME_KEY: &str = "<key>BRAIN_HOME</key>\n    <string>";
+const HOME_KEY: &str = "<key>BRAIN_HOME</key>";
+
+/// `launchctl print`'s exit status for a service it has not loaded.
+const NOT_LOADED: i32 = 113;
 
 /// What stands before the priority class in the property list: written by `plist`, read back by
 /// `raise_priority`.
@@ -68,7 +71,7 @@ pub fn plist(exe: &Path, log: &Path, brain_home: Option<&Path>) -> String {
     let s = |p: &Path| xml(&p.to_string_lossy());
     let env = brain_home.map_or(String::new(), |h| {
         format!(
-            "  <key>EnvironmentVariables</key>\n  <dict>\n    {HOME_KEY}{}</string>\n  </dict>\n",
+            "  <key>EnvironmentVariables</key>\n  <dict>\n    {HOME_KEY}\n    <string>{}</string>\n  </dict>\n",
             s(h)
         )
     });
@@ -229,10 +232,15 @@ impl Launchctl {
                 read.map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", path.display())))?
             }
         };
-        let home = found
-            .split_once(HOME_KEY)
-            .and_then(|(_, rest)| rest.split_once("</string>"));
-        Ok(Some(home.map(|(home, _)| home.to_string())))
+        // An item laid out again still names its home. One that names it in a way brain cannot
+        // read names no home of this brain's, which an empty one never is.
+        let home = found.split_once(HOME_KEY).map(|(_, rest)| {
+            rest.trim_start()
+                .strip_prefix("<string>")
+                .and_then(|rest| rest.split_once("</string>"))
+                .map_or(String::new(), |(home, _)| home.to_string())
+        });
+        Ok(Some(home))
     }
 
     /// Whether `theirs`, as a login item writes it, names this brain's `BRAIN_HOME`: as paths, so
@@ -382,6 +390,9 @@ impl Launchctl {
                 return Ok(LoginItem::LoadedElsewhere(other));
             }
             self.run(&["bootout", &service])?;
+        } else if loaded.status.code() != Some(NOT_LOADED) {
+            // It may be loaded, and the property list is how a later run finds it.
+            return Err(failed(&print, &loaded));
         }
         crate::fs::remove(&path)?;
         Ok(LoginItem::Removed)
@@ -409,13 +420,17 @@ impl Launchctl {
         if out.status.success() {
             Ok(())
         } else {
-            Err(io::Error::other(format!(
-                "launchctl {}: {}",
-                args.join(" "),
-                String::from_utf8_lossy(&out.stderr).trim()
-            )))
+            Err(failed(args, &out))
         }
     }
+}
+
+fn failed(args: &[&str], out: &Output) -> io::Error {
+    io::Error::other(format!(
+        "launchctl {}: {}",
+        args.join(" "),
+        String::from_utf8_lossy(&out.stderr).trim()
+    ))
 }
 
 /// The `brain daemon` processes of the brain whose daemon lock is `lock`, the one holding it and

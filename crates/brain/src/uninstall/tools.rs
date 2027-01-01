@@ -16,7 +16,13 @@ use crate::setup::resolved;
 use crate::{connect, plugin};
 
 pub(super) fn codex_hooks(dirs: &Dirs) -> anyhow::Result<()> {
-    if connect::remove_codex_hooks(Some(&installed(dirs))).context("Codex")? {
+    if connect::remove_codex_hooks(Some(&installed(dirs))).with_context(|| {
+        format!(
+            "Codex; look at hooks.json in ~/.codex (or $CODEX_HOME), and take out the hooks that \
+             run this brain, {}",
+            installed(dirs).display()
+        )
+    })? {
         say("Removed brain's hooks from Codex.");
     }
     Ok(())
@@ -58,7 +64,6 @@ fn take_out(
     args: &[&str],
     file: &Path,
     dirs: &Dirs,
-    home: &Path,
 ) -> anyhow::Result<()> {
     match server(file, dirs).with_context(|| format!("{name}; look at its `brain` server"))? {
         Server::NoTool | Server::Absent => {}
@@ -66,8 +71,14 @@ fn take_out(
             "Left {name}'s brain server: it runs another program."
         )),
         Server::Ours => {
-            worked(program, args, home)
-                .with_context(|| format!("{name}; run `{program} {}`", args.join(" ")))?;
+            worked(program, args).with_context(|| {
+                format!(
+                    "{name}; run `{program} {}`, or, if you have removed {name}, \
+                     take `brain` out of mcpServers in {}",
+                    args.join(" "),
+                    file.display()
+                )
+            })?;
             anyhow::ensure!(
                 server(file, dirs)? != Server::Ours,
                 "{name}: {} still has brain's server after removing it",
@@ -86,7 +97,6 @@ pub(super) fn gemini(dirs: &Dirs, home: &Path) -> anyhow::Result<()> {
         &["mcp", "remove", "--scope", "user", "brain"],
         &home.join(".gemini/settings.json"),
         dirs,
-        home,
     )
 }
 
@@ -119,15 +129,19 @@ pub(super) fn antigravity(dirs: &Dirs, home: &Path) -> anyhow::Result<()> {
         &["mcp", "remove", "brain"],
         &connect::antigravity_servers(home),
         dirs,
-        home,
     )?;
     let ours = || plugin_is_ours(home, dirs).context("Antigravity; look at its `brain` plugin");
     match ours()? {
         None => {}
         Some(false) => say("Left Antigravity's brain plugin: it runs another program."),
         Some(true) => {
-            worked(agy, &["plugin", "uninstall", "brain"], home)
-                .with_context(|| format!("Antigravity; run `{agy} plugin uninstall brain`"))?;
+            worked(agy, &["plugin", "uninstall", "brain"]).with_context(|| {
+                format!(
+                    "Antigravity; run `{agy} plugin uninstall brain`, or, if you have removed \
+                     Antigravity, delete {}",
+                    plugin::agy_installed(home).display()
+                )
+            })?;
             anyhow::ensure!(
                 ours()? != Some(true),
                 "Antigravity still has brain's plugin in {} after removing it",

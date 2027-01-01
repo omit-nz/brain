@@ -58,6 +58,11 @@ const SECRET: &str = "zernio-key";
 /// The key lives under the feed's own service, never sync's, so neither reads the other's item.
 const STORED_UNDER: secret::Service = secret::Service::Feed;
 
+/// The account the key is stored under, which is this brain's alone.
+pub(crate) fn account(dirs: &Dirs) -> String {
+    secret::account(STORED_UNDER, dirs, SECRET)
+}
+
 /// A Zernio API key. It shows as `Key(..)`, so no `{:?}` or error can print it. This one buffer
 /// is zeroed when it is dropped; copies made on the way (the terminal, standard input's buffer,
 /// the HTTP client's headers, the secret store) are not, so this narrows how long the key sits in

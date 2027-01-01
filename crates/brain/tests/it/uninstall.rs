@@ -18,10 +18,23 @@ mod stubs {
     use std::path::{Path, PathBuf};
     use std::process::Output;
 
+    use sha2::{Digest, Sha256};
+
     use crate::Home;
     use crate::service::Stub;
 
+    mod edges;
     mod whole;
+
+    /// The line `claude plugin marketplace list` gives a folder. Claude Code puts curly quotes
+    /// round one with a space in it, as brain's is on every Mac.
+    fn source(folder: &Path) -> String {
+        let folder = folder.display().to_string();
+        match folder.contains(' ') {
+            true => format!("    Source: Folder (\u{201c}{folder}\u{201d})"),
+            false => format!("    Source: Folder ({folder})"),
+        }
+    }
 
     /// What brain.pkg added up to 0.14.1. `whole` has the line it adds now.
     const PATH_LINE: &str = r#"export PATH="$HOME/.local/bin:$PATH" # added by brain.pkg"#;
@@ -35,8 +48,12 @@ mod stubs {
     impl Installed {
         /// Everything an install and both connects leave, with a note and a record beside them.
         fn new() -> Installed {
+            Installed::in_home(Home::new())
+        }
+
+        fn in_home(h: Home) -> Installed {
             let s = Installed {
-                h: Home::new(),
+                h,
                 tools: tempfile::tempdir().unwrap(),
                 launchctl: Stub::new(),
             };
@@ -98,14 +115,16 @@ mod stubs {
             put(
                 &path,
                 &format!(
-                    "#!/bin/sh\necho \"$*\" >> '{dir}/{program}.calls'\ncase \"$1 $2\" in\n{also}\n\
+                    "#!/bin/sh\necho \"$*\" >> '{dir}/{program}.calls'\n\
+                     pwd >> '{dir}/{program}.pwd'\ncase \"$1 $2\" in\n{also}\n\
                      'mcp get') if [ -e '{dir}/{program}.gone' ]; then echo 'No MCP server named brain' >&2; exit 1; fi\n\
                      echo '  Command: {}' ;;\n\
                      'mcp remove') : > '{dir}/{program}.gone' ;;\n\
-                     'plugin marketplace') echo 'Directory ({})' ;;\n\
+                     'plugin marketplace') if [ \"$3\" = remove ]; then : > '{dir}/{program}.unlisted';\n\
+                     elif [ ! -e '{dir}/{program}.unlisted' ]; then echo '{}'; fi ;;\n\
                      esac\nexit 0\n",
                     command.display(),
-                    self.data("claude-plugin").display()
+                    source(&self.data("claude-plugin"))
                 ),
             );
             fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
@@ -128,10 +147,16 @@ mod stubs {
         }
 
         fn uninstall(&self, answer: &str) -> Output {
-            self.command("empty").write_stdin(answer).output().unwrap()
+            self.uninstall_with_keychain(answer, "empty")
         }
 
-        fn command(&self, _: &str) -> assert_cmd::Command {
+        /// No run opens the login keychain: `empty` or `locked` stands in for it.
+        fn uninstall_with_keychain(&self, answer: &str, keychain: &str) -> Output {
+            self.command(keychain).write_stdin(answer).output().unwrap()
+        }
+
+        fn command(&self, keychain: &str) -> assert_cmd::Command {
+            self.keychain(keychain);
             let mut c = self.h.brain();
             c.env("PATH", self.tools.path())
                 .env("BRAIN_LAUNCHCTL", self.launchctl.path())
@@ -141,6 +166,16 @@ mod stubs {
                 .env("BRAIN_TEST_SECRETS", "1")
                 .arg("uninstall");
             c
+        }
+
+        /// `held` is a store with a Zernio key, `locked` one that refuses every call.
+        fn keychain(&self, keychain: &str) {
+            let secrets = self.data("test-secrets");
+            match keychain {
+                "held" => put(&secrets.join("Feed/zernio-key"), "made-up"),
+                "locked" => symlink("/nowhere", secrets).unwrap(),
+                _ => {}
+            }
         }
 
         fn records_are_kept(&self) {
@@ -172,6 +207,16 @@ mod stubs {
             let out = s.uninstall(answer);
             assert!(out.status.success(), "{}", said(&out));
             assert!(said(&out).contains("Nothing was removed."));
+            let home = s.h.home.path().display();
+            for line in [
+                "brain uninstall removes:".to_string(),
+                format!("brain's program files in {home}/data/bin and"),
+                format!("brain's records and data in {home}/data\n"),
+                format!("its settings in {home}/config and"),
+                format!("run `BRAIN_HOME='{home}' brain memory trim undo` first"),
+            ] {
+                assert!(said(&out).contains(&line), "{line}: {}", said(&out));
+            }
         }
         let piped =
             s.h.brain()
@@ -228,14 +273,22 @@ mod stubs {
     fn a_failed_step_keeps_the_program_so_it_can_run_again() {
         let s = Installed::new();
         let dir = s.tools.path().display();
-        let once = format!(
-            "'mcp remove') if [ ! -e '{dir}/failed' ]; then : > '{dir}/failed'; exit 3; fi\n\
-             : > '{dir}/claude.gone' ;;"
-        );
-        s.tool("claude", &s.exe(), &once);
+        for program in ["claude", "codex"] {
+            let once = format!(
+                "'mcp remove') if [ ! -e '{dir}/{program}.failed' ]; \
+                 then : > '{dir}/{program}.failed'; exit 3; fi\n\
+                 : > '{dir}/{program}.gone' ;;"
+            );
+            s.tool(program, &s.exe(), &once);
+        }
         let out = s.uninstall("y\n");
         assert_eq!(out.status.code(), Some(1), "{}", said(&out));
-        assert!(said(&out).contains("Not done: Claude Code; run"));
+        for way in [
+            "Not done: Claude Code; run `claude mcp remove --scope user brain`",
+            "Not done: Codex; run `codex mcp remove brain`",
+        ] {
+            assert!(said(&out).contains(way), "{}", said(&out));
+        }
         assert!(!said(&out).contains("MCP server from Claude Code"));
         assert!(!s.plist().exists());
         assert!(s.calls("codex").contains("mcp remove brain\n"));
@@ -266,6 +319,8 @@ mod stubs {
         assert_eq!(out.status.code(), Some(1), "{}", said(&out));
         assert!(said(&out).contains("Not done: Claude Code"));
         assert!(said(&out).contains("if you have removed Claude Code, delete"));
+        assert!(!said(&out).contains("mcp remove"), "{}", said(&out));
+        assert!(!said(&out).contains("marketplace remove"), "{}", said(&out));
         assert!(s.data("claude-plugin").exists());
     }
 
@@ -277,6 +332,7 @@ mod stubs {
             let out = s.uninstall("y\n");
             assert_eq!(out.status.code(), Some(1), "{}", said(&out));
             assert!(said(&out).contains("Not done: Codex"));
+            assert!(!said(&out).contains("mcp remove"), "{}", said(&out));
             assert!(
                 fs::read_to_string(s.agents())
                     .unwrap()
@@ -296,6 +352,96 @@ mod stubs {
         let out = s.uninstall("y\n");
         assert!(out.status.success(), "{}", said(&out));
         assert!(!s.exe().exists());
+        for (name, program) in [("Claude Code", "claude"), ("Codex", "codex")] {
+            let line = format!("Could not check {name}: {program} is not on PATH.");
+            assert!(said(&out).contains(&line), "{}", said(&out));
+        }
+        let only = format!("a `brain` server that runs {}", s.exe().display());
+        assert!(said(&out).contains(&only), "{}", said(&out));
+    }
+
+    #[test]
+    fn an_agents_file_that_is_not_all_text_and_holds_no_block_stops_nothing() {
+        let s = Installed::new();
+        fs::remove_file(s.tools.path().join("codex")).unwrap();
+        fs::write(s.agents(), b"mine \xff\n").unwrap();
+        let out = s.uninstall("y\n");
+        assert!(out.status.success(), "{}", said(&out));
+        assert_eq!(fs::read(s.agents()).unwrap(), b"mine \xff\n");
+    }
+
+    #[test]
+    fn a_mac_with_no_profile_or_no_local_bin_succeeds() {
+        for gone in [".zprofile", ".local"] {
+            let s = Installed::new();
+            let path = s.h.user.path().join(gone);
+            if path.is_dir() {
+                fs::remove_dir_all(path).unwrap();
+            } else {
+                fs::remove_file(path).unwrap();
+            }
+            let out = s.uninstall("y\n");
+            assert!(out.status.success(), "{gone}: {}", said(&out));
+            assert!(!s.exe().exists());
+            let left = fs::read_to_string(s.profile()).unwrap_or_default();
+            assert!(!left.contains(PATH_LINE), "{gone}: {left}");
+        }
+    }
+
+    /// launchd names this home's own file, or one that is gone.
+    #[test]
+    fn a_login_item_of_this_home_is_unloaded() {
+        for gone in [false, true] {
+            let s = Installed::new();
+            let loaded = if gone {
+                s.h.user.path().join("gone.plist")
+            } else {
+                s.plist()
+            };
+            s.has_loaded(&loaded);
+            let out = s.uninstall("y\n");
+            assert!(out.status.success(), "{}", said(&out));
+            assert!(
+                said(&out).contains("Removed the login item."),
+                "{}",
+                said(&out)
+            );
+            let calls = s.launchctl.calls();
+            assert!(calls.iter().any(|c| c.starts_with("bootout ")), "{calls:?}");
+        }
+    }
+
+    #[test]
+    fn a_claude_server_with_no_command_is_not_sent_to_codex() {
+        let s = Installed::new();
+        s.tool("claude", &s.exe(), "'mcp get') echo 'brain:' ;;");
+        let out = s.uninstall("y\n");
+        assert_eq!(out.status.code(), Some(1), "{}", said(&out));
+        assert!(
+            said(&out).contains("could not tell whose"),
+            "{}",
+            said(&out)
+        );
+        assert!(!said(&out).contains("mcp_servers"), "{}", said(&out));
+    }
+
+    #[test]
+    fn a_plugin_still_listed_after_removal_is_not_done() {
+        let s = Installed::new();
+        let also = format!(
+            "'plugin marketplace') echo 'Directory ({})' ;;",
+            s.data("claude-plugin").display()
+        );
+        s.tool("claude", &s.exe(), &also);
+        let out = s.uninstall("y\n");
+        assert_eq!(out.status.code(), Some(1), "{}", said(&out));
+        assert!(
+            said(&out).contains("still lists brain's marketplace"),
+            "{}",
+            said(&out)
+        );
+        assert!(!said(&out).contains("plugin from Claude Code."));
+        assert!(s.data("claude-plugin").exists() && s.exe().exists());
     }
 
     #[test]
@@ -305,6 +451,10 @@ mod stubs {
         let out = s.uninstall("y\n");
         assert_eq!(out.status.code(), Some(1), "{}", said(&out));
         assert!(said(&out).contains("mcp get brain failed"));
+        assert!(said(&out).contains("run this again"), "{}", said(&out));
+        assert!(said(&out).contains("Removing brain"), "{}", said(&out));
+        assert!(!said(&out).contains("mcp remove"), "{}", said(&out));
+        assert!(!said(&out).contains("marketplace remove"), "{}", said(&out));
         assert!(!said(&out).contains("from Claude Code."));
         assert!(!s.calls("claude").contains("mcp remove"));
     }
@@ -353,6 +503,11 @@ mod stubs {
         let out = s.uninstall("y\n");
         assert_eq!(out.status.code(), Some(1), "{}", said(&out));
         assert!(said(&out).contains("is a link"), "{}", said(&out));
+        assert!(
+            said(&out).contains("only this brain's programs"),
+            "{}",
+            said(&out)
+        );
         assert!(s.data("bin").symlink_metadata().is_ok() && s.link().exists());
     }
 
@@ -361,9 +516,12 @@ mod stubs {
         let s = Installed::new();
         let lock = s.data(brain_index::files::DAEMON_LOCK);
         let _daemon = brain_platform::fs::Lock::acquire(&lock).unwrap();
+        // `brain stop` would stop the brain this item is for.
+        s.login_item(Path::new("/another/brain"));
         let out = s.uninstall("y\n");
         assert_eq!(out.status.code(), Some(1), "{}", said(&out));
         assert!(said(&out).contains("still running"), "{}", said(&out));
+        assert!(!said(&out).contains("brain stop"), "{}", said(&out));
         assert!(s.exe().exists());
     }
 
@@ -391,16 +549,7 @@ mod stubs {
         let s = Installed::new();
         let theirs = s.h.user.path().join("theirs.plist");
         put(&theirs, "theirs");
-        let calls = s.launchctl.path().with_file_name("calls");
-        fs::write(
-            s.launchctl.path(),
-            format!(
-                "#!/bin/sh\necho \"$*\" >> '{}'\necho '\tpath = {}'\n",
-                calls.display(),
-                theirs.display()
-            ),
-        )
-        .unwrap();
+        s.has_loaded(&theirs);
         let out = s.uninstall("y\n");
         assert!(out.status.success(), "{}", said(&out));
         assert!(said(&out).contains("left running"), "{}", said(&out));
@@ -424,8 +573,14 @@ mod stubs {
             "{}",
             said(&out)
         );
-        let exe = s.exe().display().to_string();
-        assert!(said(&out).contains(&exe), "{}", said(&out));
+        let again = format!(
+            "run `BRAIN_HOME='{}' '{}' uninstall` again",
+            s.h.home.path().display(),
+            s.exe().display()
+        );
+        assert!(said(&out).contains(&again), "{}", said(&out));
+        let only = "delete it only if nothing else is in ~/.local/bin";
+        assert!(said(&out).contains(only), "{}", said(&out));
         assert!(s.exe().exists());
 
         mode(0o644);
@@ -447,24 +602,17 @@ mod stubs {
         );
     }
 
+    /// A server set for one folder alone answers ahead of the user's own only from that folder.
     #[test]
-    fn a_server_for_the_home_folder_alone_is_not_done() {
+    fn the_ai_tools_are_run_from_a_folder_with_no_scope() {
         let s = Installed::new();
-        for (shown, flag) in [("Local", "local"), ("Project", "project")] {
-            let answer =
-                format!("'mcp get') echo '  Scope: {shown} config'; echo '  Command: x' ;;");
-            s.tool("claude", &s.exe(), &answer);
-            let out = s.uninstall("y\n");
-            assert_eq!(out.status.code(), Some(1), "{}", said(&out));
-            let way = format!("mcp remove --scope {flag} brain");
-            assert!(said(&out).contains(&way), "{}", said(&out));
-            assert!(!said(&out).contains("--scope user"), "{}", said(&out));
-            assert!(!s.calls("claude").contains("mcp remove"));
-            assert!(s.exe().exists());
+        let out = s.uninstall("y\n");
+        assert!(out.status.success(), "{}", said(&out));
+        for program in ["claude", "codex"] {
+            let pwd = s.tools.path().join(format!("{program}.pwd"));
+            let ran_in = fs::read_to_string(pwd).unwrap();
+            assert!(ran_in.lines().all(|folder| folder == "/"), "{ran_in}");
         }
-        s.tool("claude", &s.exe(), "");
-        let again = s.uninstall("y\n");
-        assert!(again.status.success(), "{}", said(&again));
     }
 
     #[test]
@@ -473,21 +621,141 @@ mod stubs {
         s.tool("codex", &s.exe(), "'mcp get') echo 'brain (disabled)' ;;");
         let out = s.uninstall("y\n");
         assert_eq!(out.status.code(), Some(1), "{}", said(&out));
-        assert!(said(&out).contains("turned off"), "{}", said(&out));
+        let exe = s.exe().display().to_string();
+        for part in [
+            "turned off",
+            "[mcp_servers.brain]",
+            "config.toml",
+            &exe,
+            "then turn it off again",
+        ] {
+            assert!(said(&out).contains(part), "{part}: {}", said(&out));
+        }
         assert!(!said(&out).contains("another program"), "{}", said(&out));
         assert!(!said(&out).contains("mcp remove brain"), "{}", said(&out));
         assert!(s.exe().exists());
     }
 
     #[test]
-    fn a_removal_that_leaves_the_server_is_not_done() {
+    fn a_server_with_a_url_is_left() {
         let s = Installed::new();
-        s.tool("codex", &s.exe(), "'mcp remove') ;;");
+        s.tool(
+            "claude",
+            &s.exe(),
+            "'mcp get') echo '  URL: https://example.test' ;;",
+        );
+        let out = s.uninstall("y\n");
+        assert!(out.status.success(), "{}", said(&out));
+        assert!(
+            said(&out).contains("it runs another program"),
+            "{}",
+            said(&out)
+        );
+        assert!(!s.calls("claude").contains("mcp remove"));
+    }
+
+    #[test]
+    fn a_removal_that_leaves_the_server_is_not_done() {
+        for (program, name) in [("claude", "Claude Code"), ("codex", "Codex")] {
+            let s = Installed::new();
+            s.tool(program, &s.exe(), "'mcp remove') ;;");
+            let out = s.uninstall("y\n");
+            assert_eq!(out.status.code(), Some(1), "{}", said(&out));
+            assert!(said(&out).contains("still has"), "{}", said(&out));
+            let removed = format!("Removed brain's MCP server from {name}");
+            assert!(!said(&out).contains(&removed), "{}", said(&out));
+            assert!(!said(&out).contains("mcp remove"), "{}", said(&out));
+            assert!(s.exe().exists());
+            if program == "codex" {
+                let exe = s.exe().display().to_string();
+                for part in ["[mcp_servers.brain]", "config.toml", &exe] {
+                    assert!(said(&out).contains(part), "{part}: {}", said(&out));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn another_brains_plugin_is_never_in_the_advice() {
+        let s = Installed::new();
+        s.tool("claude", Path::new("x"), "'plugin marketplace') exit 3 ;;");
         let out = s.uninstall("y\n");
         assert_eq!(out.status.code(), Some(1), "{}", said(&out));
-        assert!(said(&out).contains("still has"), "{}", said(&out));
-        assert!(!said(&out).contains("Removed brain's MCP server from Codex"));
+        assert!(
+            said(&out).contains("get `claude plugin marketplace list` working"),
+            "{}",
+            said(&out)
+        );
+        for removal in ["mcp remove", "marketplace remove", "plugin uninstall"] {
+            assert!(!said(&out).contains(removal), "{}", said(&out));
+        }
+    }
+
+    #[test]
+    fn a_plugin_folder_that_cannot_go_is_named() {
+        let s = Installed::new();
+        s.tool(
+            "claude",
+            Path::new("x"),
+            "'plugin marketplace') echo 'Directory (/other)' ;;",
+        );
+        let folder = s.data("claude-plugin");
+        let mode = |m| fs::set_permissions(&folder, fs::Permissions::from_mode(m)).unwrap();
+        mode(0o500);
+        let out = s.uninstall("y\n");
+        mode(0o700);
+        assert_eq!(out.status.code(), Some(1), "{}", said(&out));
+        let way = format!("delete {} yourself", folder.display());
+        assert!(said(&out).contains(&way), "{}", said(&out));
+        for removal in ["mcp remove", "marketplace remove", "plugin uninstall"] {
+            assert!(!said(&out).contains(removal), "{}", said(&out));
+        }
+    }
+
+    #[test]
+    fn a_plugin_that_will_not_go_says_how_to_take_it_out() {
+        let s = Installed::new();
+        let also = format!(
+            "'plugin marketplace') [ \"$3\" = list ] || exit 3; echo 'Directory ({})' ;;",
+            s.data("claude-plugin").display()
+        );
+        s.tool("claude", &s.exe(), &also);
+        let out = s.uninstall("y\n");
+        assert_eq!(out.status.code(), Some(1), "{}", said(&out));
+        assert!(
+            said(&out).contains("`claude plugin marketplace remove brain`"),
+            "{}",
+            said(&out)
+        );
+        assert!(!said(&out).contains("mcp remove"), "{}", said(&out));
+        assert!(s.data("claude-plugin").exists() && s.exe().exists());
+    }
+
+    #[test]
+    fn a_block_brain_cannot_take_out_says_which_lines() {
+        let s = Installed::new();
+        put(&s.agents(), "<!-- brain:begin -->\nx\n");
+        let out = s.uninstall("y\n");
+        assert_eq!(out.status.code(), Some(1), "{}", said(&out));
+        assert!(
+            said(&out).contains("Not done: Codex; look at AGENTS.md"),
+            "{}",
+            said(&out)
+        );
         assert!(s.exe().exists());
+    }
+
+    #[test]
+    fn a_keychain_that_cannot_be_opened_is_named_and_stops_nothing() {
+        let s = Installed::new();
+        let out = s.uninstall_with_keychain("y\n", "locked");
+        assert!(out.status.success(), "{}", said(&out));
+        let data = s.h.home.path().join("data");
+        let hash = Sha256::digest(data.to_string_lossy().as_bytes());
+        let hex: String = hash[..8].iter().map(|b| format!("{b:02x}")).collect();
+        let item = format!("nz.omit.brain.feed item with account zernio-key.{hex} ");
+        assert!(said(&out).contains(&item), "{}", said(&out));
+        assert!(!s.exe().exists());
     }
 
     #[test]
@@ -499,11 +767,29 @@ mod stubs {
         mode(0o500);
         let out = s.uninstall("y\n");
         assert_eq!(out.status.code(), Some(1), "{}", said(&out));
+        // The leftover itself is named, not `bin`, which holds the program too.
+        let way = format!("delete {} yourself", stuck.display());
+        assert!(said(&out).contains(&way), "{}", said(&out));
         assert!(s.exe().exists());
         mode(0o700);
         let again = s.uninstall("y\n");
         assert!(again.status.success(), "{}", said(&again));
         assert!(!s.exe().exists());
+    }
+
+    #[test]
+    fn with_no_program_left_it_does_not_say_to_run_it() {
+        let s = Installed::new();
+        fs::remove_file(s.exe()).unwrap();
+        fs::set_permissions(s.profile(), fs::Permissions::from_mode(0o000)).unwrap();
+        let out = s.uninstall("y\n");
+        assert_eq!(out.status.code(), Some(1), "{}", said(&out));
+        assert!(
+            said(&out).contains("some of brain is still here"),
+            "{}",
+            said(&out)
+        );
+        assert!(!said(&out).contains("uninstall` again"), "{}", said(&out));
     }
 
     /// The everyday install: no `BRAIN_HOME` here or in the login item.
@@ -558,6 +844,12 @@ mod stubs {
             "{}",
             said(&out)
         );
+        let only = format!(
+            "delete it only if it runs this brain, {}",
+            s.exe().display()
+        );
+        assert!(said(&out).contains(&only), "{}", said(&out));
+        assert!(!said(&out).contains("brain stop"), "{}", said(&out));
         assert!(s.plist().exists() && s.exe().exists());
     }
 
@@ -578,6 +870,7 @@ mod stubs {
         let out = s.uninstall("y\n");
         assert!(out.status.success(), "{}", said(&out));
         assert!(said(&out).contains("belongs to another brain"));
+        assert!(said(&out).contains("shows none from"), "{}", said(&out));
         assert!(s.plist().exists());
         assert_eq!(fs::read_link(s.link()).unwrap(), other);
         assert!(fs::read_to_string(s.profile()).unwrap().contains(PATH_LINE));

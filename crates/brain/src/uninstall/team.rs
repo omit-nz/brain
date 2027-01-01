@@ -21,8 +21,9 @@ pub(super) fn forget(dirs: &Dirs) -> anyhow::Result<()> {
             Err(e) => {
                 return Err(e).with_context(|| {
                     format!(
-                        "team sync's keys; delete the {} items in Keychain Access",
-                        Service::Team.name()
+                        "team sync's keys; delete the {} item with account {} in Keychain Access",
+                        Service::Team.name(),
+                        secret::account(Service::Team, dirs, item)
                     )
                 });
             }
