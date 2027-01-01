@@ -140,7 +140,7 @@ pub fn record_with(
 
 /// Makes `brain.db` and brings it up to date, and says the doors may write. That is left undone
 /// when it can only be made from the notes and no `vault` is given. Returns whether an older
-/// release's index holds notes.
+/// release's index is what the notes come through.
 fn record(
     data: &Path,
     vault: Option<&Vault>,
@@ -205,9 +205,11 @@ fn record(
             }
         }
     }
+    // A store of an earlier release had the notes, so an old index beside it is only a leftover.
+    let stored = !at(files::BRAIN).is_file() && fold::holds_records(&at(files::STORE))?;
     // U2. With no store of an earlier release to fold, one is made from the vault, and from an
     // older index when there is one.
-    if !at(files::BRAIN).is_file() && !fold::holds_records(&at(files::STORE))? {
+    if !at(files::BRAIN).is_file() && !stored {
         let Some(vault) = vault else {
             return Ok(old);
         };
@@ -231,7 +233,7 @@ fn record(
     }
     made(data)?;
     store::ensure_due_indexes(&store::Store::open(data)?.conn);
-    Ok(old)
+    Ok(old && !stored)
 }
 
 /// Whether the database at `path` names the steps run in it, but none of the store's. One that
