@@ -3127,6 +3127,10 @@ fn clear_review_dates(
             vault.root.display()
         )
     })?;
+    if a.apply {
+        // No note is written for a folder whose upgrade may be refused.
+        sessions::left_out(dirs)?;
+    }
     // Held from the records' reading to their last save, as an import holds it: a follow pass
     // saving an older copy over them would undo what this run recorded.
     let _held = Lock::acquire(&dirs.data.join(import::LOCK))?;

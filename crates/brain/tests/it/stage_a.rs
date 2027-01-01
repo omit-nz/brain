@@ -111,63 +111,91 @@ fn held(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
     out
 }
 
-/// Nothing may be put in the notes of a folder brain will not open: no record would know of it,
-/// and what the person left out cannot be read.
-#[test]
-fn a_memory_sync_on_a_refused_folder_writes_no_note() {
-    fn junk(data: &Path, file: &str) {
-        fs::write(data.join(file), "not a database ".repeat(400)).unwrap();
-    }
-    type Plant = fn(&Path);
-    let cases: [(&str, Plant); 6] = [
-        ("a damaged store", |data| junk(data, files::STORE)),
-        ("damaged hours beside a store", |data| {
-            released(&data.join(files::STORE), fold::STORE.steps, "");
-            junk(data, files::HOURS);
-        }),
-        ("damaged hours alone", |data| junk(data, files::HOURS)),
-        ("damaged activity alone", |data| junk(data, files::ACTIVITY)),
-        ("a store that is gone", |data| {
-            fs::write(data.join(files::MADE), "").unwrap();
-        }),
-        ("a work graph", |data| {
-            Connection::open(data.join("work.db"))
-                .unwrap()
-                .execute_batch("CREATE TABLE work_nodes(id); INSERT INTO work_nodes VALUES (1);")
-                .unwrap();
-        }),
-    ];
-    for (what, plant) in cases {
-        let h = Home::new();
-        h.init();
+type Plant = fn(&Path);
+
+/// What an earlier release may have left that no upgrade takes.
+const REFUSED: [(&str, Plant); 6] = [
+    ("a damaged store", |data| junk(data, files::STORE)),
+    ("damaged hours beside a store", |data| {
+        released(&data.join(files::STORE), fold::STORE.steps, "");
+        junk(data, files::HOURS);
+    }),
+    ("damaged hours alone", |data| junk(data, files::HOURS)),
+    ("damaged activity alone", |data| junk(data, files::ACTIVITY)),
+    ("a store that is gone", |data| {
+        fs::write(data.join(files::MADE), "").unwrap();
+    }),
+    ("a work graph", |data| {
+        Connection::open(data.join("work.db"))
+            .unwrap()
+            .execute_batch("CREATE TABLE work_nodes(id); INSERT INTO work_nodes VALUES (1);")
+            .unwrap();
+    }),
+];
+
+fn junk(data: &Path, file: &str) {
+    fs::write(data.join(file), "not a database ".repeat(400)).unwrap();
+}
+
+/// Runs `args` on each folder no upgrade takes, and holds it to say the record waits, with no note
+/// and nothing in the data folder changed. `make` gives the home, whose import records are kept.
+pub(crate) fn writes_nothing_where_refused(make: impl Fn() -> Home, args: &[&str]) {
+    for (what, plant) in REFUSED {
+        let h = make();
         let data = data(&h);
-        fs::remove_dir_all(&data).unwrap();
-        brain_platform::fs::create_dir_private(&data).unwrap();
+        for entry in fs::read_dir(&data).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                fs::remove_dir_all(&path).unwrap();
+            } else if path.extension().is_none_or(|e| e != "json") {
+                fs::remove_file(&path).unwrap();
+            }
+        }
         plant(&data);
-        let projects = tempfile::tempdir().unwrap();
-        let memory = projects.path().join("-proj/memory");
-        fs::create_dir_all(&memory).unwrap();
-        fs::write(
-            memory.join("one.md"),
-            "---\nname: one\ndescription: one first\ntype: project\n---\n",
-        )
-        .unwrap();
         let before = (held(&data), held(h.vault.path()));
 
-        let out = h
-            .brain()
-            .args(["memory", "follow", projects.path().to_str().unwrap()])
-            .output()
-            .unwrap();
+        let out = h.brain().args(args).output().unwrap();
 
         let said = String::from_utf8_lossy(&out.stderr);
         let said = said.into_owned() + &String::from_utf8_lossy(&out.stdout);
+        let waits = "brain needs to update its record of your notes";
+        assert!(said.contains(waits), "{what}: {said}");
         assert!(!said.contains("copied"), "{what}: {said}");
         let after = (held(&data), held(h.vault.path()));
         let names = |of: &[(PathBuf, Vec<u8>)]| of.iter().map(|f| f.0.clone()).collect::<Vec<_>>();
         assert_eq!(names(&after.1), names(&before.1), "{what}: {said}");
         assert_eq!(after, before, "{what}: {said}");
     }
+}
+
+fn configured() -> Home {
+    let h = Home::new();
+    h.init();
+    h
+}
+
+/// Nothing may be put in the notes of a folder brain will not open: no record would know of it,
+/// and what the person left out cannot be read.
+#[test]
+fn a_memory_sync_on_a_refused_folder_writes_no_note() {
+    let projects = tempfile::tempdir().unwrap();
+    let memory = projects.path().join("-proj/memory");
+    fs::create_dir_all(&memory).unwrap();
+    fs::write(
+        memory.join("one.md"),
+        "---\nname: one\ndescription: one first\ntype: project\n---\n",
+    )
+    .unwrap();
+    let follow = ["memory", "follow", projects.path().to_str().unwrap()];
+    writes_nothing_where_refused(configured, &follow);
+}
+
+#[test]
+fn a_providers_import_on_a_refused_folder_writes_no_note() {
+    let src = tempfile::tempdir().unwrap();
+    let zip = super::provider_import::chatgpt_zip(src.path());
+    let import = ["import", "chatgpt", zip.to_str().unwrap()];
+    writes_nothing_where_refused(configured, &import);
 }
 
 /// Verdicts are a cache's, so a damaged file of them refuses no folder: it is kept under another
