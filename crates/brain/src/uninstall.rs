@@ -537,7 +537,8 @@ fn unwritten(folder: &Path, unwrite: fn(&Path) -> std::io::Result<()>) -> anyhow
 }
 
 /// Why the block in `at`'s AGENTS.md stays, where another Codex folder reads the same file for a
-/// server that is not this brain's. One of this brain's gives the block up with the rest.
+/// server that is not this brain's, or may not be. One of this brain's gives the block up with the
+/// rest.
 fn block_in_use(
     program: &str,
     dirs: &Dirs,
@@ -545,18 +546,24 @@ fn block_in_use(
     places: &[Place],
     at: &Place,
 ) -> Option<String> {
-    places::sharing_agents(home, places, at)
+    let unless_used = |why: &str| {
+        format!(
+            "and {why}. If it does not use them, take out the lines from {} to {}",
+            codex_agents::BEGIN,
+            codex_agents::END
+        )
+    };
+    places::sharing_agents(dirs, home, places, at)
         .iter()
-        .find_map(|other| {
-            let why = match server(program, dirs, other) {
-                Ok(Server::Ours | Server::Absent | Server::NoTool) => return None,
-                Ok(Server::Theirs) => "whose brain server runs another program".to_string(),
-                Err(_) => format!(
-                    "and brain could not tell what that runs. If it does not use them, take out \
-                     the lines from {} to {}",
-                    codex_agents::BEGIN,
-                    codex_agents::END
-                ),
+        .find_map(|(other, copy)| {
+            let why = if *copy {
+                unless_used("its settings do not name this brain")
+            } else {
+                match server(program, dirs, other) {
+                    Ok(Server::Ours | Server::Absent | Server::NoTool) => return None,
+                    Ok(Server::Theirs) => "whose brain server runs another program".to_string(),
+                    Err(_) => unless_used("brain could not tell what that runs"),
+                }
             };
             Some(format!("{} reads the same file, {why}", other.of("Codex")))
         })

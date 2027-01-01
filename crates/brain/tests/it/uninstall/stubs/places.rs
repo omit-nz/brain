@@ -324,3 +324,70 @@ fn a_block_another_codex_folder_reads_through_a_link_is_left_for_it() {
         }
     }
 }
+
+/// A Codex folder whose name says it is a copy, and whose AGENTS.md links to the same file. It may
+/// be in use by another brain, and no tool may run on it to ask.
+#[test]
+fn a_block_a_copy_reads_through_a_link_is_left_unless_the_copy_names_this_install() {
+    for (name, server, left) in [
+        (".codex-old", Some("/another/brain"), true),
+        (".codex-saved", Some("/another/brain"), true),
+        (".codex-old", None, true),
+        (".codex-old", Some("this install"), false),
+    ] {
+        let (p, _) = person(false);
+        let shared = p.user().join("dotfiles/AGENTS.md");
+        put(&shared, "mine\n");
+        let copy = p.user().join(name);
+        fs::create_dir(&copy).unwrap();
+        for folder in [&p.user().join(".codex"), &copy] {
+            symlink(&shared, folder.join("AGENTS.md")).unwrap();
+        }
+        connected(&p, None);
+        match server {
+            Some("this install") => {
+                fs::copy(
+                    p.user().join(".codex/config.toml"),
+                    copy.join("config.toml"),
+                )
+                .unwrap();
+            }
+            Some(server) => put(&copy.join("config.toml"), server),
+            None => {}
+        }
+        let codex = p.tools.path().join("codex");
+        let works = fs::read_to_string(&codex).unwrap();
+        let ran = p.tools.path().join("ran-on-the-copy");
+        let notes = format!(
+            "#!/bin/sh\n[ \"$CODEX_HOME\" != '{}' ] || echo \"$@\" >> '{}'\n",
+            copy.display(),
+            ran.display()
+        );
+        fs::write(&codex, works.replacen("#!/bin/sh\n", &notes, 1)).unwrap();
+        let with = fs::read_to_string(&shared).unwrap();
+        assert!(with.contains("brain:begin"));
+        let before = tree(&copy, &[]);
+
+        let out = uninstalled(&p, None);
+        let case = format!("{name}, {server:?}: {}", said(&out));
+        assert!(out.status.success(), "{case}");
+        assert!(!ran.exists(), "a tool ran on {case}");
+        assert!(!p.user().join(".codex/config.toml").exists(), "{case}");
+        let why = format!(
+            "Codex in {} reads the same file, and its settings do not name this brain",
+            copy.display()
+        );
+        assert_eq!(said(&out).contains(&why), left, "{case}");
+        let now = fs::read_to_string(&shared).unwrap();
+        assert_eq!(now, if left { &with } else { "mine\n" }, "{case}");
+        if left {
+            assert_eq!(tree(&copy, &[]), before, "{case}");
+        }
+
+        // Named by the shell it is a folder like any other, and is asked about.
+        if server == Some("/another/brain") {
+            let out = uninstalled(&p, Some([".claude", name]));
+            assert!(ran.exists(), "{name}: {}", said(&out));
+        }
+    }
+}

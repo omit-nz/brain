@@ -159,27 +159,34 @@ pub(super) fn copies(dirs: &Dirs, home: &Path, places: [&[Place]; 2]) -> Vec<Pat
 }
 
 /// The other Codex folders, of `places` and beside the default, whose AGENTS.md is the very file
-/// `at` has, as a link makes it.
-pub(super) fn sharing_agents(home: &Path, places: &[Place], at: &Place) -> Vec<Place> {
+/// `at` has, as a link makes it, each with whether it is one brain knows only by its files: its
+/// name says it is a copy, so no tool may run on it, and they do not name this install. A copy
+/// whose files do is left out: it gives the block up with the rest.
+pub(super) fn sharing_agents(
+    dirs: &Dirs,
+    home: &Path,
+    places: &[Place],
+    at: &Place,
+) -> Vec<(Place, bool)> {
     let file = |folder: &Path| folder.join("AGENTS.md").canonicalize().ok();
     let Some(shared) = file(&at.folder) else {
         return Vec::new();
     };
-    let beside = siblings(&home.join(".codex"))
-        .into_iter()
-        .filter(|(_, copy)| !copy)
-        .map(|(folder, _)| folder);
-    let mut found: Vec<Place> = Vec::new();
-    for folder in places.iter().map(|p| p.folder.clone()).chain(beside) {
+    // One of `places` is asked about whatever its name says, so those come first.
+    let listed = places.iter().map(|p| (p.folder.clone(), false));
+    let mut found: Vec<(Place, bool)> = Vec::new();
+    for (folder, copy) in listed.chain(siblings(&home.join(".codex"))) {
         if !at.is(&folder)
-            && !found.iter().any(|p| p.is(&folder))
+            && !found.iter().any(|(p, _)| p.is(&folder))
             && file(&folder).as_ref() == Some(&shared)
+            && !(copy && names_install(&folder, &CODEX_KEPT, dirs))
         {
-            found.push(Place {
+            let place = Place {
                 folder,
                 variable: CODEX,
                 named: true,
-            });
+            };
+            found.push((place, copy));
         }
     }
     found
