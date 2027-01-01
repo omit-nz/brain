@@ -3,9 +3,6 @@
 //! whether a reviewed week is opened again). `brain hours on` asks the same window the daemon
 //! does; an agent has no door to a yes.
 
-use std::io;
-use std::sync::mpsc::{self, Receiver, TryRecvError};
-
 use anyhow::{Context, bail};
 use brain_hours::{Hours, Put, Switch, Week};
 use brain_index::store::Updating;
@@ -16,6 +13,7 @@ use jiff::tz::TimeZone;
 use serde_json::{Value, json};
 
 use crate::config::Config;
+use crate::open_window::OpenWindow;
 use crate::{hours_bridge, sessions};
 
 const TITLE: &str = "brain";
@@ -287,14 +285,14 @@ enum Asked {
 /// The daemon's look at hours' windows, once a turn; it never waits.
 #[derive(Default)]
 pub struct Turn {
-    asking: Option<(Asked, Receiver<io::Result<Answer>>)>,
+    asking: Option<(Asked, OpenWindow)>,
     /// A window failed to open; none is tried again until the daemon restarts.
     no_window: bool,
 }
 
 impl Turn {
-    pub fn is_asking(&self) -> bool {
-        self.asking.is_some()
+    pub fn is_asking(&mut self) -> bool {
+        self.asking.as_mut().is_some_and(|(_, w)| w.is_open())
     }
 
     /// Takes the open window's answer, or opens the next one: a reviewed week asked to be opened
@@ -311,10 +309,10 @@ impl Turn {
             Err(e) if e.is::<Updating>() => return Ok(()),
             Err(e) => return Err(e),
         };
-        if let Some((asked, answer)) = self.asking.take() {
-            match answer.try_recv() {
-                Err(TryRecvError::Empty) => self.asking = Some((asked, answer)),
-                Ok(Ok(answer)) => {
+        if let Some((asked, mut window)) = self.asking.take() {
+            match window.take_answer() {
+                None => self.asking = Some((asked, window)),
+                Some(Some(Ok(answer))) => {
                     let yes = answer == Answer::Yes;
                     match asked {
                         Asked::Switch => {
@@ -323,9 +321,9 @@ impl Turn {
                         Asked::Reopen(week) => hours.reopen_answer(week, yes)?,
                     }
                 }
-                failed => {
+                Some(failed) => {
                     self.no_window = true;
-                    if let Ok(Err(e)) = failed {
+                    if let Some(Err(e)) = failed {
                         return Err(e).context("hours: the window did not open");
                     }
                 }
@@ -342,15 +340,14 @@ impl Turn {
         } else {
             return Ok(());
         };
-        let (tx, answer) = mpsc::channel();
-        std::thread::spawn(move || {
-            let _ = tx.send(dialog::ask(&Ask::Confirm {
+        let window = OpenWindow::open(move || {
+            dialog::ask(&Ask::Confirm {
                 title: TITLE,
                 text: &text,
                 yes,
-            }));
+            })
         });
-        self.asking = Some((asked, answer));
+        self.asking = Some((asked, window));
         Ok(())
     }
 }

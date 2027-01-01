@@ -757,12 +757,19 @@ fn request_left(h: &Home) -> bool {
     h.home.path().join("data/requests/names").is_file()
 }
 
+/// Gives `h` a list that held two names at its last check, and holds one now.
+pub(crate) fn name_goes(h: &Home) {
+    listed(h, "Zorblat Widgets\nQuill Vantor\n");
+    let clients = h.home.path().join("clients");
+    toml(h, &files(&clients.join("*").join("names.txt")));
+    answers(&check(h, &[], "a job"), 0, "clean\n");
+    listed(h, "Quill Vantor\n");
+}
+
 /// A home whose list held two names at its last check, and holds one now.
 fn one_gone() -> Home {
     let h = home();
-    listed(&h, "Zorblat Widgets\nQuill Vantor\n");
-    answers(&check(&h, &[], "a job"), 0, "clean\n");
-    listed(&h, "Quill Vantor\n");
+    name_goes(&h);
     h
 }
 

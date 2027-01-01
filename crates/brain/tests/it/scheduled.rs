@@ -391,26 +391,13 @@ fn reads(h: &Home, room: &str, reader: &str, now: &str) {
     );
 }
 
-/// A `room watch --once` that must print within the limit: what it printed.
+/// What a `room watch --once` printed. One that never ends is ended by the runner.
 fn watch_once(h: &Home, args: &[&str]) -> String {
     let mut all = vec!["room", "watch", "--once"];
     all.extend_from_slice(args);
     let mut c = h.command();
-    c.current_dir(h.vault.path())
-        .env("TZ", UTC)
-        .args(&all)
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
-    let mut child = c.spawn().unwrap();
-    let start = std::time::Instant::now();
-    while child.try_wait().unwrap().is_none() {
-        if start.elapsed() > std::time::Duration::from_secs(20) {
-            let _ = child.kill();
-            panic!("brain {all:?} printed nothing");
-        }
-        std::thread::sleep(std::time::Duration::from_millis(50));
-    }
-    let out = child.wait_with_output().unwrap();
+    c.current_dir(h.vault.path()).env("TZ", UTC).args(&all);
+    let out = c.output().unwrap();
     assert!(
         out.status.success(),
         "{}",

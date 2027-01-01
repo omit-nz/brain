@@ -7,6 +7,8 @@ use std::process::Command;
 
 use zeroize::Zeroizing;
 
+use crate::debug;
+
 const OSASCRIPT: &str = "/usr/bin/osascript";
 
 /// Separates the words of a window in the file `osascript` reads them from.
@@ -102,6 +104,159 @@ fn none_in_tests() -> bool {
 /// Whether `ask` has anything to open: a window, or the program in its place.
 pub fn can_ask() -> bool {
     !none_in_tests() && (supported() || stand_in().is_some())
+}
+
+/// What this computer has to show a window on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Screen {
+    Has,
+    Without,
+    Unknown,
+}
+
+/// What a framebuffer says of itself only once a panel or a monitor is on it.
+#[cfg(any(target_os = "macos", all(test, unix)))]
+const OF_A_PANEL: [&str; 5] = [
+    "DisplayWidth",
+    "DisplayHeight",
+    "DisplayAttributes",
+    "DPTimingModeId",
+    "EDID UUID",
+];
+
+/// The entries of an `ioreg` list, each the properties it lists.
+#[cfg(any(target_os = "macos", all(test, unix)))]
+fn entries(listed: &str) -> Vec<Vec<(&str, &str)>> {
+    let mut entries: Vec<Vec<(&str, &str)>> = Vec::new();
+    for line in listed.lines() {
+        let line = line.trim_start_matches([' ', '|']);
+        if line.starts_with("+-o ") {
+            entries.push(Vec::new());
+        } else if let (Some(entry), Some((key, value))) =
+            (entries.last_mut(), line.split_once(" = "))
+        {
+            entry.push((key.trim_matches('"'), value));
+        }
+    }
+    entries
+}
+
+#[cfg(any(target_os = "macos", all(test, unix)))]
+fn says<'a>(entry: &[(&str, &'a str)], key: &str) -> Option<&'a str> {
+    entry.iter().find(|(k, _)| *k == key).map(|(_, v)| *v)
+}
+
+/// Reads `ioreg`'s list of the framebuffers, one for each built-in panel and each port. Only a
+/// list in which every one is empty can mean there is no screen; a sleeping panel or a closed
+/// laptop is not empty.
+#[cfg(any(target_os = "macos", all(test, unix)))]
+fn read_framebuffers(listed: &str) -> Screen {
+    let framebuffers = entries(listed);
+    let mut read = !framebuffers.is_empty();
+    for framebuffer in &framebuffers {
+        match says(framebuffer, "NormalModeEnable") {
+            Some("No")
+                if says(framebuffer, "external") == Some("Yes")
+                    && OF_A_PANEL
+                        .iter()
+                        .all(|key| says(framebuffer, key).is_none()) => {}
+            Some(_) => return Screen::Has,
+            None => read = false,
+        }
+    }
+    if read {
+        Screen::Without
+    } else {
+        Screen::Unknown
+    }
+}
+
+/// Reads `ioreg`'s list of the ports. A port that can carry video has to say itself that none is
+/// on it: a sandbox can hide what a port says, never have it say something else.
+#[cfg(any(target_os = "macos", all(test, unix)))]
+fn read_ports(listed: &str) -> Screen {
+    let video = "\"DisplayPort\"";
+    let mut video_ports = 0;
+    let mut read = true;
+    for port in entries(listed) {
+        let Some(supported) = says(&port, "TransportsSupported") else {
+            read = false;
+            continue;
+        };
+        if !supported.contains(video) {
+            continue;
+        }
+        video_ports += 1;
+        match (
+            says(&port, "ConnectionActive"),
+            says(&port, "TransportsActive"),
+        ) {
+            (_, Some(active)) if active.contains(video) => return Screen::Has,
+            (Some("No"), Some(_)) => {}
+            // Something else is on it, such as a drive.
+            (Some(_), Some(active)) if active != "()" => {}
+            _ => read = false,
+        }
+    }
+    if read && video_ports > 0 {
+        Screen::Without
+    } else {
+        Screen::Unknown
+    }
+}
+
+/// What the registry's lists say there is, where `list` gives the entries of a class. There is no
+/// screen only where the framebuffers and the ports both say so.
+#[cfg(any(target_os = "macos", all(test, unix)))]
+fn read_screens(list: impl Fn(&str) -> Option<String>) -> Screen {
+    let read = |class, reads: fn(&str) -> Screen| {
+        list(class).map_or(Screen::Unknown, |listed| reads(&listed))
+    };
+    match read("IOMobileFramebuffer", read_framebuffers) {
+        Screen::Without => read("IOPort", read_ports),
+        other => other,
+    }
+}
+
+/// Asked of the hardware registry, which reads the same to a command and the daemon: over SSH,
+/// from launchd, and where the window server cannot be reached.
+#[cfg(target_os = "macos")]
+fn hardware() -> Screen {
+    read_screens(|class| {
+        let out = Command::new("/usr/sbin/ioreg")
+            .args(["-r", "-c", class, "-d", "1", "-w", "0"])
+            .env_clear()
+            .output()
+            .ok()?;
+        out.status
+            .success()
+            .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+    })
+}
+
+#[cfg(not(target_os = "macos"))]
+fn hardware() -> Screen {
+    Screen::Without
+}
+
+/// What there is to show a window on. A debug build's stand-in window has a screen, unless
+/// `BRAIN_TEST_SCREEN` says `without` or `unknown`.
+pub fn screen() -> Screen {
+    match debug::var("BRAIN_TEST_SCREEN")
+        .as_deref()
+        .and_then(|said| said.to_str())
+    {
+        Some("without") => Screen::Without,
+        Some("unknown") => Screen::Unknown,
+        _ if test_dialog().is_some() => Screen::Has,
+        _ => hardware(),
+    }
+}
+
+/// Whether a window may be seen: `can_ask`, and no sure word that there is no screen. Where this
+/// holds, a typed yes does not count.
+pub fn can_show() -> bool {
+    can_ask() && screen() != Screen::Without
 }
 
 /// A window of words is not the file builder's: the recovery kit and a code are in no file and no
@@ -245,6 +400,112 @@ pub fn zenity_window(ask: &Ask<'_>) -> Window {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    /// A framebuffer as `ioreg` lists one.
+    fn port(properties: &[&str]) -> String {
+        let lines: String = properties.iter().map(|p| format!("      {p}\n")).collect();
+        format!(
+            "+-o IOMobileFramebufferShim  <class IOMobileFramebufferShim>\n    {{\n{lines}    }}\n\n"
+        )
+    }
+
+    #[test]
+    fn only_a_list_of_empty_ports_says_there_is_no_screen() {
+        let empty = port(&["\"external\" = Yes", "\"NormalModeEnable\" = No"]);
+        let panel = port(&["\"NormalModeEnable\" = Yes", "\"DisplayWidth\" = 3024"]);
+        let dozing = port(&["\"NormalModeEnable\" = No"]);
+        let monitor = port(&["\"external\" = Yes", "\"NormalModeEnable\" = Yes"]);
+        assert_eq!(read_framebuffers(&empty.repeat(2)), Screen::Without);
+        for there in [&panel, &dozing, &monitor] {
+            assert_eq!(
+                read_framebuffers(&format!("{empty}{there}")),
+                Screen::Has,
+                "{there}"
+            );
+        }
+        // A monitor that is off or asleep still tells of itself.
+        for key in OF_A_PANEL {
+            let asleep = port(&[
+                "\"external\" = Yes",
+                "\"NormalModeEnable\" = No",
+                &format!("\"{key}\" = 1"),
+            ]);
+            assert_eq!(read_framebuffers(&asleep), Screen::Has, "{key}");
+        }
+    }
+
+    #[test]
+    fn a_registry_that_will_not_say_is_not_no_screen() {
+        let empty = port(&["\"external\" = Yes", "\"NormalModeEnable\" = No"]);
+        let hidden = port(&[]);
+        assert_eq!(read_framebuffers(""), Screen::Unknown);
+        assert_eq!(read_framebuffers(&hidden.repeat(3)), Screen::Unknown);
+        assert_eq!(
+            read_framebuffers(&format!("{empty}{hidden}")),
+            Screen::Unknown
+        );
+    }
+
+    const VIDEO: &str = "\"TransportsSupported\" = (\"CC\",\"USB2\",\"DisplayPort\")";
+    const IDLE: [&str; 3] = [
+        VIDEO,
+        "\"ConnectionActive\" = No",
+        "\"TransportsActive\" = ()",
+    ];
+
+    /// The registry of a Mac whose framebuffers are all empty and whose ports are `ports`.
+    fn with_ports(ports: &str) -> Screen {
+        let empty = port(&["\"external\" = Yes", "\"NormalModeEnable\" = No"]);
+        read_screens(|class| {
+            Some(match class {
+                "IOMobileFramebuffer" => empty.clone(),
+                _ => ports.to_string(),
+            })
+        })
+    }
+
+    /// A sandbox that hides only what a framebuffer says of a monitor leaves it looking empty;
+    /// the port it is on does not.
+    #[test]
+    fn a_monitor_whose_framebuffer_looks_empty_is_still_on_its_port() {
+        let monitor = port(&[
+            VIDEO,
+            "\"ConnectionActive\" = Yes",
+            "\"TransportsActive\" = (\"CC\",\"DisplayPort\")",
+        ]);
+        assert_eq!(with_ports(&(port(&IDLE) + &monitor)), Screen::Has);
+    }
+
+    #[test]
+    fn there_is_no_screen_only_where_every_video_port_says_it_is_empty() {
+        let other = port(&["\"TransportsSupported\" = (\"USB2\",\"USB3\")"]);
+        let drive = port(&[
+            VIDEO,
+            "\"ConnectionActive\" = Yes",
+            "\"TransportsActive\" = (\"CC\",\"USB3\")",
+        ]);
+        let screenless = port(&IDLE) + &other + &drive;
+        assert_eq!(with_ports(&screenless), Screen::Without);
+        // Whatever one port keeps back, brain cannot tell.
+        for kept in 0..IDLE.len() {
+            let mut says = IDLE.to_vec();
+            says.remove(kept);
+            assert_eq!(
+                with_ports(&(screenless.clone() + &port(&says))),
+                Screen::Unknown,
+                "{says:?}"
+            );
+        }
+        let silent = port(&[
+            VIDEO,
+            "\"ConnectionActive\" = Yes",
+            "\"TransportsActive\" = ()",
+        ]);
+        for unsure in ["", &other, &silent] {
+            assert_eq!(with_ports(unsure), Screen::Unknown, "{unsure}");
+        }
+        assert_eq!(read_screens(|_| None), Screen::Unknown);
+    }
 
     /// A window left unanswered gives up after 300 seconds; osascript then says -128, as for a
     /// close, and that is a no, never a yes or an error.

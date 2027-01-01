@@ -2304,6 +2304,8 @@ fn the_listener_scan_catches_a_bind_off_loopback() {
 const DEBUG_ONLY: &[&str] = &[
     "BRAIN_BROWSER",
     "BRAIN_OPEN_WAIT_MS",
+    "BRAIN_TEST_CLOCK_FILE",
+    "BRAIN_TEST_SCREEN",
     "BRAIN_TEST_NO_LISTEN",
 ];
 const DEBUG_RS: &str = "crates/brain-platform/src/debug.rs";

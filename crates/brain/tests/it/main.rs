@@ -17,6 +17,7 @@ mod open;
 // Extensions in the tests are shell scripts.
 #[cfg(unix)]
 mod extension;
+mod fence_loss;
 mod filters;
 mod follow;
 mod gaps;

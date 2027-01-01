@@ -4,9 +4,8 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::{self, ErrorKind};
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 use anyhow::Context;
 use brain_index::sessions::project_under;
@@ -25,6 +24,7 @@ use serde_json::json;
 
 use crate::config::Config;
 use crate::import::trim_facts;
+use crate::open_window::OpenWindow;
 use crate::sessions::left_out;
 
 /// The person's answer. A file of its own, so a release that cannot read it changes no index.
@@ -370,7 +370,7 @@ fn any_to_move(dirs: &Dirs, followed: &Path) -> anyhow::Result<bool> {
 /// The window open about trimming, and the followed folder it asks for.
 struct Asking {
     folder: PathBuf,
-    answer: Receiver<io::Result<Answer>>,
+    window: OpenWindow,
 }
 
 /// The daemon's side of trimming.
@@ -382,8 +382,8 @@ pub struct Trimmer {
 }
 
 impl Trimmer {
-    pub fn is_asking(&self) -> bool {
-        self.asking.is_some()
+    pub fn is_asking(&mut self) -> bool {
+        self.asking.as_mut().is_some_and(|a| a.window.is_open())
     }
 
     /// One look, which never waits: the open window's answer, then a pass where there is a yes,
@@ -395,27 +395,29 @@ impl Trimmer {
         another_window: bool,
     ) -> anyhow::Result<Option<String>> {
         let Some(followed) = Config::load(dirs)?.memory.projects else {
+            // Nothing to ask about any more: an answered window must not hold the others back.
+            self.asking.take_if(|a| !a.window.is_open());
             return Ok(None);
         };
         let Some(_held) = Lock::try_acquire(&dirs.data.join(LOCK))? else {
             return Ok(None);
         };
         let mut state = State::read(dirs)?;
-        if let Some(asking) = self.asking.take() {
-            match asking.answer.try_recv() {
-                Err(TryRecvError::Empty) => self.asking = Some(asking),
+        if let Some(mut asking) = self.asking.take() {
+            match asking.window.take_answer() {
+                None => self.asking = Some(asking),
                 // A yes that comes after a typed off or undo changes nothing.
-                Ok(Ok(Answer::Yes)) if state.on != Some(false) => {
+                Some(Some(Ok(Answer::Yes))) if state.on != Some(false) => {
                     state.on = Some(true);
                     state.folder = Some(asking.folder);
                     state.save(dirs)?;
                 }
-                Ok(Ok(_)) => {}
-                failed => {
+                Some(Some(Ok(_))) => {}
+                Some(failed) => {
                     self.no_window = true;
                     state.asked_at = None;
                     state.save(dirs)?;
-                    if let Ok(Err(e)) = failed {
+                    if let Some(Err(e)) = failed {
                         return Err(e).context("the question's window did not open");
                     }
                 }
@@ -437,17 +439,16 @@ impl Trimmer {
         {
             state.asked_at = Some(now);
             state.save(dirs)?;
-            let (tx, answer) = mpsc::channel();
-            std::thread::spawn(move || {
-                let _ = tx.send(dialog::ask(&Ask::Confirm {
+            let window = OpenWindow::open(|| {
+                dialog::ask(&Ask::Confirm {
                     title: TITLE,
                     text: QUESTION,
                     yes: YES,
-                }));
+                })
             });
             self.asking = Some(Asking {
                 folder: followed,
-                answer,
+                window,
             });
         }
         Ok(None)

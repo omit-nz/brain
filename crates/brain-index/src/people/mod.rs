@@ -4,5 +4,8 @@
 mod consent;
 mod name;
 
-pub use consent::{Scope, Source, Unknown, Verdict, acknowledge_loss, may_record, note_decline};
+pub use consent::{
+    Scope, Source, Unknown, Verdict, acknowledge_loss, acknowledge_loss_shown, loss_waiting,
+    may_record, note_decline,
+};
 pub use name::{Name, fold_chars};
