@@ -472,17 +472,54 @@ jobs:
           cargo-nextest nextest run --archive-file "$RUNNER_TEMP/tests/team-sync.tar.zst" --extract-to . --extract-overwrite \
             --partition "slice:$((${{ strategy.job-index }} + 1))/${{ strategy.job-total }}"
 
-  # The required check. It always runs, because GitHub counts a skipped one as passed, and a shard that
-  # failed, was cancelled or was skipped is no success. rerun-unacquired.sh and
+  # The brain linux-build built, started on a data folder that 0.14.1, the last release made from a line
+  # of its own, left: main must open what installs already hold. That release is downloaded and checked
+  # against its SHA-256. On a push whose tests the queue passed it starts too, with nothing to run, as
+  # the shards do: linux-build then uploads no brain, and the queue ran this on the same commit.
+  upgrade:
+    needs: linux-build
+    runs-on: ubuntu-24.04
+    env:
+      LL_MODELS_DIR: ${{ github.workspace }}/.model-cache/models
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      # The copy the test job saves on main.
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: .model-cache
+          key: ll-core-models-0.2.3-bge-small-${{ hashFiles('scripts/fetch-models.sh', 'crates/brain-index/build.rs') }}
+          restore-keys: ll-core-models-0.2.3-bge-small
+      - name: Models
+        run: scripts/fetch-models.sh "$LL_MODELS_DIR"
+      - name: ONNX Runtime
+        if: needs.linux-build.outputs.proved != 'true'
+        run: |
+          lib=$(scripts/fetch-ort.sh x86_64-unknown-linux-gnu "$RUNNER_TEMP/ort")
+          echo "ORT_DYLIB_PATH=$lib" >>"$GITHUB_ENV"
+      - if: needs.linux-build.outputs.proved != 'true'
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: linux-tests
+          path: ${{ runner.temp }}/tests
+      # The default build's archive holds brain too, for the tests that start it. The other archive's
+      # brain has team sync in it, which no release ships.
+      - if: needs.linux-build.outputs.proved != 'true'
+        run: tar --zstd -xf "$RUNNER_TEMP/tests/default.tar.zst" -C "$RUNNER_TEMP" target/debug/brain
+      - name: Start it on the data folder 0.14.1 made
+        if: needs.linux-build.outputs.proved != 'true'
+        run: bash scripts/upgrade-check.sh v0.14.1 "$RUNNER_TEMP/target/debug/brain"
+
+  # The required check. It always runs, because GitHub counts a skipped one as passed, and a shard or an
+  # upgrade that failed, was cancelled or was skipped is no success. rerun-unacquired.sh and
   # requeue-unacquired.sh know it by its name and its step's.
   linux:
     name: test (ubuntu-24.04)
-    needs: [linux-build, linux-shard]
+    needs: [linux-build, linux-shard, upgrade]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     steps:
       - name: Every Linux shard passed
-        run: test "${{ needs.linux-build.result }} ${{ needs.linux-shard.result }}" = "success success"
+        run: test "${{ needs.linux-build.result }} ${{ needs.linux-shard.result }} ${{ needs.upgrade.result }}" = "success success success"
 
   # The macOS test. GitHub often never gives it a runner, so it has a second try, below. On a draft it is
   # skipped, under a name that is no required check. The matrix of one gives the steps the system they ask for,
