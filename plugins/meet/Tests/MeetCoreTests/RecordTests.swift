@@ -547,27 +547,6 @@ func aCommandExpiresOnlyWrittenUpSound(_ arguments: [String], _ kept: [String]) 
     #expect(terminal.said.contains("Delete 2 recordings, 1 never written up? [y/N] "))
 }
 
-/// A run killed while telling voices apart leaves the diariser's copy of the call behind.
-@Test func theDiarisersLeftCopyIsDeleted() async throws {
-    let folders = try Folders()
-    let clock = Clock()
-    let left = folders.env.temp.appendingPathComponent("fluidaudio-streaming-left.raw")
-    let inUse = folders.env.temp.appendingPathComponent("fluidaudio-streaming-writing.raw")
-    let other = folders.env.temp.appendingPathComponent("another.raw")
-    for (file, age) in [(left, 7200.0), (inUse, 60.0), (other, 7200.0)] {
-        try Data("synthetic".utf8).write(to: file)
-        try FileManager.default.setAttributes([.modificationDate: clock.now() - age], ofItemAtPath: file.path)
-    }
-    _ = await run(folders, FakeTerminal(interactive: false), FakeCapture(), FakeFinisher(), clock: clock)
-    #expect(!FileManager.default.fileExists(atPath: left.path))
-    #expect(FileManager.default.fileExists(atPath: inUse.path))
-    #expect(FileManager.default.fileExists(atPath: other.path))
-    // The person asked for the sound to go, however fresh the copy.
-    #expect(await drop(env: folders.env, terminal: FakeTerminal()) == 0)
-    #expect(!FileManager.default.fileExists(atPath: inUse.path))
-    #expect(FileManager.default.fileExists(atPath: other.path))
-}
-
 /// It is marked already, so there is nothing to save and nothing to fail.
 @Test func writingACallAgainLeavesItsMarkAlone() async throws {
     let folders = try Folders()

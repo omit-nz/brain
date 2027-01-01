@@ -5,14 +5,11 @@ public struct Env: Sendable {
     public let notes: URL
     public let work: URL
     public let me: String
-    /// Where the diariser puts its copy of a call.
-    public let temp: URL
 
-    public init(notes: URL, work: URL, me: String, temp: URL = FileManager.default.temporaryDirectory) {
+    public init(notes: URL, work: URL, me: String) {
         self.notes = notes
         self.work = work
         self.me = me
-        self.temp = temp
     }
 
     public static func from(_ variables: [String: String]) -> Env? {
@@ -98,8 +95,6 @@ public func expire(before arguments: [String], _ env: Env, now: Date, terminal: 
 
 /// Removes the audio of a call once it is seven days old.
 func expire(_ env: Env, now: Date, terminal: Terminal, writtenOnly: Bool = false) {
-    // One written to within the hour may belong to a write-up that is running.
-    clearDiariserCopies(env.temp, before: now - 3600)
     let spared = writtenOnly ? Set(unfinished(in: env.work)) : []
     for folder in recordings(in: env.work) where !spared.contains(folder) {
         // A session that cannot be read still ages, by its folder.
@@ -111,19 +106,6 @@ func expire(_ env: Env, now: Date, terminal: Terminal, writtenOnly: Bool = false
             } catch {
                 terminal.say("brain meet could not delete a recording older than seven days: \(error.localizedDescription)")
             }
-        }
-    }
-}
-
-/// The diariser works from its own copy of a call and removes it when it returns. A run killed in
-/// between leaves the copy behind.
-func clearDiariserCopies(_ temp: URL, before: Date) {
-    let names = (try? FileManager.default.contentsOfDirectory(atPath: temp.path)) ?? []
-    for name in names where name.hasPrefix("fluidaudio-streaming-") && name.hasSuffix(".raw") {
-        let copy = temp.appendingPathComponent(name)
-        let written = (try? FileManager.default.attributesOfItem(atPath: copy.path))?[.modificationDate] as? Date
-        if let written, written < before {
-            try? FileManager.default.removeItem(at: copy)
         }
     }
 }

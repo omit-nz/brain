@@ -213,7 +213,6 @@ public func drop(env: Env, terminal: Terminal) async -> Int32 {
         terminal.say("Nothing was deleted.")
         return 0
     }
-    clearDiariserCopies(env.temp, before: .distantFuture)
     var dropped = 0
     for folder in folders {
         do {

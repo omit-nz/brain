@@ -45,7 +45,9 @@ struct FluidDiariser: Diariser {
     func turns(_ audio: URL) async throws -> [Turn] {
         let result: DiarizationResult
         do {
-            result = try await quietly { try await OfflineDiarizerManager().process(audio) }
+            // Samples in memory: given a file, the library works from a copy in the temp folder, which
+            // a killed run leaves behind.
+            result = try await quietly { try await OfflineDiarizerManager().process(audio: AudioConverter().resampleAudioFile(audio)) }
         } catch OfflineDiarizationError.noSpeechDetected {
             return []
         }
