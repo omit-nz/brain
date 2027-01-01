@@ -5,6 +5,7 @@ use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, bail, ensure};
+use brain_index::db::Newer;
 use brain_index::store::{Store, Updating};
 use brain_index::vaults::{Doubt, Recognised};
 use brain_note::{Entry, Layout, Note, Vault, mark};
@@ -113,9 +114,9 @@ pub fn run(dirs: &Dirs, clock: &dyn Clock, args: SetupArgs) -> anyhow::Result<()
     let recorded = take_folder(dirs, clock.now(), &root, true, configured.as_deref())?;
     // What an earlier release recorded is taken up before anything is asked, so each question
     // shows the choice that stands and no default is written over it. A folder the upgrade refuses
-    // stops here, and a damaged record is mended. `take_folder` did it unless the record is still
-    // to be made from the notes.
-    if sessions::recorded(dirs).is_err()
+    // stops here, and a damaged record is mended; one of a newer brain is not this one's to mend.
+    // `take_folder` did it unless the record is still to be made from the notes.
+    if sessions::recorded(dirs).is_err_and(|e| !e.is::<Newer>())
         && let Some(_writer) = Lock::try_acquire(&writer_lock(dirs))?
     {
         crate::daemon::writer_index(dirs, &make_vault(&root)?, clock.now())?;
@@ -568,7 +569,9 @@ pub(crate) fn take_folder(
     let other = configured.is_some_and(|old| resolved(root) != resolved(old));
     // Else a folder that moved since reads as one brain has no record of.
     let mut updated = false;
-    if let Err(e) = sessions::recorded(dirs) {
+    if let Err(e) = sessions::recorded(dirs)
+        && !e.is::<Newer>()
+    {
         if let Some(_writer) = Lock::try_acquire(&writer_lock(dirs))? {
             crate::daemon::writer_record(dirs, now)?;
             // Not where it is still to be made from the notes.

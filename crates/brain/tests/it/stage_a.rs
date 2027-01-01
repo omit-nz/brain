@@ -395,6 +395,31 @@ fn a_setup_with_a_choice_mends_a_damaged_record_and_keeps_the_choice() {
     }
 }
 
+/// A record of a newer brain is not damaged: setup starts no writer over it, and says that the
+/// choice was not taken and what to do.
+#[test]
+fn a_setup_with_a_choice_over_a_newer_record_says_to_update() {
+    let h = configured();
+    let brain = data(&h).join(files::BRAIN);
+    Connection::open(&brain)
+        .unwrap()
+        .execute_batch(
+            "INSERT INTO schema_migrations
+             SELECT namespace, '9999_later', applied_at FROM schema_migrations
+             WHERE namespace = 'sessions' LIMIT 1",
+        )
+        .unwrap();
+
+    let out = super::setup::setup(&h, &["--sessions", "off"], "");
+
+    let why = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{why}");
+    for words in ["your choices were not taken", "update brain"] {
+        assert!(why.contains(words), "{why}");
+    }
+    assert!(copies::set_aside(&data(&h), files::BRAIN).is_empty());
+}
+
 /// By the time the choices are written the record may have moved with the folder, so a setup that
 /// stops there does not say that nothing was taken.
 #[test]
