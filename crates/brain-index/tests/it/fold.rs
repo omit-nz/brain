@@ -948,6 +948,32 @@ fn a_06_folder_keeps_its_store_and_activity() {
     assert_eq!(dump(&copy, "SELECT * FROM gaps"), Vec::<String>::new());
 }
 
+/// A folder from before the store has its `brain.db` made from the index, then its other records
+/// folded in: a run cut between the two leaves the rest to the next, which drops none of it.
+#[test]
+fn a_06_folder_cut_once_its_store_is_made_is_finished_by_the_next_run() {
+    let f = Fixture::new();
+    crate::upgrade::old_brain(&f, &[("a.md", "alpha\n"), ("b.md", "beta\n")]);
+    drop(old(&f, "activity.db", 2));
+    crate::upgrade::cut(&f, "store-renamed");
+    let there = |name: &str| f.data.path().join(name).exists();
+    assert!(there(files::BRAIN) && there(files::OLD_INDEX));
+    assert!(!there(files::BRAIN_MADE), "a door may write before the end");
+    let notes = dump(&brain_db(&f), "SELECT id, path FROM notes");
+    assert_eq!(notes.len(), 2);
+    assert!(column(&brain_db(&f), "SELECT query FROM gaps").is_empty());
+
+    upgrade::ready(f.data.path(), &f.vault(), now()).unwrap();
+
+    let brain = brain_db(&f);
+    assert_eq!(column(&brain, "SELECT query FROM gaps"), ["why"]);
+    assert_eq!(dump(&brain, "SELECT id, path FROM notes"), notes);
+    assert_eq!(folded(&f), ALL_FOLDED);
+    assert_eq!(f.count("SELECT count(*) FROM vectors"), 2);
+    assert!(is_stub(&f.data.path().join("activity.db")));
+    assert!(there(files::BRAIN_MADE) && !there(files::OLD_INDEX));
+}
+
 #[test]
 fn a_later_copy_never_overwrites_an_earlier_one() {
     let f = Fixture::new();
@@ -1207,7 +1233,7 @@ pub(crate) fn break_table(path: &Path, table: &str) {
 }
 
 /// Gives the database at `path` a table no fold reads and then breaks it.
-fn break_a_page(path: &Path) {
+pub(crate) fn break_a_page(path: &Path) {
     open(path)
         .execute_batch("CREATE TABLE bulk(x); INSERT INTO bulk VALUES (zeroblob(20000));")
         .unwrap();
@@ -2620,7 +2646,7 @@ fn everything(path: &Path) -> Vec<String> {
     out
 }
 
-fn is_stub(path: &Path) -> bool {
+pub(crate) fn is_stub(path: &Path) -> bool {
     let Ok(c) = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
     else {
         return false;

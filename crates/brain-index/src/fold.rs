@@ -366,7 +366,7 @@ pub(crate) const NAMES: [&str; 6] = [
 ];
 
 /// The daily copies and markers those releases kept beside them.
-const BESIDE: [&str; 4] = [
+pub(crate) const BESIDE: [&str; 4] = [
     files::COPIES,
     files::MADE,
     files::HOURS_COPIES,

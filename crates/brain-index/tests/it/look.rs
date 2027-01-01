@@ -8,9 +8,10 @@ use brain_index::db::{self, Durability};
 use brain_index::fold::{self, Legacy};
 use brain_index::store::Updating;
 use brain_index::upgrade::ready;
-use brain_index::{files, sessions};
+use brain_index::{files, look, sessions};
 use rusqlite::Connection;
 
+use crate::fold::{break_a_page, column};
 use crate::{Fixture, now};
 
 const RECORDS: [Legacy<'static>; 3] = [fold::STORE, fold::TRANSCRIPTS, fold::ACTIVITY];
@@ -133,6 +134,138 @@ fn a_folder_with_a_fault_is_refused_by_name_and_left_as_it_was() {
     }
 }
 
+/// The names in `f`'s data folder, logs with them.
+fn every_name(f: &Fixture) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(f.data.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+/// One damaged page is enough, in each record brain-index folds, with the other two whole. A
+/// release that closed its files left no log beside them, and the look leaves none either.
+#[test]
+fn a_damaged_page_in_any_record_refuses_the_folder() {
+    for damaged in &RECORDS {
+        let f = Fixture::new();
+        f.put("a.md", "alpha\n");
+        for record in &RECORDS {
+            released(&f, record);
+        }
+        break_a_page(&f.data.path().join(damaged.file));
+        for record in &RECORDS {
+            for end in ["-wal", "-shm"] {
+                let _ = fs::remove_file(f.data.path().join(format!("{}{end}", record.file)));
+            }
+        }
+        let before = (every_name(&f), snapshot(f.data.path()));
+        let err = ready(f.data.path(), &f.vault(), now()).expect_err(damaged.file);
+        let refused = err.downcast_ref::<look::Refused>().expect(damaged.file);
+        let named: Vec<(&str, &str)> = refused
+            .0
+            .iter()
+            .map(|fault| (fault.name, &*fault.file))
+            .collect();
+        assert_eq!(named, [("file-damaged", damaged.file)]);
+        let after = (every_name(&f), snapshot(f.data.path()));
+        assert_eq!(after.0, before.0, "{}", damaged.file);
+        assert_eq!(after, before, "{}", damaged.file);
+    }
+}
+
+/// A file another program holds says nothing of what is in it: the start fails with nothing
+/// changed and calls it no fault, and the next one goes on.
+#[test]
+fn a_busy_file_is_no_fault_and_the_next_start_takes_it() {
+    let f = Fixture::new();
+    f.put("a.md", "alpha\n");
+    for record in &RECORDS {
+        released(&f, record);
+    }
+    let holder = Connection::open(f.data.path().join(files::ACTIVITY)).unwrap();
+    holder
+        .execute_batch("PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE")
+        .unwrap();
+    let before = snapshot(f.data.path());
+
+    let err = ready(f.data.path(), &f.vault(), now()).unwrap_err();
+
+    assert!(!err.is::<look::Refused>(), "{err:#}");
+    assert!(
+        format!("{err:#}").contains("could not look at activity.db and has changed nothing"),
+        "{err:#}"
+    );
+    assert_eq!(snapshot(f.data.path()), before);
+    drop(holder);
+    ready(f.data.path(), &f.vault(), now()).unwrap();
+    assert_eq!(f.fts("alpha"), ["a.md"]);
+}
+
+/// What brain cannot reach is not called damaged, and nothing is made beside it.
+#[cfg(unix)]
+#[test]
+fn a_file_that_cannot_be_reached_is_no_fault() {
+    let cases: [(&str, Plant); 2] = [
+        ("a folder", |f| {
+            fs::create_dir(f.data.path().join(files::STORE)).unwrap();
+            put(f, "store.db/inside", b"x");
+        }),
+        ("a link", |f| {
+            released(f, &fold::STORE);
+            let (at, to) = (f.data.path().join(files::STORE), f.data.path().join("real"));
+            fs::rename(&at, &to).unwrap();
+            std::os::unix::fs::symlink(&to, &at).unwrap();
+        }),
+    ];
+    for (what, plant) in cases {
+        let f = Fixture::new();
+        f.put("a.md", "alpha\n");
+        plant(&f);
+        let before = snapshot(f.data.path());
+        let err = ready(f.data.path(), &f.vault(), now()).expect_err(what);
+        assert!(!err.is::<look::Refused>(), "{what}: {err:#}");
+        assert!(
+            format!("{err:#}").contains("could not look at store.db"),
+            "{what}: {err:#}"
+        );
+        assert_eq!(snapshot(f.data.path()), before, "{what}");
+    }
+}
+
+/// A mode that keeps brain from writing or reading its own file is put right, not refused.
+#[cfg(unix)]
+#[test]
+fn a_store_of_any_mode_is_made_private_and_folded() {
+    use std::os::unix::fs::PermissionsExt;
+    for mode in [0o400, 0o000] {
+        let f = Fixture::new();
+        f.put("a.md", "alpha\n");
+        released(&f, &fold::STORE);
+        sql(
+            &f,
+            files::STORE,
+            "INSERT INTO meta VALUES ('kept', 'by the old store')",
+        );
+        let store = f.data.path().join(files::STORE);
+        for end in ["-wal", "-shm"] {
+            let _ = fs::remove_file(format!("{}{end}", store.display()));
+        }
+        fs::set_permissions(&store, fs::Permissions::from_mode(mode)).unwrap();
+
+        ready(f.data.path(), &f.vault(), now()).unwrap_or_else(|e| panic!("{mode:o}: {e:#}"));
+
+        let brain = Connection::open(f.data.path().join(files::BRAIN)).unwrap();
+        let kept = column(&brain, "SELECT value FROM meta WHERE key = 'kept'");
+        assert_eq!(kept, ["by the old store"], "{mode:o}");
+        // Its stub is brain's own file, which root's leave to write any file does not hide.
+        let now = fs::metadata(&store).unwrap().permissions().mode() & 0o777;
+        assert_eq!(now, 0o600, "{mode:o}");
+        assert_eq!(f.fts("alpha"), ["a.md"], "{mode:o}");
+    }
+}
+
 #[test]
 fn a_healthy_folder_of_an_earlier_release_is_folded() {
     let cases: [(&str, Plant); 5] = [
@@ -191,6 +324,20 @@ fn folders_left_out_are_not_read_as_none_before_the_upgrade() {
         released(&f, &record);
         let err = sessions::skipped_in(f.data.path()).expect_err(record.file);
         assert!(err.is::<Updating>(), "{}: {err:#}", record.file);
+    }
+    // Nor one whose sessions and store are gone, which shows only by what stands beside them.
+    for sign in [
+        files::HOURS,
+        files::ACTIVITY,
+        files::MADE,
+        files::HOURS_MADE,
+        "work.db",
+        "work.db.unreadable-1",
+    ] {
+        let f = Fixture::new();
+        put(&f, sign, b"");
+        let err = sessions::skipped_in(f.data.path()).expect_err(sign);
+        assert!(err.is::<Updating>(), "{sign}: {err:#}");
     }
     let f = Fixture::new();
     assert!(sessions::skipped_in(f.data.path()).unwrap().is_empty());

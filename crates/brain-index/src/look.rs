@@ -11,7 +11,7 @@ use rusqlite::{Connection, ErrorCode, OptionalExtension};
 
 use crate::db;
 use crate::files;
-use crate::fold::Legacy;
+use crate::fold::{self, Legacy};
 
 /// The work graph of a release before `brain.db`, which no upgrade takes yet.
 const WORK: &str = "work.db";
@@ -84,6 +84,25 @@ pub fn faults(data: &Path, legacy: &[Legacy<'_>]) -> anyhow::Result<Vec<Fault>> 
     }
     found.extend(of_work(data)?);
     Ok(found)
+}
+
+/// Whether `data` has a record of a release before `brain.db`, or what one left beside it, by name
+/// alone: what it holds is for a writer's start to look at.
+pub(crate) fn awaits_upgrade(data: &Path) -> anyhow::Result<bool> {
+    let aside = work_aside();
+    Ok(entries(data)?.iter().any(|name| {
+        files::TRUTH
+            .iter()
+            .chain(&fold::BESIDE)
+            .chain(&[WORK, WORK_COPIES])
+            .any(|known| name == known)
+            || name.starts_with(&aside)
+    }))
+}
+
+/// What the name of a work graph set aside as unreadable starts with.
+fn work_aside() -> String {
+    format!("{WORK}.unreadable-")
 }
 
 /// What a file holds.
@@ -166,7 +185,7 @@ fn of_work(data: &Path) -> anyhow::Result<Option<Fault>> {
                     rows += nodes(&conn, &name)?;
                 }
             }
-            let aside = format!("{WORK}.unreadable-");
+            let aside = work_aside();
             let aside = entries(data)?
                 .iter()
                 .filter(|n| n.starts_with(&aside) && !n.ends_with("-wal") && !n.ends_with("-shm"))
@@ -216,7 +235,7 @@ fn read(data: &Path, file: &str) -> anyhow::Result<Held> {
     })
 }
 
-/// Reads `file` of `data` through a connection that only reads, whole: every page and every index.
+/// Reads `file` of `data` whole, every page and every index, and leaves no log of its own.
 fn read_any(data: &Path, file: &str) -> anyhow::Result<Held> {
     let path = data.join(file);
     let size = match fs::metadata(&path) {
@@ -248,7 +267,7 @@ fn read_any(data: &Path, file: &str) -> anyhow::Result<Held> {
 
 /// `None` when the file is gone or holds no table.
 fn whole(path: &Path) -> anyhow::Result<Option<Held>> {
-    let Some(conn) = db::open_read_only(path)? else {
+    let Some(conn) = db::open_to_look(path)? else {
         return Ok(None);
     };
     let said: Vec<String> = conn

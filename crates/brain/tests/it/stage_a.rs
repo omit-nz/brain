@@ -1,9 +1,10 @@
 //! What a release before `brain.db` kept of hours and verdicts, taken up by `brain init`, which
 //! runs a writer's start with every namespace.
 
+use std::fs;
 use std::path::{Path, PathBuf};
 
-use brain_index::{db, files};
+use brain_index::{copies, db, files, fold};
 use rusqlite::Connection;
 
 use crate::Home;
@@ -87,4 +88,104 @@ fn old_hours_and_verdicts_come_through_a_writers_start() {
         ),
         ["3"]
     );
+}
+
+/// Every file and folder under `dir` with what it holds, less the logs and the locks a run takes.
+fn held(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+    let mut out = Vec::new();
+    for entry in fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        if [".lock", "-wal", "-shm"].iter().any(|e| name.ends_with(e)) {
+            continue;
+        }
+        if path.is_dir() {
+            out.extend(held(&path));
+            out.push((path, Vec::new()));
+        } else {
+            let bytes = fs::read(&path).unwrap();
+            out.push((path, bytes));
+        }
+    }
+    out.sort();
+    out
+}
+
+/// Nothing may be put in the notes of a folder brain will not open: no record would know of it,
+/// and what the person left out cannot be read.
+#[test]
+fn a_memory_sync_on_a_refused_folder_writes_no_note() {
+    fn junk(data: &Path, file: &str) {
+        fs::write(data.join(file), "not a database ".repeat(400)).unwrap();
+    }
+    type Plant = fn(&Path);
+    let cases: [(&str, Plant); 6] = [
+        ("a damaged store", |data| junk(data, files::STORE)),
+        ("damaged hours beside a store", |data| {
+            released(&data.join(files::STORE), fold::STORE.steps, "");
+            junk(data, files::HOURS);
+        }),
+        ("damaged hours alone", |data| junk(data, files::HOURS)),
+        ("damaged activity alone", |data| junk(data, files::ACTIVITY)),
+        ("a store that is gone", |data| {
+            fs::write(data.join(files::MADE), "").unwrap();
+        }),
+        ("a work graph", |data| {
+            Connection::open(data.join("work.db"))
+                .unwrap()
+                .execute_batch("CREATE TABLE work_nodes(id); INSERT INTO work_nodes VALUES (1);")
+                .unwrap();
+        }),
+    ];
+    for (what, plant) in cases {
+        let h = Home::new();
+        h.init();
+        let data = data(&h);
+        fs::remove_dir_all(&data).unwrap();
+        brain_platform::fs::create_dir_private(&data).unwrap();
+        plant(&data);
+        let projects = tempfile::tempdir().unwrap();
+        let memory = projects.path().join("-proj/memory");
+        fs::create_dir_all(&memory).unwrap();
+        fs::write(
+            memory.join("one.md"),
+            "---\nname: one\ndescription: one first\ntype: project\n---\n",
+        )
+        .unwrap();
+        let before = (held(&data), held(h.vault.path()));
+
+        let out = h
+            .brain()
+            .args(["memory", "follow", projects.path().to_str().unwrap()])
+            .output()
+            .unwrap();
+
+        let said = String::from_utf8_lossy(&out.stderr);
+        let said = said.into_owned() + &String::from_utf8_lossy(&out.stdout);
+        assert!(!said.contains("copied"), "{what}: {said}");
+        let after = (held(&data), held(h.vault.path()));
+        let names = |of: &[(PathBuf, Vec<u8>)]| of.iter().map(|f| f.0.clone()).collect::<Vec<_>>();
+        assert_eq!(names(&after.1), names(&before.1), "{what}: {said}");
+        assert_eq!(after, before, "{what}: {said}");
+    }
+}
+
+/// Verdicts are a cache's, so a damaged file of them refuses no folder: it is kept under another
+/// name, and what the records hold comes through.
+#[test]
+fn a_damaged_verdicts_file_is_kept_aside_and_the_folder_opens() {
+    let h = Home::new();
+    let data = data(&h);
+    hours(&data.join(files::HOURS));
+    let damaged = "not a database ".repeat(400);
+    fs::write(data.join(files::VERDICTS), &damaged).unwrap();
+
+    h.init_without_setup();
+
+    let brain = data.join(files::BRAIN);
+    assert_eq!(column(&brain, "SELECT name FROM clients"), ["Acme Ltd"]);
+    let aside = copies::set_aside(&data, files::VERDICTS);
+    assert_eq!(aside.len(), 1, "{aside:?}");
+    assert_eq!(fs::read(data.join(&aside[0])).unwrap(), damaged.as_bytes());
+    assert!(h.run(&["status"]).contains("verdicts.db"));
 }

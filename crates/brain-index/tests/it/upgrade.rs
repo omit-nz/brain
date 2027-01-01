@@ -309,7 +309,7 @@ fn a_pass_after_the_upgrade_changes_no_record() {
 }
 
 /// Runs `ready` in a child that `point` stops.
-fn cut(f: &Fixture, point: &str) {
+pub(crate) fn cut(f: &Fixture, point: &str) {
     let status = std::process::Command::new(std::env::current_exe().unwrap())
         .args([
             "upgrade::upgrade_child",
