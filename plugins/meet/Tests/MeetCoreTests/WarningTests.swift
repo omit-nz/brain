@@ -164,3 +164,21 @@ private func taken(streams count: Int, bytes: Int) throws -> [Bool] {
     #expect(try taken(streams: 2, bytes: 3840) == [true])
     #expect(try taken(streams: 1, bytes: 0).isEmpty)
 }
+
+@Test func aReadableCallFromTheTapIsWritten() throws {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent("warning-\(UUID().uuidString).caf")
+    defer { try? FileManager.default.removeItem(at: url) }
+    let verdicts = Verdicts()
+    let track = try TrackWriter(url, side: .them, zero: 0) { event in
+        if case .level(.them, let peak) = event, peak > 0 { verdicts.written += 1 }
+    }
+    let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 48_000, channels: 2, interleaved: true)!
+    var samples = [Float](repeating: 0.5, count: 960)
+    samples.withUnsafeMutableBytes { bytes in
+        var list = AudioBufferList(
+            mNumberBuffers: 1, mBuffers: AudioBuffer(mNumberChannels: 2, mDataByteSize: UInt32(bytes.count), mData: bytes.baseAddress))
+        track.write(&list, format: format, hostTime: AVAudioTime.hostTime(forSeconds: 100))
+    }
+    track.close()
+    #expect(verdicts.written == 1)
+}
