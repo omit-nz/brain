@@ -5,6 +5,7 @@ For power users and scripts. Nobody needs one to use brain day to day.
 - `brain setup`: set brain up, taking the defaults, or `--guided` to be asked. On a brain already set up it restarts a running daemon and starts none.
 - `brain init`, `brain status`, `brain update`: set up over an empty folder or one of brain's own notes, see what the index holds, install the newest signed release.
 - `brain start`, `brain stop`, `brain daemon`: keep the index up to date at every login or in a terminal.
+- `brain uninstall`: take brain off this Mac after a yes, keeping your notes and its records ([what it removes](install.md#removing-brain)).
 - `brain open`, `brain open <page>` (from the next release): open brain's page, or the page named, in your browser. It shows brain's status once that view is built; until then it says that brain is running. On macOS it starts brain when it is stopped, and brain then starts again at every login. At a terminal, if the page does not load within a minute, it prints an address to open instead, good once.
 - `brain share <folder>`, `brain share off`: ask to share one folder of your notes, which a system window asks you to confirm (macOS only at first), or share nothing again, at once.
 - `brain filters` (from the next release): each filter, what it does with a new note and the notes it keeps back from AI models, then what brain could not judge. Only you at a terminal are told; `--json` prints the same as JSON. See [what a note discloses](visibility.md#filters).

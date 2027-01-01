@@ -107,6 +107,11 @@ pub fn on(dirs: &Dirs, on: On) -> anyhow::Result<()> {
     served
 }
 
+/// Whether a `brain remote on` serves this brain now.
+pub fn serving(dirs: &Dirs) -> bool {
+    Lock::is_held(&dirs.data.join(LOCK))
+}
+
 /// Asks the serving process to stop and waits for it.
 pub fn off(dirs: &Dirs) -> anyhow::Result<String> {
     let lock = dirs.data.join(LOCK);
@@ -132,7 +137,7 @@ pub fn off(dirs: &Dirs) -> anyhow::Result<String> {
 }
 
 pub fn status(dirs: &Dirs) -> String {
-    if Lock::is_held(&dirs.data.join(LOCK)) {
+    if serving(dirs) {
         // The lock says it runs, not that a tunnel reaches it.
         "brain remote is running; brain remote off stops it.".into()
     } else {

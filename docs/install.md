@@ -84,3 +84,21 @@ Install and set up brain first (above), then pick your app; from the next releas
 - **Undo:** run `brain connect antigravity --remove`.
 
 [How each connection works](connections.md): what brain adds to each app, its hooks and tools, and Gemini CLI.
+
+## Removing brain
+
+On a Mac, run `brain uninstall` in a terminal. It lists what it will remove and what it keeps, and removes nothing until you answer yes. It takes out the login item and the daemon it runs, what `brain connect` added to Claude Code, Codex, Gemini CLI and Antigravity, a Zernio key and team sync's keys in your keychain, brain's program files and the call recorder (`brain-meet`), `~/.local/bin/brain` when it links to this install, and the installer's PATH line in `~/.zprofile`. It stops a running `brain remote`. The PATH line stays while `~/.local/bin` holds anything else, because another program there, such as Claude Code's own `claude`, may rely on it. Your notes, brain's records, data and settings stay. If a step fails, brain's program files stay: do what it says and run the command it gives you again. If you turned `brain memory trim on`, run `brain memory trim undo` first. Remove a Claude Desktop extension inside Claude Desktop.
+
+By hand, first stop brain and disconnect your AI apps:
+
+- Claude Code: `claude mcp remove --scope user brain`, `claude plugin uninstall brain@brain`, `claude plugin marketplace remove brain`.
+- Codex: `brain connect codex --remove`. Or `codex mcp remove brain`, then take the lines from `<!-- brain:begin -->` to `<!-- brain:end -->` out of `~/.codex/AGENTS.md` and the hooks that run `brain` out of `~/.codex/hooks.json`.
+- Gemini CLI: `gemini mcp remove --scope user brain`.
+- Antigravity: `brain connect antigravity --remove`. Or `agy mcp remove brain` and `agy plugin uninstall brain`.
+- A Zernio key, if you connected one: the `nz.omit.brain.feed` item in this computer's secret store (Keychain Access on a Mac, Credential Manager on Windows, your keyring on Linux).
+
+Then:
+
+- Mac: run `brain stop`, then delete `~/Library/LaunchAgents/nz.omit.brain.plist`, `~/.local/bin/brain`, and, in `~/Library/Application Support/nz.omit.brain`, the `bin`, `claude-plugin` and `agy-plugin` folders and the file `plugins/meet/brain-meet`. The rest of that folder is your records, settings and downloaded models. Delete the line ending `# added by brain.pkg` in `~/.zprofile` only if nothing else is in `~/.local/bin`.
+- Linux: stop `brain daemon` where it runs, then delete `~/.local/bin/brain` and the `bin`, `claude-plugin` and `agy-plugin` folders in `~/.local/share/brain` (under `XDG_DATA_HOME` if you set it). The rest of that folder is your records and downloaded models; settings are in `~/.config/brain`.
+- Windows: stop `brain daemon`, delete the folder the installer put brain in and take that folder off your user PATH. Records are in `%LOCALAPPDATA%\omit\brain\data` and settings in `%APPDATA%\omit\brain\config`.

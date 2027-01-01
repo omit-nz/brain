@@ -40,7 +40,7 @@ pub(super) fn load(service: Service, account: &str) -> io::Result<Option<Zeroizi
     entry::load_probed(account, |account| item(service, account))
 }
 
-pub(super) fn forget(service: Service, account: &str) -> io::Result<()> {
+pub(super) fn forget(service: Service, account: &str) -> io::Result<bool> {
     entry::forget_probed(account, |account| item(service, account))
 }
 

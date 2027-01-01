@@ -95,6 +95,11 @@ pub fn load_in(
 }
 
 pub fn forget_in(service: Service, dirs: &Dirs, name: &str) -> io::Result<()> {
+    forget_held(service, dirs, name).map(drop)
+}
+
+/// `forget_in`, and `true` when there was a secret and it is gone now.
+pub fn forget_held(service: Service, dirs: &Dirs, name: &str) -> io::Result<bool> {
     #[cfg(debug_assertions)]
     if file::asked() {
         return file::forget(service, dirs, name);
@@ -173,7 +178,7 @@ mod system {
         Err(refused())
     }
 
-    pub(super) fn forget(_service: Service, _account: &str) -> io::Result<()> {
+    pub(super) fn forget(_service: Service, _account: &str) -> io::Result<bool> {
         Err(refused())
     }
 

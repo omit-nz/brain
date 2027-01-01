@@ -14,6 +14,9 @@ pub const LABEL: &str = "nz.omit.brain";
 /// Whether this system runs the daemon as a service.
 pub const SUPPORTED: bool = cfg!(target_os = "macos");
 
+/// Whether a test may have a stub stand in for launchd here: a debug build on any Unix.
+pub const STUBBED: bool = cfg!(all(unix, debug_assertions));
+
 /// What a "not installed" message tells a person to do: the signed package on macOS, the install
 /// script where there is no package yet.
 pub const HOW_TO_INSTALL: &str = if cfg!(target_os = "macos") {
@@ -139,6 +142,15 @@ pub fn is_another_brains(e: &io::Error) -> bool {
 
 fn agent() -> PathBuf {
     Path::new("Library/LaunchAgents").join(format!("{LABEL}.plist"))
+}
+
+/// What `Launchctl::uninstall` found.
+pub enum LoginItem {
+    Absent,
+    Removed,
+    Anothers,
+    /// This home's was deleted, and launchd left alone: what it has loaded is this other file.
+    LoadedElsewhere(PathBuf),
 }
 
 /// The person's one login item and the `launchctl` that loads it, named by the paths the caller
@@ -326,6 +338,55 @@ impl Launchctl {
         self.run(&["disable", &service])
     }
 
+    /// Unloads the agent if it is loaded and deletes it, unless it is another brain's. Unlike
+    /// `check_owner` it takes a home that is not the account's own, since an earlier release could
+    /// write and load an item there; launchd is then asked to unload that very file and no other.
+    pub fn uninstall(&self) -> io::Result<LoginItem> {
+        let path = self.home.join(agent());
+        if !path.try_exists()? {
+            return Ok(LoginItem::Absent);
+        }
+        // Without a `BRAIN_HOME` a `start` may take the item back, but removal leaves one
+        // written for another brain.
+        if self
+            .item_home()?
+            .is_some_and(|theirs| !self.is_mine(theirs.as_deref()))
+        {
+            return Ok(LoginItem::Anothers);
+        }
+        let service = format!("{}/{LABEL}", login()?);
+        // One label a person, so what is loaded may be the login item of another home.
+        let print = ["print", &service];
+        let loaded = Command::new(&self.program).args(print).output()?;
+        if loaded.status.success() {
+            let said = String::from_utf8_lossy(&loaded.stdout);
+            let file = said
+                .lines()
+                .find_map(|line| line.trim().strip_prefix("path = "))
+                .map(PathBuf::from);
+            let accounts = self.check_home().is_ok();
+            let other = match file {
+                Some(file) => (file.canonicalize().ok() != path.canonicalize().ok()
+                    && (file.exists() || !accounts))
+                    .then_some(file),
+                None if accounts => None,
+                None => {
+                    return Err(io::Error::other(format!(
+                        "launchctl {} does not say which login item it runs",
+                        print.join(" ")
+                    )));
+                }
+            };
+            if let Some(other) = other {
+                crate::fs::remove(&path)?;
+                return Ok(LoginItem::LoadedElsewhere(other));
+            }
+            self.run(&["bootout", &service])?;
+        }
+        crate::fs::remove(&path)?;
+        Ok(LoginItem::Removed)
+    }
+
     /// Restarts the agent when this home has a login item and one is loaded; `Ok(false)` when
     /// either is missing, or on a system without agents. With no login item here, nothing
     /// says that what is loaded is this home's, so it is left alone.
@@ -470,11 +531,23 @@ pub(crate) fn user_database_home() -> Option<PathBuf> {
 
 #[cfg(target_os = "macos")]
 fn domain() -> io::Result<String> {
-    Ok(format!("gui/{}", rustix::process::getuid().as_raw()))
+    login()
 }
 
 #[cfg(not(target_os = "macos"))]
 fn domain() -> io::Result<String> {
+    unsupported().map(|()| String::new())
+}
+
+/// The person's login, as launchd names it. Given on every Unix, so a test there can hand
+/// `uninstall` a stub.
+#[cfg(unix)]
+fn login() -> io::Result<String> {
+    Ok(format!("gui/{}", rustix::process::getuid().as_raw()))
+}
+
+#[cfg(not(unix))]
+fn login() -> io::Result<String> {
     unsupported().map(|()| String::new())
 }
 

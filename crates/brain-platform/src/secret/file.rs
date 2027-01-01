@@ -39,8 +39,10 @@ pub(super) fn load(
     Ok(read_in(&dirs.data, &item(service, name))?.map(Zeroizing::new))
 }
 
-pub(super) fn forget(service: Service, dirs: &Dirs, name: &str) -> io::Result<()> {
-    remove(&checked(&dirs.data, &item(service, name))?)
+pub(super) fn forget(service: Service, dirs: &Dirs, name: &str) -> io::Result<bool> {
+    let file = checked(&dirs.data, &item(service, name))?;
+    let held = file.try_exists()?;
+    remove(&file).map(|()| held)
 }
 
 #[cfg(test)]
@@ -76,6 +78,8 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             assert_eq!(held.permissions().mode() & 0o077, 0);
         }
+        assert!(forget(Service::Sync, &dirs, "seed").unwrap());
+        assert!(!forget(Service::Sync, &dirs, "seed").unwrap());
         // On Windows a file takes its folder's access list, and the data folder is the person's.
     }
 }

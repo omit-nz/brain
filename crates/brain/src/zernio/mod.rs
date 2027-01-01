@@ -100,7 +100,8 @@ impl fmt::Debug for Key {
 pub(crate) trait Secrets {
     fn store(&self, key: &Key) -> io::Result<()>;
     fn load(&self) -> io::Result<Option<Key>>;
-    fn forget(&self) -> io::Result<()>;
+    /// `true` when there was a key and it is gone now.
+    fn forget(&self) -> io::Result<bool>;
 }
 
 /// A kept item that is there and cannot be used: a connect may replace it.
@@ -127,8 +128,8 @@ impl Secrets for SystemSecrets<'_> {
             .map_err(|_| unusable("the kept Zernio key is not one brain can use"))
     }
 
-    fn forget(&self) -> io::Result<()> {
-        secret::forget_in(STORED_UNDER, self.0, SECRET)
+    fn forget(&self) -> io::Result<bool> {
+        secret::forget_held(STORED_UNDER, self.0, SECRET)
     }
 }
 

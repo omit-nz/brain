@@ -130,9 +130,8 @@ impl Secrets for FakeSecrets {
             .map(|k| Key::parse(k).unwrap()))
     }
 
-    fn forget(&self) -> io::Result<()> {
-        *self.kept.borrow_mut() = None;
-        Ok(())
+    fn forget(&self) -> io::Result<bool> {
+        Ok(self.kept.borrow_mut().take().is_some())
     }
 }
 

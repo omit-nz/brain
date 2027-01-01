@@ -52,6 +52,7 @@ use crate::sessions::{self, TranscriptsAction};
 use crate::setup::{self, SetupArgs};
 use crate::share;
 use crate::slips;
+use crate::uninstall;
 use crate::usage;
 use crate::work_cmd;
 use crate::zernio;
@@ -346,6 +347,8 @@ enum Command {
     Start,
     /// Stop the daemon, and keep it from starting at login.
     Stop,
+    /// Remove brain from this computer, keeping your notes and its records (macOS). Asks first.
+    Uninstall,
     /// Check a release archive's signature against this build's release key.
     /// What Claude Code's hooks call. `main` takes it before this parser, so that nothing here
     /// can make a hook exit non-zero; it is listed so the parser knows every command.
@@ -1229,6 +1232,7 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             println!("brain's daemon is stopped and will not start at login");
             Ok(())
         }
+        Command::Uninstall => uninstall::run(dirs),
         Command::ReleaseVerify { archive } => {
             update::verify(&archive, &update::release_trust().keys)?;
             println!(

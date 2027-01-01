@@ -65,6 +65,7 @@ mod take_over;
 mod throwaway;
 mod tls;
 mod tutorial;
+mod uninstall;
 mod update;
 mod usage;
 mod vault;

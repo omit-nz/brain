@@ -1,0 +1,527 @@
+//! An install by brain.pkg's own script and every `brain connect`, then an uninstall: no file of
+//! brain's is left but its records, and every other file is as it was. And each thing a later
+//! release than 0.14.1 leaves, on its own.
+
+use std::collections::BTreeMap;
+use std::process::Command;
+
+use super::*;
+
+const REPO: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
+
+/// Every file and link under `root` but what is under `except`: a file's bytes, a link's target.
+fn tree(root: &Path, except: &[PathBuf]) -> BTreeMap<PathBuf, Vec<u8>> {
+    let mut found = BTreeMap::new();
+    let mut folders = vec![root.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            let kind = path.symlink_metadata().unwrap();
+            if except.contains(&path) {
+                continue;
+            } else if kind.is_dir() {
+                folders.push(path);
+            } else if kind.is_symlink() {
+                let to = fs::read_link(&path).unwrap();
+                found.insert(path, to.into_os_string().into_encoded_bytes());
+            } else {
+                let bytes = fs::read(&path).unwrap();
+                found.insert(path, bytes);
+            }
+        }
+    }
+    found
+}
+
+fn script(path: &Path, body: &str) {
+    put(path, &format!("#!/bin/sh\n{body}\n"));
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// A person's home with no `BRAIN_HOME`, where brain.pkg puts brain, and stubs of the AI tools
+/// that keep what they are told, each as the real one does.
+struct Person {
+    h: Home,
+    tools: tempfile::TempDir,
+    launchctl: Stub,
+}
+
+impl Person {
+    fn new() -> Person {
+        let p = Person {
+            h: Home::new(),
+            tools: tempfile::tempdir().unwrap(),
+            launchctl: Stub::new(),
+        };
+        let kept = p.tools.path().join("kept");
+        fs::create_dir_all(&kept).unwrap();
+        let (kept, home) = (kept.display(), p.user().display().to_string());
+        // The word after `--` is the program a server runs.
+        let program = "while [ $# -gt 0 ] && [ \"$1\" != -- ]; do shift; done; echo \"$2\"";
+        for name in ["claude", "codex"] {
+            let server = format!("{kept}/{name}.server");
+            script(
+                &p.tools.path().join(name),
+                &format!(
+                    "case \"$1 $2 $3\" in\n\
+                     'mcp add '*) ({program}) > '{server}' ;;\n\
+                     'mcp remove '*) /bin/rm -f '{server}' ;;\n\
+                     'mcp get '*) [ -e '{server}' ] || {{ echo 'No MCP server named brain' >&2; exit 1; }}\n\
+                     echo \"  Command: $(/bin/cat '{server}')\" ;;\n\
+                     'plugin marketplace add') echo \"$4\" > '{kept}/market' ;;\n\
+                     'plugin marketplace remove') /bin/rm -f '{kept}/market' ;;\n\
+                     'plugin marketplace list') [ ! -e '{kept}/market' ] || \
+                     printf '  \u{276f} brain\\n    Source: Directory (\u{201c}%s\u{201d})\\n' \"$(/bin/cat '{kept}/market')\" ;;\n\
+                     esac"
+                ),
+            );
+        }
+        // Both keep their servers in a JSON file beside the person's own.
+        let servers = |file: &str| {
+            format!(
+                "add) /bin/cp '{file}' '{kept}/before'\n\
+                 printf '{{\"mcpServers\":{{\"mine\":{{\"command\":\"/mine\"}},\"brain\":{{\"command\":\"%s\"}}}}}}' \"$exe\" > '{file}' ;;\n\
+                 remove) [ ! -e '{kept}/before' ] || /bin/mv '{kept}/before' '{file}' ;;"
+            )
+        };
+        let settings = servers(&format!("{home}/.gemini/settings.json"));
+        script(
+            &p.tools.path().join("gemini"),
+            &format!(
+                "for exe; do [ \"$last\" != brain ] || break; last=$exe; done\ncase \"$2\" in\n{settings}\nesac"
+            ),
+        );
+        let config = servers(&format!("{home}/.gemini/config/mcp_config.json"))
+            .replace("before", "agy.before");
+        let plugins = format!("{home}/.gemini/config/plugins");
+        script(
+            &p.tools.path().join("agy"),
+            &format!(
+                "exe=$({program})\ncase \"$1 $2\" in\n\
+                 'plugin install') /bin/mkdir -p '{plugins}'; /bin/cp -R \"$3\" '{plugins}/brain' ;;\n\
+                 'plugin uninstall') /bin/rm -r '{plugins}/brain' ;;\n\
+                 mcp*) case \"$2\" in\n{config}\nesac ;;\nesac"
+            ),
+        );
+        p
+    }
+
+    fn user(&self) -> &Path {
+        self.h.user.path()
+    }
+
+    /// Where brain keeps its data, and its config, for a person with no `BRAIN_HOME`.
+    fn folders(&self) -> (PathBuf, PathBuf) {
+        if cfg!(target_os = "macos") {
+            let all = self
+                .user()
+                .join("Library/Application Support/nz.omit.brain");
+            (all.clone(), all)
+        } else {
+            (
+                self.user().join(".local/share/brain"),
+                self.user().join(".config/brain"),
+            )
+        }
+    }
+
+    fn brain(&self, args: &[&str]) -> assert_cmd::Command {
+        let mut c = self.h.brain();
+        c.env_remove("BRAIN_HOME")
+            .env("PATH", self.tools.path())
+            .env("BRAIN_AGY", self.tools.path().join("agy"))
+            .env("BRAIN_LAUNCHCTL", self.launchctl.path())
+            .env("BRAIN_TEST_TERMINAL", "1")
+            .env("BRAIN_TEST_UNINSTALL", "1")
+            .env("BRAIN_TEST_SECRETS", "1")
+            .args(args);
+        c
+    }
+
+    fn runs(&self, args: &[&str]) {
+        let out = self.brain(args).output().unwrap();
+        assert!(out.status.success(), "{args:?}: {}", said(&out));
+    }
+
+    /// What brain.pkg leaves: the program, and what its script does after.
+    fn install(&self) {
+        let exe = self.folders().0.join("bin/brain-current/brain");
+        // It answers Antigravity's hook as brain does, which connecting asks of it.
+        script(&exe, "echo '{}'");
+        let pkg = format!("{REPO}/pkg/scripts/postinstall");
+        let out = Command::new("/bin/sh")
+            .arg(pkg)
+            .env("HOME", self.user())
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", said(&out));
+        // The script links to where a Mac has brain.
+        let link = self.user().join(".local/bin/brain");
+        fs::remove_file(&link).unwrap();
+        symlink(&exe, link).unwrap();
+    }
+
+    fn login_item(&self) {
+        let exe = self.folders().0.join("bin/brain-current/brain");
+        put(
+            &self.user().join("Library/LaunchAgents/nz.omit.brain.plist"),
+            &brain_platform::service::plist(&exe, Path::new("/log"), None),
+        );
+    }
+}
+
+/// The rule: install then uninstall leaves no brain file and every other file.
+#[test]
+fn an_uninstall_leaves_no_file_of_brains_and_every_other() {
+    let p = Person::new();
+    let (data, config) = p.folders();
+    let hooks = "{\n  \"hooks\": {\n    \"SessionStart\": [\n      {\n        \"hooks\": [\n          {\n            \"type\": \"command\",\n            \"command\": \"/mine hook\"\n          }\n        ]\n      }\n    ]\n  }\n}\n";
+    let servers = "{\"mcpServers\":{\"mine\":{\"command\":\"/mine\"}}}";
+    for (rel, text) in [
+        (".zprofile", "a=1\n"),
+        (".zshrc", "b=2\n"),
+        ("Documents/brain/return.txt", "mine"),
+        (".codex/AGENTS.md", "Reply in French.\n"),
+        (".codex/hooks.json", hooks),
+        (".codex/config.toml", "model = \"x\"\n"),
+        (".gemini/settings.json", servers),
+        (".gemini/config/mcp_config.json", servers),
+        (".gemini/config/plugins/mine/plugin.json", "{}"),
+        ("Library/LaunchAgents/mine.plist", "mine"),
+    ] {
+        put(&p.user().join(rel), text);
+    }
+    let before = tree(p.user(), &[]);
+
+    p.install();
+    let vault = p.h.vault.path().to_str().unwrap();
+    p.runs(&["init", "--me", "riley", "--vault", vault]);
+    put(&p.h.vault.path().join("note.md"), "mine");
+    for tool in ["claude-code", "codex", "gemini", "antigravity"] {
+        p.runs(&["connect", tool]);
+    }
+    p.login_item();
+    // What later use leaves: a key of each kind, the recorder with its notes, and settings a
+    // release before this one does not know.
+    for (rel, text) in [
+        ("test-secrets/Feed/zernio-key", "made-up"),
+        ("test-secrets/Team/keys", "made-up"),
+        ("test-secrets/Team/ticket", "made-up"),
+        ("plugins/meet/brain-meet", "program"),
+        ("plugins/meet/notes/call.md", "held"),
+    ] {
+        put(&data.join(rel), text);
+    }
+    let file = config.join("config.toml");
+    let text = fs::read_to_string(&file).unwrap();
+    put(
+        &file,
+        &format!("{text}\n[feed.zernio]\naccounts = [\"one\"]\n\n[a-later-release]\nkey = 1\n"),
+    );
+    let installed = [
+        "bin",
+        "claude-plugin",
+        "agy-plugin",
+        "plugins/meet/brain-meet",
+        "test-secrets",
+    ]
+    .map(|rel| data.join(rel));
+    for ours in &installed {
+        assert!(ours.exists(), "{} was never there", ours.display());
+    }
+    let agents = fs::read_to_string(p.user().join(".codex/AGENTS.md")).unwrap();
+    assert!(agents.contains("brain:begin"));
+    let notes = tree(p.h.vault.path(), &[]);
+    let records = tree(&data, &installed);
+    let settings = tree(&config, &installed);
+
+    let out = p.brain(&["uninstall"]).write_stdin("y\n").output().unwrap();
+    assert!(out.status.success(), "{}", said(&out));
+    let after = tree(p.user(), &[data.clone(), config.clone()]);
+    assert_eq!(after, before, "{}", said(&out));
+    assert_eq!(tree(&data, &[]), records, "{}", said(&out));
+    assert_eq!(tree(&config, &[]), settings, "{}", said(&out));
+    assert_eq!(tree(p.h.vault.path(), &[]), notes);
+}
+
+/// Nothing of the person's was there: what brain made alone goes whole.
+#[test]
+fn files_brain_made_go_whole() {
+    let p = Person::new();
+    let (data, config) = p.folders();
+    p.install();
+    for tool in ["claude-code", "codex"] {
+        p.runs(&["connect", tool]);
+    }
+    for made in [".zprofile", ".codex/AGENTS.md", ".codex/hooks.json"] {
+        assert!(p.user().join(made).exists(), "{made}");
+    }
+    let out = p.brain(&["uninstall"]).write_stdin("y\n").output().unwrap();
+    assert!(out.status.success(), "{}", said(&out));
+    let left = tree(p.user(), &[data.clone(), config]);
+    assert!(left.is_empty(), "{left:?}\n{}", said(&out));
+    for ours in ["bin", "claude-plugin"] {
+        assert!(!data.join(ours).exists(), "{ours}: {}", said(&out));
+    }
+}
+
+/// The whole of what a tool that keeps its servers in `file` says of brain's.
+fn servers(command: &Path) -> String {
+    format!(
+        "{{\"mcpServers\":{{\"brain\":{{\"command\":\"{}\"}}}}}}",
+        command.display()
+    )
+}
+
+/// A `gemini` and an `agy` that note each call and take the server out of `file`.
+fn taking(s: &Installed, program: &str, file: &Path) {
+    let calls = s.tools.path().join(format!("{program}.calls"));
+    script(
+        &s.tools.path().join(program),
+        &format!(
+            "echo \"$*\" >> '{}'\nif [ \"$1\" = mcp ]; then echo '{{}}' > '{}'; fi",
+            calls.display(),
+            file.display()
+        ),
+    );
+}
+
+#[test]
+fn a_server_of_another_brain_in_gemini_or_antigravity_is_left() {
+    for (program, name, file) in [
+        ("gemini", "Gemini CLI", ".gemini/settings.json"),
+        ("agy", "Antigravity", ".gemini/config/mcp_config.json"),
+    ] {
+        let s = Installed::new();
+        let file = s.h.user.path().join(file);
+        taking(&s, program, &file);
+        for (command, left) in [(Path::new("/another/brain"), true), (&s.exe(), false)] {
+            put(&file, &servers(command));
+            let agy = s.tools.path().join("agy");
+            let out = s
+                .command("empty")
+                .env("BRAIN_AGY", agy)
+                .write_stdin("y\n")
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{}", said(&out));
+            let line = format!("Left {name}'s brain server");
+            assert_eq!(said(&out).contains(&line), left, "{}", said(&out));
+            assert_eq!(s.calls(program).contains("remove"), !left);
+            put(&s.exe(), "binary");
+        }
+    }
+}
+
+/// With no command to take it out, or a file that cannot be read, brain stays to be run again.
+#[test]
+fn a_gemini_brain_cannot_deal_with_is_not_done() {
+    let s = Installed::new();
+    let file = s.h.user.path().join(".gemini/settings.json");
+    for (text, says) in [
+        (
+            servers(&s.exe()),
+            "run `gemini mcp remove --scope user brain`",
+        ),
+        ("{ brain".to_string(), "look at its `brain` server"),
+    ] {
+        put(&file, &text);
+        let out = s.uninstall("y\n");
+        assert_eq!(out.status.code(), Some(1), "{}", said(&out));
+        assert!(said(&out).contains(says), "{}", said(&out));
+        assert_eq!(fs::read_to_string(&file).unwrap(), text);
+        assert!(s.exe().exists());
+    }
+    put(&file, "{ not ours");
+    let out = s.uninstall("y\n");
+    assert!(out.status.success(), "{}", said(&out));
+}
+
+/// An Antigravity plugin that runs another program, under the same name.
+#[test]
+fn another_brains_antigravity_plugin_is_left() {
+    let s = Installed::new();
+    let hooks =
+        s.h.user
+            .path()
+            .join(".gemini/config/plugins/brain/hooks.json");
+    put(&hooks, "{\"command\":\"'/another/brain' hook stop\"}");
+    let out = s.uninstall("y\n");
+    assert!(out.status.success(), "{}", said(&out));
+    assert!(said(&out).contains("Left Antigravity's brain plugin"));
+    assert!(hooks.exists());
+}
+
+/// Two brains' hooks in one file: only those that run this install go.
+#[test]
+fn another_brains_codex_hooks_are_left() {
+    let s = Installed::new();
+    let file = s.h.user.path().join(".codex/hooks.json");
+    let hook = |exe: &Path| {
+        format!(
+            "{{\"hooks\":[{{\"type\":\"command\",\"command\":\"'{}' hook --door codex prompt || true\"}}]}}",
+            exe.display()
+        )
+    };
+    let theirs = Path::new("/another/brain");
+    put(
+        &file,
+        &format!(
+            "{{\"hooks\":{{\"UserPromptSubmit\":[{},{}]}}}}",
+            hook(theirs),
+            hook(&s.exe())
+        ),
+    );
+    let out = s.uninstall("y\n");
+    assert!(out.status.success(), "{}", said(&out));
+    let left = fs::read_to_string(&file).unwrap();
+    assert!(left.contains("/another/brain"), "{left}");
+    assert!(!left.contains(&*s.exe().to_string_lossy()), "{left}");
+}
+
+/// The ChatGPT app's own `codex` connects Codex where none is on PATH, so it disconnects it too.
+#[test]
+fn the_chatgpt_apps_codex_is_asked_when_none_is_on_path() {
+    let s = Installed::new();
+    let app =
+        s.h.user
+            .path()
+            .join("apps/ChatGPT.app/Contents/Resources/codex-cli/bin/codex");
+    fs::create_dir_all(app.parent().unwrap()).unwrap();
+    fs::rename(s.tools.path().join("codex"), &app).unwrap();
+    let out = s
+        .command("empty")
+        .env("BRAIN_APPLICATIONS", s.h.user.path().join("apps"))
+        .write_stdin("y\n")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", said(&out));
+    assert!(s.calls("codex").contains("mcp remove brain\n"));
+    assert_eq!(fs::read_to_string(s.agents()).unwrap(), "mine\n");
+}
+
+#[test]
+fn team_syncs_keys_go_and_a_store_that_refuses_counts_only_with_a_team() {
+    let s = Installed::new();
+    let keys = s.data("test-secrets/Team");
+    for item in ["keys", "ticket"] {
+        put(&keys.join(item), "made-up");
+    }
+    let out = s.uninstall("y\n");
+    assert!(out.status.success(), "{}", said(&out));
+    assert!(said(&out).contains("Removed team sync's keys"));
+    assert!(!keys.join("keys").exists() && !keys.join("ticket").exists());
+
+    for joined in [false, true] {
+        let s = Installed::new();
+        fs::create_dir_all(s.data("test-secrets")).unwrap();
+        symlink("/nowhere", s.data("test-secrets/Team")).unwrap();
+        if joined {
+            put(&s.data("sync.db"), "kept");
+        }
+        let out = s.uninstall("y\n");
+        assert_eq!(out.status.success(), !joined, "{}", said(&out));
+        assert_eq!(said(&out).contains("team sync's keys; delete"), joined);
+        assert_eq!(s.exe().exists(), joined);
+    }
+}
+
+/// A `brain remote on` that serves this brain is stopped; its key is none, so nothing else goes.
+#[test]
+fn a_running_remote_is_stopped() {
+    let s = Installed::new();
+    let mut serving =
+        s.h.command()
+            .args([
+                "remote",
+                "on",
+                "--url",
+                "https://brain.example",
+                "--port",
+                "0",
+            ])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+    let held = || brain_platform::fs::Lock::is_held(&s.data("remote.lock"));
+    let started = std::time::Instant::now();
+    while !held() {
+        assert!(serving.try_wait().unwrap().is_none(), "it never served");
+        assert!(started.elapsed().as_secs() < 60, "it never served");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let out = s.uninstall("y\n");
+    let ended = serving.wait().unwrap();
+    assert!(out.status.success(), "{}", said(&out));
+    assert!(said(&out).contains("no longer reachable remotely"));
+    assert!(ended.success() && !held());
+}
+
+/// The line up to 0.14.1 and the one since, in one profile: an update adds no second, but a
+/// person may have put the folder's line back from a copy.
+#[test]
+fn both_path_lines_go() {
+    let s = Installed::new();
+    let now = include_str!("../../../../../../pkg/scripts/postinstall")
+        .lines()
+        .find_map(|line| line.strip_prefix("path_line='")?.strip_suffix('\''))
+        .unwrap();
+    let like = "export PATH=\"$HOME/.local/bin:$PATH\" # added by me";
+    put(
+        &s.profile(),
+        &format!("a=1\n{PATH_LINE}\n{now}\n{like}\nb=2\n"),
+    );
+    let out = s.uninstall("y\n");
+    assert!(out.status.success(), "{}", said(&out));
+    assert_eq!(
+        fs::read_to_string(s.profile()).unwrap(),
+        format!("a=1\n{like}\nb=2\n")
+    );
+}
+
+/// launchd has one brain a person. From a home that is not the account's own, only the job of
+/// this very file is unloaded.
+#[test]
+fn a_brain_in_another_home_leaves_the_accounts_login_item_loaded() {
+    let account = tempfile::tempdir().unwrap();
+    let gone = account.path().join("Library/LaunchAgents/gone.plist");
+    for (loaded, ours) in [(Some(gone), false), (None, false), (Some("".into()), true)] {
+        let s = Installed::new();
+        let loaded = loaded.map(|file: PathBuf| if ours { s.plist() } else { file });
+        match &loaded {
+            Some(file) => s.has_loaded(file),
+            None => script(&s.launchctl.path(), "exit 0"),
+        }
+        let out = s
+            .command("empty")
+            .env("BRAIN_TEST_ACCOUNT_HOME", account.path())
+            .write_stdin("y\n")
+            .output()
+            .unwrap();
+        let booted = s.launchctl.calls().iter().any(|c| c.starts_with("bootout"));
+        assert_eq!(booted, ours, "{loaded:?}: {}", said(&out));
+        // With no word of which file is loaded, this one is kept.
+        assert_eq!(s.plist().exists(), loaded.is_none(), "{}", said(&out));
+        assert_eq!(out.status.success(), loaded.is_some(), "{}", said(&out));
+    }
+}
+
+/// A daemon `brain take-over` started by itself, which no login item and no other command stops.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_daemon_no_login_item_runs_is_ended() {
+    let s = Installed::new();
+    let mut daemon = s.h.command().arg("daemon").spawn().unwrap();
+    let held = || brain_platform::fs::Lock::is_held(&s.data(brain_index::files::DAEMON_LOCK));
+    let started = std::time::Instant::now();
+    while !held() {
+        assert!(started.elapsed().as_secs() < 60, "it never started");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let out = s.uninstall("y\n");
+    let _ = daemon.kill();
+    daemon.wait().unwrap();
+    assert!(out.status.success(), "{}", said(&out));
+    assert!(!held() && !s.exe().exists());
+}
