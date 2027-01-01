@@ -28,9 +28,9 @@ use std::path::Path;
 use brain_platform::clock::{Clock, FixedClock};
 use brain_platform::dirs::{Dirs, parse_brain_home};
 use brain_platform::fs::{
-    DirId, Lock, Privacy, archive, copy_private, create_dir_private, create_new, dir_id,
-    ensure_private_file, file_id, file_stamp, read_in, remove, rename_within, replace_file,
-    replace_unchanged, stable_ids, tighten_private_file, write_atomic,
+    DirId, Lock, Privacy, archive, create_dir_private, create_new, dir_id, ensure_private_file,
+    file_id, file_stamp, read_in, remove, rename_within, replace_file, replace_unchanged,
+    stable_ids, tighten_private_file, write_atomic,
 };
 
 /// macOS marks a new pipe close-on-exec only after making it, and `cargo test` runs this binary's
@@ -1126,51 +1126,6 @@ fn a_save_made_while_a_replace_waits_stands() {
     let err = done.unwrap_err().to_string();
     assert!(err.contains("changed since it was read"), "{err}");
     assert_eq!(fs::read(&path).unwrap(), b"the person's save");
-}
-
-#[test]
-fn copy_private_makes_an_owner_only_copy_and_writes_over_nothing() {
-    let dir = tempfile::tempdir().unwrap();
-    let (from, to) = (dir.path().join("from"), dir.path().join("to"));
-    fs::write(&from, "held").unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&from, fs::Permissions::from_mode(0o644)).unwrap();
-    }
-    copy_private(&from, &to).unwrap();
-    assert_eq!(fs::read_to_string(&to).unwrap(), "held");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mode = fs::metadata(&to).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode, 0o600);
-    }
-    fs::write(&from, "other").unwrap();
-    let e = copy_private(&from, &to).unwrap_err();
-    assert_eq!(e.kind(), std::io::ErrorKind::AlreadyExists);
-    assert_eq!(fs::read_to_string(&to).unwrap(), "held");
-}
-
-#[cfg(unix)]
-#[test]
-fn copy_private_follows_no_link() {
-    let dir = tempfile::tempdir().unwrap();
-    let (from, to) = (dir.path().join("from"), dir.path().join("to"));
-    fs::write(dir.path().join("another"), "another's").unwrap();
-    std::os::unix::fs::symlink("another", &from).unwrap();
-    copy_private(&from, &to).unwrap_err();
-    assert!(!to.exists());
-}
-
-/// A process's own memory is a regular file whose first page cannot be read.
-#[cfg(target_os = "linux")]
-#[test]
-fn copy_private_leaves_nothing_of_a_copy_that_failed() {
-    let dir = tempfile::tempdir().unwrap();
-    let to = dir.path().join("to");
-    copy_private(Path::new("/proc/self/mem"), &to).unwrap_err();
-    assert!(!to.exists());
 }
 
 #[test]

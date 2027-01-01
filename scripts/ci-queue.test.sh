@@ -110,9 +110,9 @@ waits=$(awk -v exclude="$draft_exclude" -v on_matrix='    runs-on: ${{ matrix.os
   END {close_job()}' "$ci" | tr -d '\n')
 [ -z "$waits" ] || { echo "a draft would wait for a macOS or Windows runner: $waits" >&2; exit 1; }
 # A job that needs another is skipped with it, so of the nine that carry a condition only pkg, meet, linux, mac
-# and the two jobs of its second try may, and the shards and the upgrade linux asks about.
+# and the two jobs of its second try may, and the shards linux asks about.
 needing=$(awk '/^ ? ?[^ #]/{job=$1} /^    ["\047]?needs["\047]? *:/{print job}' "$ci" | tr -d '\n')
-[ "$needing" = "linux-shard:upgrade:linux:mac-missed:mac-second:mac:pkg:meet:" ] || { echo "a job other than the Linux shards, upgrade, linux, macOS's second try, mac, pkg and meet needs another: $needing" >&2; exit 1; }
+[ "$needing" = "linux-shard:linux:mac-missed:mac-second:mac:pkg:meet:" ] || { echo "a job other than the Linux shards, linux, macOS's second try, mac, pkg and meet needs another: $needing" >&2; exit 1; }
 if section jobs pkg | grep -vxF "$pkg_if" | grep -E "^ {4,}(- )?[\"']?if[\"']? *:"; then
   echo "a pkg step has a condition: pkg would pass the queue without asking how the tests ended" >&2
   exit 1
@@ -445,7 +445,7 @@ builds=$(cat <<'STEP'
 STEP
 )
 [[ "$test_job" == *"$builds"$'\n      - '* ]] || { echo "a reused run does not build what the lint entry's cache lacks" >&2; exit 1; }
-for job in test linux-build linux-shard upgrade linux mac-first mac-missed mac-second mac pkg wasm semver scripts repo gitleaks; do
+for job in test linux-build linux-shard linux mac-first mac-missed mac-second mac pkg wasm semver scripts repo gitleaks; do
   [ -n "$(section jobs "$job")" ] || { echo "ci.yml has no job $job" >&2; exit 1; }
 done
 grep -qx '    name: test (ubuntu-24.04)' <<<"$(section jobs linux)" || { echo "no job reports test (ubuntu-24.04)" >&2; exit 1; }

@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use anyhow::bail;
 use brain_index::db::{self, Durability};
-use brain_index::{files, fold, scrub};
+use brain_index::{files, scrub};
 use jiff::tz::TimeZone;
 use rusqlite::{Connection, OptionalExtension, Params, params};
 
@@ -15,25 +15,6 @@ use crate::directory::{Client, Directory, DirectoryClient, Project, Sign, SignKi
 pub const LEGACY_HOURS_MIGRATIONS: &db::Migrations = &db::Migrations {
     namespace: "hours",
     steps: &[("0001_hours", include_str!("../migrations/0001_hours.sql"))],
-};
-
-/// What `brain.db` takes of the hours record of a release before it.
-pub const LEGACY: fold::Legacy<'static> = fold::Legacy {
-    file: files::HOURS,
-    steps: LEGACY_HOURS_MIGRATIONS,
-    copies: Some(files::HOURS_COPIES),
-    made: Some(files::HOURS_MADE),
-    tables: &[
-        ("hours_meta", "meta"),
-        ("clients", "clients"),
-        ("client_domains", "client_domains"),
-        ("client_contacts", "client_contacts"),
-        ("projects", "projects"),
-        ("project_signs", "project_signs"),
-        ("settings", "settings"),
-        ("hour_spans", "hour_spans"),
-        ("weeks", "weeks"),
-    ],
 };
 
 /// The hours namespace of `files::BRAIN`.

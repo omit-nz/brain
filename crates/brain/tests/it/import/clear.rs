@@ -593,12 +593,3 @@ fn rolling_back_is_refused_until_the_clearing_has_finished() {
     let out = check();
     assert!(out.status.success(), "{out:?}");
 }
-
-/// A folder brain will not open keeps its notes as they are: the change would be in no record.
-#[test]
-fn a_clearing_on_a_refused_folder_writes_no_note() {
-    crate::stage_a::writes_nothing_where_refused(
-        || stamped().h,
-        &[&CLEAR[..], &["--apply"]].concat(),
-    );
-}

@@ -12,7 +12,7 @@ use brain_platform::fs::is_link;
 use rusqlite::{Connection, ErrorCode};
 use uuid::Uuid;
 
-use crate::db::{self, LOGS, PlainTarget, beside};
+use crate::db::{self, LOGS, PlainTarget};
 use crate::{files, store};
 
 /// A scrub that could not change every target: every failure, after the rest were done.
@@ -198,6 +198,13 @@ fn target(
         Some(link) => missed.push(not_followed(link)),
         None => found.push((path, deletable)),
     }
+}
+
+/// The name of `path` with `end` after it: where SQLite keeps a log of it.
+fn beside(path: &Path, end: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(end);
+    PathBuf::from(name)
 }
 
 fn not_followed(path: PathBuf) -> Missed {
