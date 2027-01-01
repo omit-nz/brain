@@ -75,15 +75,64 @@ func noAnswerRecordsNothing(_ answers: [String]) async throws {
     let session = try #require(finisher.finished.last)
     #expect(session.youOffset == 0.5)
     #expect(session.themOffset == 1.25)
-    #expect(folders.sessions.isEmpty)
+    #expect(unfinished(in: folders.env.work).isEmpty)
 }
 
-@Test func aWrittenNoteRemovesTheSession() async throws {
+/// The person checks the note against the sound, so Enter keeps it.
+@Test func aWrittenNoteKeepsTheSound() async throws {
     let folders = try Folders()
     let terminal = FakeTerminal(["y", name])
     #expect(await run(folders, terminal, FakeCapture(), FakeFinisher()) == 0)
-    #expect(folders.sessions.isEmpty)
+    let folder = folders.env.work.appendingPathComponent(try #require(folders.sessions.first))
+    for file in ["you.caf", "them.caf", "session.json"] {
+        #expect(FileManager.default.fileExists(atPath: folder.appendingPathComponent(file).path))
+    }
     #expect(terminal.said.contains("Saved. Open it with: brain meetings open"))
+    #expect(terminal.said.contains { $0.hasPrefix("The sound is kept") })
+}
+
+@Test func aWrittenUpCallIsNotOfferedAsNeverWrittenUp() async throws {
+    let folders = try Folders()
+    let finisher = FakeFinisher()
+    _ = await run(folders, FakeTerminal(["y", ""]), FakeCapture(), finisher)
+    let next = FakeTerminal(["n"])
+    _ = await run(folders, next, FakeCapture(), finisher)
+    #expect(!next.said.contains { $0.hasPrefix("A recording from ") })
+    #expect(finisher.finished.count == 1)
+}
+
+/// Writing again makes a second note, so it is asked about first.
+@Test(arguments: [("y", 2), ("n", 1)])
+func retryWritesAWrittenUpCallAgainOnlyOnAYes(_ answer: String, _ writes: Int) async throws {
+    let folders = try Folders()
+    let finisher = FakeFinisher()
+    _ = await run(folders, FakeTerminal(["y", name]), FakeCapture(), finisher)
+    let terminal = FakeTerminal([answer])
+    #expect(await retry(env: folders.env, terminal: terminal, finisher: finisher) == 0)
+    #expect(finisher.finished.count == writes)
+    let offer = try #require(terminal.said.first { $0.hasPrefix("The call from ") })
+    #expect(offer.hasSuffix(" is already written up. Write it again, as a second note? [y/N] "))
+    #expect(!offer.contains(name))
+    #expect(folders.sessions.count == 1)
+}
+
+@Test func soundOfAWrittenUpCallGoesAfterSevenDays() async throws {
+    let folders = try Folders()
+    let clock = Clock()
+    _ = await run(folders, FakeTerminal(["y", ""]), FakeCapture(), FakeFinisher(), clock: clock)
+    clock.advance(6 * 86400)
+    expire(in: folders.env.work, now: clock.now())
+    #expect(folders.sessions.count == 1)
+    clock.advance(2 * 86400)
+    expire(in: folders.env.work, now: clock.now())
+    #expect(folders.sessions.isEmpty)
+}
+
+@Test func dropDeletesTheSoundOfAWrittenUpCall() async throws {
+    let folders = try Folders()
+    _ = await run(folders, FakeTerminal(["y", ""]), FakeCapture(), FakeFinisher())
+    #expect(await drop(env: folders.env, terminal: FakeTerminal(["y"])) == 0)
+    #expect(folders.sessions.isEmpty)
 }
 
 @Test func anUnfinishedSessionIsOfferedByTimeOnly() async throws {
