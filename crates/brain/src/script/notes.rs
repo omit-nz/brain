@@ -4,6 +4,7 @@
 use std::path::Path;
 
 use brain_index::Index;
+use brain_index::store::Store;
 use brain_note::sharing::named_private;
 use brain_note::{Split, Vault, under};
 use brain_platform::dirs::Dirs;
@@ -12,6 +13,7 @@ use sha2::{Digest, Sha256};
 use crate::callers;
 use crate::cli::read_out;
 use crate::config::Config;
+use crate::share;
 
 #[derive(Debug, serde::Serialize)]
 pub struct ScriptNote {
@@ -36,7 +38,7 @@ pub fn notes(
     let idx = Index::open(&dirs.data)?;
     idx.check(&config.vault)?;
     callers::resolve(&dirs.data, asking, false).apply(&idx)?;
-    let save = super::save_folder(dirs, vault)?;
+    let save = share::save_folder(&Store::open(&dirs.data)?, vault)?;
     let mut notes = Vec::new();
     for (id, path, title) in idx.under_folder(folder)? {
         // A folder grant does not reach what is private inside it.

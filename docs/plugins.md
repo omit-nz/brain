@@ -29,9 +29,11 @@ export async function run(brain) {
 
 `brain.newNotes(folder)` gives the notes that are new or changed since the last run that ended well: `{ id, path, title, lines, hash }`. A note kept from AI is never among them. One run hands over at most 4 MB of notes and leaves the rest for the next; a note larger than that is never given.
 
-`brain.work.add({ title, ref })` adds one step. A `ref` that has added a step adds no other, so make it from the note's id and what the step is about. It gives the new step's id, or nothing where the ref was used.
+`brain.work.add({ title, ref })` adds one step. Both are text. A `ref` that has added a step adds no other, so make it from the note's id and what the step is about. It gives the new step's id, or nothing where the ref was used.
 
-A step is theirs once added: it stays if its note is later changed, removed or kept from AI.\n\nA run has 10 seconds, 64 MB, at most 100 new steps and 500 characters a title. Past 100, `add` adds nothing and the run says more are waiting. There is no `import`, no `console` and no timer. A run that fails or has a step refused reads its notes again next time.
+A step is theirs once added: it stays if its note is later changed, removed or kept from AI.
+
+A run has 10 seconds, 64 MB, at most 100 new steps and 500 characters a title. Past 100, `add` adds nothing and the run says more are waiting. There is no `import`, no `console` and no timer. A run that fails or has a step refused reads its notes again next time.
 
 ## Turning one on
 

@@ -33,19 +33,26 @@ const MOST_ADDS: usize = 100;
 const LONGEST_TITLE: usize = 500;
 /// The notes a run hands its script, in bytes: well inside what the engine can hold.
 const MOST_NOTES: usize = 4 << 20;
+/// What the engine holds for a line besides its words, so a note of many tiny lines costs more.
+const LEAST_LINE: usize = 16;
+
+/// What begins the error of a script's own failure, which may quote a note.
+pub const SCRIPT_FAILED: &str = "the plugin's script failed: ";
 
 /// The script is handed these two and builds nothing else: strings in, strings out.
-const PRELUDE: &str = "(notes, add, refuse) => ({
-  newNotes: async (folder) => JSON.parse(notes(String(folder))),
-  work: { add: async (step) => {
-    try {
-      return add(String(step.title ?? '').toWellFormed(), String(step.ref ?? '').toWellFormed());
-    } catch (e) {
-      refuse();
-      throw e;
-    }
-  } },
-})";
+const PRELUDE: &str = "(notes, add, refuse) => {
+  const kept = (call) => {
+    try { return call(); } catch (e) { refuse(String(e?.message ?? e)); throw e; }
+  };
+  return {
+    newNotes: async (folder) => kept(() => JSON.parse(notes(String(folder)))),
+    work: { add: async (step) => kept(() => {
+      const ref = step.ref ?? '';
+      if (typeof ref !== 'string') throw new TypeError('a ref is text');
+      return add(String(step.title ?? '').toWellFormed(), ref.toWellFormed());
+    }) },
+  };
+}";
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Ran {
@@ -55,6 +62,8 @@ pub struct Ran {
     pub added: Vec<String>,
     /// Notes or steps were left for the next run.
     pub more: bool,
+    /// Why brain refused a call the script went on from: its notes are read again.
+    pub refused: Option<String>,
 }
 
 /// Runs the plugin `name` for the tool `asking`, in a process of its own.
@@ -119,8 +128,8 @@ struct Host {
     given: BTreeMap<String, String>,
     added: Vec<String>,
     adds: bool,
-    /// A step was refused, so the notes are read again even if the script goes on.
-    refused: bool,
+    /// Why a call was first refused: the notes are read again even if the script goes on.
+    refused: Option<String>,
     /// A step was over the cap, so the same.
     capped: bool,
     /// Notes this run had no room for.
@@ -142,7 +151,9 @@ impl Host {
         let mut new: Vec<&ScriptNote> = Vec::new();
         for note in held.iter().filter(|n| !self.steps.seen(&n.id, &n.hash)) {
             if !self.given.contains_key(&note.id) {
-                let size = note.lines.iter().map(|l| l.len() + 1).sum::<usize>();
+                // As it is handed over, which is what the engine has to hold.
+                let handed = serde_json::to_string(note)?.len();
+                let size = handed.max(note.lines.len() * LEAST_LINE);
                 // One larger than a whole run is never given, and is not waited for.
                 if size > self.room {
                     self.left |= size <= MOST_NOTES;
@@ -208,7 +219,7 @@ pub fn host(dirs: &Dirs, name: &str, asking: Option<&str>) -> anyhow::Result<Ran
         given: BTreeMap::new(),
         added: Vec::new(),
         adds: loaded.adds,
-        refused: false,
+        refused: None,
         capped: false,
         left: false,
         room: MOST_NOTES,
@@ -218,13 +229,15 @@ pub fn host(dirs: &Dirs, name: &str, asking: Option<&str>) -> anyhow::Result<Ran
         .context("the script's engine is still open")?
         .into_inner();
     let read = host.given.len();
-    if !host.refused && !host.capped {
+    if host.refused.is_none() && !host.capped {
         host.steps.finish(host.given)?;
     }
     Ok(Ran {
         read,
         added: host.added,
-        more: host.capped || host.left,
+        // Notes that stay unread would be handed over again, and those after them never.
+        more: host.capped || (host.left && host.refused.is_none()),
+        refused: host.refused,
     })
 }
 
@@ -268,7 +281,9 @@ fn script(source: &str, host: &Rc<RefCell<Host>>) -> anyhow::Result<()> {
                 },
             )?;
             let refuses = host.clone();
-            let refuse = Function::new(ctx.clone(), move || refuses.borrow_mut().refused = true)?;
+            let refuse = Function::new(ctx.clone(), move |why: String| {
+                refuses.borrow_mut().refused.get_or_insert(why);
+            })?;
             let make: Function = ctx.eval(PRELUDE)?;
             let brain: Object = make.call((new_notes, add, refuse))?;
             let run: Function = module.get("run")?;
@@ -283,12 +298,10 @@ fn script(source: &str, host: &Rc<RefCell<Host>>) -> anyhow::Result<()> {
             }
             Ok(())
         };
-        run()
-            .catch(&ctx)
-            .map_err(|e| anyhow!("the plugin's script failed: {e}"))
+        run().catch(&ctx).map_err(|e| anyhow!("{SCRIPT_FAILED}{e}"))
     })?;
     if let Some(said) = unhandled.borrow().first() {
-        bail!("the plugin's script failed: {said}");
+        bail!("{SCRIPT_FAILED}{said}");
     }
     Ok(())
 }

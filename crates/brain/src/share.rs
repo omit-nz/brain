@@ -155,6 +155,14 @@ pub fn resolve(vault: &Vault, save: &Path, typed: &str) -> anyhow::Result<String
     Ok(brain_note::rel_key(&spelled))
 }
 
+/// Where brain saves what an AI writes in this vault: the inbox before brain has a record of it.
+pub fn save_folder(store: &Store, vault: &Vault) -> anyhow::Result<PathBuf> {
+    Ok(match store.vault_id(&vault.root)? {
+        Some(id) => store.save_folder(&id)?,
+        None => vault.layout.inbox.clone(),
+    })
+}
+
 /// Leaves a request for the daemon to ask the person about, replacing any older one. With no
 /// daemon to show the window it fails with `no_daemon`, which is worded for whoever asked.
 pub fn ask(
@@ -165,10 +173,7 @@ pub fn ask(
     no_daemon: impl FnOnce() -> String,
 ) -> anyhow::Result<()> {
     let store = Store::open(&dirs.data)?;
-    let save = match store.vault_id(&vault.root)? {
-        Some(id) => store.save_folder(&id)?,
-        None => vault.layout.inbox.clone(),
-    };
+    let save = save_folder(&store, vault)?;
     let folder = resolve(vault, &save, typed)?;
     ensure!(
         dialog::supported(),

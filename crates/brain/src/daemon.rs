@@ -228,6 +228,10 @@ fn share_turn(
             got => match got
                 .context("the window's thread stopped")
                 .and_then(|answer| answered(dirs, vault, &asking.about, answer?, now))
+                .map_err(|e| match &asking.about {
+                    About::Plugin { name, .. } => of_plugin(name, e),
+                    About::Share { .. } => e,
+                })
                 .transpose()
             {
                 Some(outcome) => (asking.about.queue(), outcome),
@@ -243,6 +247,11 @@ fn share_turn(
         },
     };
     keep(dirs, queue, outcome, now);
+}
+
+/// A plugin's failure names it, as its answers do.
+fn of_plugin(name: &str, e: anyhow::Error) -> anyhow::Error {
+    e.context(format!("the plugin {name:?}"))
 }
 
 /// Keeps what came of a request for the person to be told, with no window waiting any more.
@@ -295,7 +304,11 @@ fn open_window(
     }
     let queue = &share::PLUGIN;
     let request = share::take(dirs, queue, now);
-    on_thread(dirs, queue, request, |r| plugin_on_record(dirs, vault, r)).map_err(|e| (queue, e))
+    on_thread(dirs, queue, request, |r: script::Request| {
+        let name = r.name.clone();
+        plugin_on_record(dirs, vault, r).map_err(|e| of_plugin(&name, e))
+    })
+    .map_err(|e| (queue, e))
 }
 
 /// The window for a request taken from `queue`, on a thread of its own, once `record` has put it

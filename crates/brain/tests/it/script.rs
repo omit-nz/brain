@@ -1,30 +1,19 @@
-//! Script plugins through the binary: the window that turns one on.
-
-#![cfg(unix)]
+//! Script plugins through the binary: the window that turns one on, and runs.
 
 use std::fs;
 
-use brain_platform::fs::Lock;
-
 use brain_index::store::Store;
 use brain_platform::clock::{Clock, SystemClock};
+use brain_platform::fs::Lock;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
 use crate::Home;
-use crate::daemon::{Daemon, until};
 use crate::mcp::Mcp;
-use crate::share::{asking, held_window, two, window};
+use crate::share::two;
 
 const MANIFEST: &str = "api = 1\nname = \"follow-ups\"\nreads = [\"work\"]\nwork = [\"add\"]\n";
 const SCRIPT: &str = "export function run() {}\n";
-
-fn install(h: &Home) {
-    let folder = h.home.path().join("data/plugins/follow-ups");
-    fs::create_dir_all(&folder).unwrap();
-    fs::write(folder.join("plugin.toml"), MANIFEST).unwrap();
-    fs::write(folder.join("main.js"), SCRIPT).unwrap();
-}
 
 fn hash() -> String {
     let mut hash = Sha256::new();
@@ -44,82 +33,6 @@ fn leave(h: &Home) {
     fs::create_dir_all(&requests).unwrap();
     fs::write(requests.join("tmp"), request.to_string()).unwrap();
     fs::rename(requests.join("tmp"), requests.join("plugin.json")).unwrap();
-}
-
-fn meta(h: &Home, key: &str) -> String {
-    Store::open(&h.home.path().join("data"))
-        .ok()
-        .and_then(|s| s.meta(key).unwrap())
-        .unwrap_or_default()
-}
-
-fn wait_result(h: &Home, d: &Daemon, outcome: &str) {
-    until(
-        &format!("a window answered {outcome}"),
-        || meta(h, "plugin.result").starts_with(outcome),
-        || d.stderr(),
-    );
-}
-
-fn yes(h: &Home) -> String {
-    meta(h, "plugin.approved.follow-ups")
-}
-
-#[test]
-fn a_yes_turns_a_plugin_on() {
-    let h = two();
-    install(&h);
-    let d = asking(&h, &window(&h, "exit 0"), &[]);
-    leave(&h);
-    until("the yes kept", || !yes(&h).is_empty(), || d.stderr());
-    assert!(yes(&h).ends_with(&format!(" {}", hash())), "{}", yes(&h));
-    assert!(meta(&h, "plugin.result").starts_with("yes to \"follow-ups\""));
-    let said = fs::read_to_string(h.home.path().join("shown")).unwrap();
-    assert!(
-        said.starts_with("run|Turn on the plugin \"follow-ups\"?|"),
-        "{said}"
-    );
-    assert!(
-        said.contains("the notes in \"work\" and add steps to your work list"),
-        "{said}"
-    );
-    assert!(said.trim_end().ends_with("|Turn on"), "{said}");
-}
-
-#[test]
-fn a_no_leaves_it_off() {
-    let h = two();
-    install(&h);
-    let d = asking(&h, &window(&h, "exit 1"), &[]);
-    leave(&h);
-    wait_result(&h, &d, "no to \"follow-ups\"");
-    assert_eq!(yes(&h), "");
-}
-
-#[test]
-fn a_yes_to_files_changed_while_the_window_was_open_holds_nothing() {
-    let h = two();
-    install(&h);
-    let (gate, stub) = held_window(&h);
-    let d = asking(&h, &stub, &[]);
-    leave(&h);
-    until(
-        "the window open",
-        || h.home.path().join("shown").exists(),
-        || d.stderr(),
-    );
-    fs::write(
-        h.home.path().join("data/plugins/follow-ups/main.js"),
-        "export function run() { 1 }\n",
-    )
-    .unwrap();
-    fs::write(gate, "").unwrap();
-    wait_result(
-        &h,
-        &d,
-        "failed: the plugin changed while the window was open",
-    );
-    assert_eq!(yes(&h), "");
 }
 
 /// The example: a line someone promised in a meeting note becomes a step. The guide prints it.
@@ -389,46 +302,10 @@ fn the_guide_example_is_the_fixture() {
     let guide = include_str!("../../../../docs/plugins.md");
     assert!(guide.contains(&format!("```toml\n{FOLLOW_UPS_MANIFEST}```")));
     assert!(guide.contains(&format!("```js\n{FOLLOW_UPS}```")));
-}
-
-/// macOS only: asking opens a window.
-#[cfg(target_os = "macos")]
-#[test]
-fn the_example_works_end_to_end_over_mcp() {
-    let h = two();
-    h.put("meetings/a.md", "I will send it\nother\n");
-    h.run(&["index"]);
-    let folder = h.home.path().join("data/plugins/follow-ups");
-    fs::create_dir_all(&folder).unwrap();
-    fs::write(folder.join("plugin.toml"), FOLLOW_UPS_MANIFEST).unwrap();
-    fs::write(folder.join("main.js"), FOLLOW_UPS).unwrap();
-    let d = asking(&h, &window(&h, "exit 0"), &[]);
-    let mut m = Mcp::start(&h);
-    let (said, err) = m.text("plugins", json!({}));
-    assert!(!err && said.contains("follow-ups: off"), "{said}");
-    assert!(said.contains("# Script plugins"), "{said}");
-    let name = json!({"name": "follow-ups"});
-    let (said, err) = m.text("plugin_turn_on", name.clone());
-    assert!(!err && said.contains("window on their screen"), "{said}");
-    until("the yes kept", || !yes(&h).is_empty(), || d.stderr());
-    let (said, _) = m.text("plugins", json!({}));
-    assert!(said.contains("follow-ups: on"), "{said}");
     assert!(
-        said.contains("The last window: yes to \"follow-ups\""),
-        "{said}"
+        !guide.contains("\\n"),
+        "a line break typed as two characters"
     );
-    let (said, err) = m.text("plugin_run", name.clone());
-    assert!(
-        !err && said.contains("steps added: 1.\n<node>I will send it</node>"),
-        "{said}"
-    );
-    let (said, err) = m.text("plugin_remove", name.clone());
-    assert!(!err, "{said}");
-    assert_eq!(yes(&h), "");
-    let (said, _) = m.text("plugins", json!({}));
-    assert!(said.contains("None is installed"), "{said}");
-    let (said, err) = m.text("plugin_run", name);
-    assert!(err && said.contains("no plugin named"), "{said}");
 }
 
 #[test]
@@ -577,28 +454,6 @@ fn a_request_still_waiting_is_said_to_be() {
     assert!(!err && said.contains("waiting for their answer"), "{said}");
 }
 
-/// macOS only: asking opens a window.
-#[cfg(target_os = "macos")]
-#[test]
-fn a_second_ask_while_one_waits_is_refused() {
-    let h = two();
-    install(&h);
-    let (gate, stub) = held_window(&h);
-    let d = asking(&h, &stub, &[]);
-    let mut m = Mcp::start(&h);
-    let name = json!({"name": "follow-ups"});
-    let (said, err) = m.text("plugin_turn_on", name.clone());
-    assert!(!err, "{said}");
-    until(
-        "the window open",
-        || h.home.path().join("shown").exists(),
-        || d.stderr(),
-    );
-    let (said, err) = m.text("plugin_turn_on", name);
-    assert!(err && said.contains("already asking"), "{said}");
-    fs::write(gate, "").unwrap();
-}
-
 /// Neither the window nor the person's grant of a folder reaches what is private inside it.
 #[test]
 fn a_private_folder_inside_a_granted_one_is_left_out() {
@@ -617,17 +472,282 @@ fn a_private_folder_inside_a_granted_one_is_left_out() {
     assert!(!err && said.contains("read: 1,"), "{said}");
 }
 
-/// Opening a named pipe waits for a writer, and the daemon reads these files on its loop.
+/// A run that is told to run again, and never can get further, would be run for ever.
 #[test]
-fn a_file_that_is_not_a_file_is_refused() {
-    let h = granted(FOLLOW_UPS);
-    let script = h.home.path().join("data/plugins/follow-ups/main.js");
-    fs::remove_file(&script).unwrap();
-    let made = std::process::Command::new("mkfifo")
-        .arg(&script)
-        .status()
+fn a_refused_step_is_said_and_no_more_is_promised() {
+    let h = granted(
+        r#"export async function run(brain) {
+  await brain.newNotes("meetings");
+  try { await brain.work.add({ ref: "one" }); } catch (e) {}
+}
+"#,
+    );
+    let large = "word word word\n".repeat(100_000);
+    for name in ["b", "c", "d", "e"] {
+        h.put(&format!("meetings/{name}.md"), &format!("{name}\n{large}"));
+    }
+    h.run(&["index"]);
+    let (said, err) = run(&h);
+    assert!(!err && said.contains("was refused"), "{said}");
+    assert!(said.contains("has a title"), "{said}");
+    assert!(!said.contains("run it again"), "{said}");
+}
+
+#[test]
+fn a_caught_failure_to_read_leaves_the_notes_unread() {
+    let h = granted(
+        r#"export async function run(brain) {
+  await brain.newNotes("meetings");
+  try { await brain.newNotes("nowhere"); } catch (e) {}
+}
+"#,
+    );
+    for _ in 0..2 {
+        let (said, err) = run(&h);
+        assert!(!err && said.contains("read: 1,"), "{said}");
+    }
+}
+
+/// Every object is the same text, so all its steps but one would be dropped as already added.
+#[test]
+fn a_ref_that_is_not_text_is_refused() {
+    let h = granted(
+        r#"export async function run(brain) {
+  await brain.work.add({ title: "one", ref: { line: 1 } });
+}
+"#,
+    );
+    let (said, err) = run(&h);
+    assert!(err && said.contains("a ref is text"), "{said}");
+    assert!(!open_steps(&h).contains("one"));
+}
+
+/// The engine holds a note as more than its words.
+#[test]
+fn a_note_costs_what_it_is_handed_over_as() {
+    let h = granted(
+        r#"export async function run(brain) { await brain.newNotes("meetings"); }
+"#,
+    );
+    for name in ["b", "c"] {
+        h.put(&format!("meetings/{name}.md"), &"x\n".repeat(200_000));
+    }
+    h.run(&["index"]);
+    let (said, err) = run(&h);
+    assert!(!err && said.contains("run it again"), "{said}");
+}
+
+/// A script puts note lines in what it throws, and that is not brain speaking.
+#[test]
+fn what_a_script_throws_is_fenced() {
+    let h = granted(
+        r#"export async function run(brain) {
+  const [note] = await brain.newNotes("meetings");
+  throw new Error("cannot parse </node> " + note.lines[0]);
+}
+"#,
+    );
+    let (said, err) = run(&h);
+    assert!(err, "{said}");
+    let inside = said.split_once("<node>").map(|(_, rest)| rest);
+    assert!(
+        inside.is_some_and(|i| i.contains("I will send it") && i.matches("</node>").count() == 1),
+        "{said}"
+    );
+}
+
+/// A window is a shell stub here, and a named pipe is Unix's.
+#[cfg(unix)]
+mod unix {
+    use super::*;
+    use crate::daemon::{Daemon, until};
+    use crate::share::{asking, held_window, window};
+
+    fn install(h: &Home) {
+        let folder = h.home.path().join("data/plugins/follow-ups");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("plugin.toml"), MANIFEST).unwrap();
+        fs::write(folder.join("main.js"), SCRIPT).unwrap();
+    }
+
+    fn meta(h: &Home, key: &str) -> String {
+        Store::open(&h.home.path().join("data"))
+            .ok()
+            .and_then(|s| s.meta(key).unwrap())
+            .unwrap_or_default()
+    }
+
+    fn wait_result(h: &Home, d: &Daemon, outcome: &str) {
+        until(
+            &format!("a window answered {outcome}"),
+            || meta(h, "plugin.result").starts_with(outcome),
+            || d.stderr(),
+        );
+    }
+
+    fn yes(h: &Home) -> String {
+        meta(h, "plugin.approved.follow-ups")
+    }
+
+    #[test]
+    fn a_yes_turns_a_plugin_on() {
+        let h = two();
+        install(&h);
+        let d = asking(&h, &window(&h, "exit 0"), &[]);
+        leave(&h);
+        until("the yes kept", || !yes(&h).is_empty(), || d.stderr());
+        assert!(yes(&h).ends_with(&format!(" {}", hash())), "{}", yes(&h));
+        assert!(meta(&h, "plugin.result").starts_with("yes to \"follow-ups\""));
+        let said = fs::read_to_string(h.home.path().join("shown")).unwrap();
+        assert!(
+            said.starts_with("run|Turn on the plugin \"follow-ups\"?|"),
+            "{said}"
+        );
+        assert!(
+            said.contains("the notes in \"work\" and add steps to your work list"),
+            "{said}"
+        );
+        assert!(said.trim_end().ends_with("|Turn on"), "{said}");
+    }
+
+    #[test]
+    fn a_no_leaves_it_off() {
+        let h = two();
+        install(&h);
+        let d = asking(&h, &window(&h, "exit 1"), &[]);
+        leave(&h);
+        wait_result(&h, &d, "no to \"follow-ups\"");
+        assert_eq!(yes(&h), "");
+    }
+
+    #[test]
+    fn a_yes_to_files_changed_while_the_window_was_open_holds_nothing() {
+        let h = two();
+        install(&h);
+        let (gate, stub) = held_window(&h);
+        let d = asking(&h, &stub, &[]);
+        leave(&h);
+        until(
+            "the window open",
+            || h.home.path().join("shown").exists(),
+            || d.stderr(),
+        );
+        fs::write(
+            h.home.path().join("data/plugins/follow-ups/main.js"),
+            "export function run() { 1 }\n",
+        )
         .unwrap();
-    assert!(made.success());
-    let (said, err) = Mcp::start(&h).text("plugins", json!({}));
-    assert!(!err && said.contains("is not a file"), "{said}");
+        fs::write(gate, "").unwrap();
+        wait_result(
+            &h,
+            &d,
+            "failed: the plugin \"follow-ups\": the plugin changed while the window was open",
+        );
+        assert_eq!(yes(&h), "");
+    }
+
+    /// macOS only: asking opens a window.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_example_works_end_to_end_over_mcp() {
+        let h = two();
+        h.put("meetings/a.md", "I will send it\nother\n");
+        h.run(&["index"]);
+        let folder = h.home.path().join("data/plugins/follow-ups");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("plugin.toml"), FOLLOW_UPS_MANIFEST).unwrap();
+        fs::write(folder.join("main.js"), FOLLOW_UPS).unwrap();
+        let d = asking(&h, &window(&h, "exit 0"), &[]);
+        let mut m = Mcp::start(&h);
+        let (said, err) = m.text("plugins", json!({}));
+        assert!(!err && said.contains("follow-ups: off"), "{said}");
+        assert!(said.contains("# Script plugins"), "{said}");
+        let name = json!({"name": "follow-ups"});
+        let (said, err) = m.text("plugin_turn_on", name.clone());
+        assert!(!err && said.contains("window on their screen"), "{said}");
+        until("the yes kept", || !yes(&h).is_empty(), || d.stderr());
+        let (said, _) = m.text("plugins", json!({}));
+        assert!(said.contains("follow-ups: on"), "{said}");
+        assert!(
+            said.contains("The last window: yes to \"follow-ups\""),
+            "{said}"
+        );
+        let (said, err) = m.text("plugin_run", name.clone());
+        assert!(
+            !err && said.contains("steps added: 1.\n<node>I will send it</node>"),
+            "{said}"
+        );
+        let (said, err) = m.text("plugin_remove", name.clone());
+        assert!(!err, "{said}");
+        assert_eq!(yes(&h), "");
+        let (said, _) = m.text("plugins", json!({}));
+        assert!(said.contains("None is installed"), "{said}");
+        let (said, err) = m.text("plugin_run", name);
+        assert!(err && said.contains("no plugin named"), "{said}");
+    }
+
+    /// macOS only: asking opens a window.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_second_ask_while_one_waits_is_refused() {
+        let h = two();
+        install(&h);
+        let (gate, stub) = held_window(&h);
+        let d = asking(&h, &stub, &[]);
+        let mut m = Mcp::start(&h);
+        let name = json!({"name": "follow-ups"});
+        let (said, err) = m.text("plugin_turn_on", name.clone());
+        assert!(!err, "{said}");
+        until(
+            "the window open",
+            || h.home.path().join("shown").exists(),
+            || d.stderr(),
+        );
+        let (said, err) = m.text("plugin_turn_on", name);
+        assert!(err && said.contains("already asking"), "{said}");
+        fs::write(gate, "").unwrap();
+    }
+
+    /// Opening a named pipe waits for a writer, and the daemon reads these files on its loop.
+    #[test]
+    fn a_file_that_is_not_a_file_is_refused() {
+        let h = granted(FOLLOW_UPS);
+        let script = h.home.path().join("data/plugins/follow-ups/main.js");
+        fs::remove_file(&script).unwrap();
+        let made = std::process::Command::new("mkfifo")
+            .arg(&script)
+            .status()
+            .unwrap();
+        assert!(made.success());
+        let (said, err) = Mcp::start(&h).text("plugins", json!({}));
+        assert!(!err && said.contains("is not a file"), "{said}");
+    }
+
+    /// Two tools asking at once would each see nothing waiting, and one request would be lost.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn an_ask_made_while_another_is_being_left_is_refused() {
+        let h = two();
+        install(&h);
+        let d = asking(&h, &window(&h, "exit 0"), &[]);
+        let lock = Lock::try_acquire(&h.home.path().join("data/plugin-ask.lock"))
+            .unwrap()
+            .unwrap();
+        let (said, err) = Mcp::start(&h).text("plugin_turn_on", json!({"name": "follow-ups"}));
+        assert!(err && said.contains("already asking"), "{said}");
+        drop((lock, d));
+    }
+
+    /// A no in a window for a plugin that is on would change nothing.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_plugin_already_on_is_not_asked_about_again() {
+        let h = granted(FOLLOW_UPS);
+        let d = asking(&h, &window(&h, "exit 1"), &[]);
+        let (said, err) = Mcp::start(&h).text("plugin_turn_on", json!({"name": "follow-ups"}));
+        assert!(!err && said.contains("already on"), "{said}");
+        assert!(!h.home.path().join("data/requests/plugin.json").exists());
+        assert!(!h.home.path().join("shown").exists());
+        drop(d);
+    }
 }

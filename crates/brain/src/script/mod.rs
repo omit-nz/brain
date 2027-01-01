@@ -10,7 +10,7 @@ use brain_index::store::Store;
 use brain_note::Vault;
 use brain_platform::dialog;
 use brain_platform::dirs::Dirs;
-use brain_platform::fs::{archive, is_folder};
+use brain_platform::fs::{Lock, archive, is_folder};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
@@ -51,19 +51,10 @@ impl share::Dated for Request {
 /// The plugin installed as `name`, as its files are now.
 pub fn named(dirs: &Dirs, vault: &Vault, name: &str) -> anyhow::Result<Loaded> {
     ensure!(extension::plain(name), "{name:?} is not a plugin's name");
-    let save = save_folder(dirs, vault)?;
+    let save = share::save_folder(&Store::open(&dirs.data)?, vault)?;
     let folder = extension::home(dirs, name);
     ensure!(is_folder(&folder), "there is no plugin named {name:?}");
     manifest::load(vault, &save, &folder)
-}
-
-/// Where brain saves what an AI writes in this vault.
-fn save_folder(dirs: &Dirs, vault: &Vault) -> anyhow::Result<PathBuf> {
-    let store = Store::open(&dirs.data)?;
-    Ok(match store.vault_id(&vault.root)? {
-        Some(id) => store.save_folder(&id)?,
-        None => vault.layout.inbox.clone(),
-    })
 }
 
 /// What the store keeps of a yes: the notes folder it was given for and the files it was given to.
@@ -147,15 +138,19 @@ pub fn remove(dirs: &Dirs, name: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Leaves a request for the daemon to ask the person about, replacing any older one.
+/// Leaves a request for the daemon to ask the person about, one at a time. False where the plugin
+/// is on as it is, since a no there would change nothing.
 pub fn ask(
     dirs: &Dirs,
     vault: &Vault,
     name: &str,
     now: Timestamp,
     no_daemon: impl FnOnce() -> String,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<bool> {
     let loaded = named(dirs, vault, name)?;
+    if approved(dirs, vault, &loaded)? {
+        return Ok(false);
+    }
     ensure!(
         dialog::supported(),
         "windows are macOS only at first, so no plugin can be turned on here yet"
@@ -163,18 +158,19 @@ pub fn ask(
     if !daemon::running(dirs) {
         bail!(no_daemon());
     }
-    // A second request would replace the first with no word to anyone.
-    ensure!(
-        !waiting(dirs)?,
-        "brain is already asking them about a plugin; wait for their answer"
-    );
+    // A second request would replace the first with no word to anyone. Locked, since two tools can
+    // ask at once.
+    let busy = "brain is already asking them about a plugin; wait for their answer";
+    let _lock = Lock::try_acquire(&dirs.data.join("plugin-ask.lock"))?.context(busy)?;
+    ensure!(!waiting(dirs)?, "{busy}");
     let request = Request {
         vault: vault.root.clone(),
         name: loaded.name,
         hash: loaded.hash,
         at: now,
     };
-    share::leave(dirs, &share::PLUGIN, &request)
+    share::leave(dirs, &share::PLUGIN, &request)?;
+    Ok(true)
 }
 
 /// Whether a plugin has been asked about and not answered yet.

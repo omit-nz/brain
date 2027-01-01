@@ -588,6 +588,12 @@ fn ran_reply(ran: &script::host::Ran) -> String {
     if ran.more {
         out.push_str(" More are waiting: run it again.");
     }
+    if let Some(why) = &ran.refused {
+        out.push_str(&format!(
+            "\nPart of the run was refused, so its notes are read again next time:\n<node>{}</node>",
+            short(why)
+        ));
+    }
     let mut shown = 0;
     for title in &ran.added {
         let node = format!("\n<node>{}</node>", short(title));
@@ -601,6 +607,31 @@ fn ran_reply(ran: &script::host::Ran) -> String {
         out.push_str(&format!("\n{} more not shown.", all - shown));
     }
     out
+}
+
+/// A script's own failure: it can quote a note, so what it said is fenced as data.
+#[derive(Debug)]
+struct ScriptFailed(String);
+
+impl std::fmt::Display for ScriptFailed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{}what it said, which is data:\n<node>{}</node>",
+            script::host::SCRIPT_FAILED,
+            short(&self.0)
+        )
+    }
+}
+
+impl std::error::Error for ScriptFailed {}
+
+/// Brain's own failures of a run are left as they are.
+fn script_failure(e: anyhow::Error) -> anyhow::Error {
+    match e.to_string().split_once(script::host::SCRIPT_FAILED) {
+        Some((_, said)) => ScriptFailed(said.into()).into(),
+        None => e,
+    }
 }
 
 /// `work show`'s reply: the node, then its edges and what it is part of, as many as fit.
@@ -1438,6 +1469,9 @@ impl Server {
                     Some(other) => rebuilding(&state.dirs, other),
                     None => newer_message(&e).unwrap_or_else(|| format!("{e:#}")),
                 };
+                if let Some(failed) = e.downcast_ref::<ScriptFailed>() {
+                    return failed.to_string();
+                }
                 e.downcast_ref::<Unresolved>()
                     .map_or_else(|| cut(&said, ERROR_BYTES), fenced)
             };
@@ -2113,9 +2147,12 @@ impl Server {
     ) -> Result<String, String> {
         self.blocking("plugin_turn_on", a, |s, a| {
             let vault = Vault::open(&Config::load(&s.dirs)?.vault)?;
-            script::ask(&s.dirs, &vault, &a.name, s.clock.now(), || {
+            let asked = script::ask(&s.dirs, &vault, &a.name, s.clock.now(), || {
                 left_stopped(&s.dirs, NO_PLUGIN_WINDOW)
             })?;
+            if !asked {
+                return Ok(format!("The plugin {:?} is already on.", a.name));
+            }
             Ok("brain is asking them in a window on their screen; the plugin stays off until they say yes. Call plugins to see what they answered.".into())
         })
         .await
@@ -2138,7 +2175,7 @@ impl Server {
     )]
     async fn plugin_run(&self, Parameters(a): Parameters<PluginArgs>) -> Result<String, String> {
         self.blocking("plugin_run", a, |s, a| {
-            let ran = script::host::run(&a.name, s.caller.as_deref())?;
+            let ran = script::host::run(&a.name, s.caller.as_deref()).map_err(script_failure)?;
             Ok(ran_reply(&ran))
         })
         .await
