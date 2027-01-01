@@ -8,10 +8,9 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Context;
 use brain_platform::dirs::Dirs;
-use brain_platform::fs::remove_any;
 use serde_json::Value;
 
-use super::{Server, found, installed, say, worked};
+use super::{Server, found, installed, say, unwritten, worked};
 use crate::setup::resolved;
 use crate::{connect, plugin};
 
@@ -150,5 +149,9 @@ pub(super) fn antigravity(dirs: &Dirs, home: &Path) -> anyhow::Result<()> {
             say("Removed brain's plugin from Antigravity.");
         }
     }
-    Ok(remove_any(&dirs.data.join(plugin::AGY_FOLDER))?)
+    unwritten(
+        &dirs.data.join(plugin::AGY_FOLDER),
+        plugin::unwrite_antigravity,
+    )
+    .context("Antigravity")
 }

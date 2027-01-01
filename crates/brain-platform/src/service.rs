@@ -154,6 +154,8 @@ pub enum LoginItem {
     Anothers,
     /// This home's was deleted, and launchd left alone: what it has loaded is this other file.
     LoadedElsewhere(PathBuf),
+    /// launchd could not say whether it is loaded, for this reason, so it was kept.
+    Unasked(io::Error),
 }
 
 /// The person's one login item and the `launchctl` that loads it, named by the paths the caller
@@ -379,10 +381,10 @@ impl Launchctl {
                     .then_some(file),
                 None if accounts => None,
                 None => {
-                    return Err(io::Error::other(format!(
+                    return Ok(LoginItem::Unasked(io::Error::other(format!(
                         "launchctl {} does not say which login item it runs",
                         print.join(" ")
-                    )));
+                    ))));
                 }
             };
             if let Some(other) = other {
@@ -392,7 +394,7 @@ impl Launchctl {
             self.run(&["bootout", &service])?;
         } else if loaded.status.code() != Some(NOT_LOADED) {
             // It may be loaded, and the property list is how a later run finds it.
-            return Err(failed(&print, &loaded));
+            return Ok(LoginItem::Unasked(failed(&print, &loaded)));
         }
         crate::fs::remove(&path)?;
         Ok(LoginItem::Removed)

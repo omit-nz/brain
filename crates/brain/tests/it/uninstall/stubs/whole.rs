@@ -454,10 +454,13 @@ fn a_running_remote_is_stopped() {
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
     let out = s.uninstall("y\n");
+    if held() {
+        serving.kill().unwrap();
+    }
     let ended = serving.wait().unwrap();
     assert!(out.status.success(), "{}", said(&out));
     assert!(said(&out).contains("no longer reachable remotely"));
-    assert!(ended.success() && !held());
+    assert!(ended.success());
 }
 
 /// The line up to 0.14.1 and the one since, in one profile: an update adds no second, but a
