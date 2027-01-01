@@ -561,6 +561,37 @@ mod stubs {
         assert!(s.data("bin").symlink_metadata().is_ok() && s.link().exists());
     }
 
+    /// A `bin` that is a file, or that cannot be listed, stops it while all it would go on to take
+    /// is still there.
+    #[test]
+    fn a_program_folder_brain_cannot_look_in_is_said_before_the_rest_goes() {
+        for file in [true, false] {
+            let s = Installed::new();
+            let bin = s.data("bin");
+            if file {
+                fs::remove_dir_all(&bin).unwrap();
+                put(&bin, "mine");
+            } else {
+                fs::set_permissions(&bin, fs::Permissions::from_mode(0o300)).unwrap();
+            }
+            let out = s.uninstall_with_keychain("y\n", "held");
+            if !file {
+                fs::set_permissions(&bin, fs::Permissions::from_mode(0o700)).unwrap();
+            }
+            assert_eq!(out.status.code(), Some(1), "{}", said(&out));
+            let way = format!("Not done: look at {}", bin.display());
+            assert!(said(&out).contains(&way), "{}", said(&out));
+            assert!(
+                s.data("test-secrets/Feed/zernio-key").exists(),
+                "{}",
+                said(&out)
+            );
+            assert!(s.link().symlink_metadata().is_ok(), "{}", said(&out));
+            assert!(fs::read_to_string(s.profile()).unwrap().contains(PATH_LINE));
+            assert_eq!(bin.is_file(), file);
+        }
+    }
+
     #[test]
     fn a_daemon_still_running_keeps_the_program() {
         let s = Installed::new();
@@ -951,6 +982,39 @@ mod stubs {
             brain_platform::service::LoginItem::Anothers
         ));
         assert!(s.plist().exists() && s.launchctl.calls().is_empty());
+    }
+
+    /// The other way round: a brain with a `BRAIN_HOME`, against the everyday install's item.
+    #[test]
+    fn a_brain_with_a_home_of_its_own_leaves_the_default_brains_login_item() {
+        let s = Installed::new();
+        let plist = brain_platform::service::plist(&s.exe(), Path::new("/log"), None);
+        put(&s.plist(), &plist);
+        let out = s.uninstall("y\n");
+        assert!(out.status.success(), "{}", said(&out));
+        assert!(said(&out).contains("belongs to another brain"));
+        assert_eq!(fs::read_to_string(s.plist()).unwrap(), plist);
+        assert!(s.launchctl.calls().is_empty(), "{:?}", s.launchctl.calls());
+    }
+
+    /// The item is taken away while launchd is asked, and what launchd has loaded is gone too.
+    #[test]
+    fn two_login_items_that_are_not_there_are_not_one() {
+        let s = Installed::new();
+        let gone = s.h.user.path().join("gone.plist");
+        s.has_loaded(&gone);
+        let script = fs::read_to_string(s.launchctl.path()).unwrap();
+        let takes = format!("{script}/bin/rm -f '{}'\n", s.plist().display());
+        fs::write(s.launchctl.path(), takes).unwrap();
+        let out = s.uninstall("y\n");
+        let calls = s.launchctl.calls();
+        assert!(calls.iter().any(|c| c.starts_with("print ")), "{calls:?}");
+        assert!(
+            !calls.iter().any(|c| c.starts_with("bootout")),
+            "{}",
+            said(&out)
+        );
+        assert!(!s.plist().exists());
     }
 
     #[test]

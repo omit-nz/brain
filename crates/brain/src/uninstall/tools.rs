@@ -143,21 +143,18 @@ pub(super) fn gemini(dirs: &Dirs, home: &Path) -> anyhow::Result<()> {
 
 /// Whether the plugin Antigravity has installed as `brain` runs this install in its hooks.
 fn plugin_is_ours(home: &Path, dirs: &Dirs) -> anyhow::Result<Option<bool>> {
-    fn runs(value: &Value, program: &str) -> bool {
+    fn runs(value: &Value, exe: &Path) -> bool {
         match value {
-            Value::String(text) => text.contains(program),
-            Value::Array(all) => all.iter().any(|v| runs(v, program)),
-            Value::Object(all) => all.values().any(|v| runs(v, program)),
+            Value::String(text) => connect::runs(text, exe),
+            Value::Array(all) => all.iter().any(|v| runs(v, exe)),
+            Value::Object(all) => all.values().any(|v| runs(v, exe)),
             _ => false,
         }
     }
     let Some(hooks) = json(&plugin::agy_installed(home).join("hooks.json"))? else {
         return Ok(None);
     };
-    let exe = installed(dirs);
-    Ok(Some([resolved(&exe), exe].iter().any(|exe| {
-        runs(&hooks, &format!("'{}' hook ", exe.display()))
-    })))
+    Ok(Some(runs(&hooks, &installed(dirs))))
 }
 
 /// The server, the plugin Antigravity copied, and the copy brain staged for it.

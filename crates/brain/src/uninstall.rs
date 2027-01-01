@@ -724,9 +724,11 @@ fn updates_held(dirs: &Dirs) -> anyhow::Result<Option<Lock>> {
          move it back to {0}, in place of the link",
         dirs.bin.display()
     );
-    if !dirs.bin.is_dir() {
-        return Ok(None);
-    }
+    // Looked at as `programs` will, so that what stops it is said while the keys are still there.
+    match std::fs::read_dir(&dirs.bin) {
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        entries => entries.with_context(|| format!("look at {}", dirs.bin.display()))?,
+    };
     let lock = dirs.bin.join(update::UPDATE_LOCK);
     let held = Lock::try_acquire(&lock).with_context(|| format!("look at {}", lock.display()))?;
     anyhow::ensure!(

@@ -325,6 +325,39 @@ fn a_block_another_codex_folder_reads_through_a_link_is_left_for_it() {
     }
 }
 
+/// Two Codex folders brain is connected in whose AGENTS.md links to one file: neither keeps the
+/// block for the other, whichever the shell names.
+#[test]
+fn a_block_two_of_brains_own_codex_folders_share_goes() {
+    for shell in [None, WORK] {
+        let (p, _) = person(false);
+        let shared = p.user().join("dotfiles/AGENTS.md");
+        put(&shared, "mine\n");
+        for folder in [".codex", ".codex-work"] {
+            symlink(&shared, p.user().join(folder).join("AGENTS.md")).unwrap();
+        }
+        connected(&p, None);
+        connected(&p, WORK);
+        let with = fs::read_to_string(&shared).unwrap();
+        assert_eq!(with.matches("brain:begin").count(), 1, "{with}");
+        let out = uninstalled(&p, shell);
+        assert!(out.status.success(), "{}", said(&out));
+        // The second folder's turn would take it out too, after the first had called it in use.
+        assert!(!said(&out).contains("Left brain's lines"), "{}", said(&out));
+        assert_eq!(
+            fs::read_to_string(&shared).unwrap(),
+            "mine\n",
+            "{}",
+            said(&out)
+        );
+        for folder in [".codex", ".codex-work"] {
+            let folder = p.user().join(folder);
+            assert!(!folder.join("config.toml").exists(), "{}", said(&out));
+            assert_eq!(fs::read_link(folder.join("AGENTS.md")).unwrap(), shared);
+        }
+    }
+}
+
 /// A Codex folder whose name says it is a copy, and whose AGENTS.md links to the same file. It may
 /// be in use by another brain, and no tool may run on it to ask.
 #[test]

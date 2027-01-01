@@ -612,7 +612,7 @@ pub(crate) fn remove_codex_hooks(home: &Path, exe: Option<&Path>) -> anyhow::Res
 
 /// Whether the hook command `found` runs `exe`, which brain writes into it in single quotes. A
 /// person may have put a quoted word of their own before it.
-fn runs(found: &str, exe: &Path) -> bool {
+pub(crate) fn runs(found: &str, exe: &Path) -> bool {
     let program = found
         .split_once("' hook ")
         .and_then(|(before, _)| before.rsplit_once('\''));

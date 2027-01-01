@@ -379,7 +379,15 @@ impl Launchctl {
             };
             let accounts = self.check_home().is_ok();
             let other = match value("path = ").map(PathBuf::from) {
-                Some(file) if file.canonicalize().ok() == path.canonicalize().ok() => None,
+                // Two files that cannot be found are not one file.
+                Some(file)
+                    if matches!(
+                        (file.canonicalize(), path.canonicalize()),
+                        (Ok(theirs), Ok(ours)) if theirs == ours
+                    ) =>
+                {
+                    None
+                }
                 Some(file) if file.exists() || !accounts => Some(file),
                 // Its file is gone or cannot be looked at, so its program says whose the job is.
                 Some(file) => {

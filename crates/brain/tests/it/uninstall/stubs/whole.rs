@@ -395,6 +395,39 @@ fn another_brains_antigravity_plugin_is_left() {
     assert!(hooks.exists());
 }
 
+/// One that runs this install through the link in `~/.local/bin` is this brain's.
+#[test]
+fn an_antigravity_plugin_that_runs_brain_through_its_link_goes() {
+    let s = Installed::new();
+    let plugins = s.h.user.path().join(".gemini/config/plugins");
+    let hooks = plugins.join("brain/hooks.json");
+    put(
+        &hooks,
+        &format!(
+            "{{\"command\":\"'{}' hook --door antigravity stop\"}}",
+            s.link().display()
+        ),
+    );
+    let agy = s.tools.path().join("agy");
+    script(
+        &agy,
+        &format!(
+            "[ \"$*\" != 'plugin uninstall brain' ] || /bin/rm -r '{}/brain'",
+            plugins.display()
+        ),
+    );
+    let out = s
+        .command("empty")
+        .env("BRAIN_AGY", agy)
+        .write_stdin("y\n")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", said(&out));
+    let line = "Removed brain's plugin from Antigravity.";
+    assert!(said(&out).contains(line), "{}", said(&out));
+    assert!(!hooks.exists());
+}
+
 /// Two brains' hooks in one file: only those that run this install go.
 #[test]
 fn another_brains_codex_hooks_are_left() {
@@ -656,7 +689,11 @@ fn a_brain_in_another_home_leaves_the_accounts_login_item_loaded() {
         let loaded = loaded.map(|file: PathBuf| if ours { s.plist() } else { file });
         match &loaded {
             Some(file) => s.has_loaded(file),
-            None => script(&s.launchctl.path(), "exit 0"),
+            None => {
+                let calls = s.launchctl.path().with_file_name("calls");
+                let notes = format!("echo \"$*\" >> '{}'", calls.display());
+                script(&s.launchctl.path(), &notes);
+            }
         }
         let out = s
             .command("empty")
@@ -664,7 +701,9 @@ fn a_brain_in_another_home_leaves_the_accounts_login_item_loaded() {
             .write_stdin("y\n")
             .output()
             .unwrap();
-        let booted = s.launchctl.calls().iter().any(|c| c.starts_with("bootout"));
+        let calls = s.launchctl.calls();
+        assert!(calls.iter().any(|c| c.starts_with("print ")), "{calls:?}");
+        let booted = calls.iter().any(|c| c.starts_with("bootout"));
         assert_eq!(booted, ours, "{loaded:?}: {}", said(&out));
         // With no word of which file is loaded, this one is kept.
         assert_eq!(s.plist().exists(), loaded.is_none(), "{}", said(&out));
