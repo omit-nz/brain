@@ -184,8 +184,8 @@ fn of_work(data: &Path) -> anyhow::Result<Vec<Fault>> {
                 let name = format!("{WORK_COPIES}/{copy}");
                 match read_any(data, &name)? {
                     Held::Records { conn, .. } => rows += nodes(&conn, &name)?,
-                    // Another name is no copy: a log, or one a cut run left half made.
-                    Held::Faulty(fault) if copy.ends_with(".db") => {
+                    // Another name is no copy: a log, one a cut run left half made, or a stray.
+                    Held::Faulty(fault) if crate::copies::named(&copy).is_some() => {
                         found.push(Fault {
                             file: name,
                             ..fault

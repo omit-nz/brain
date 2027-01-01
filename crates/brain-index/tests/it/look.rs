@@ -301,7 +301,13 @@ fn a_healthy_folder_of_an_earlier_release_is_folded() {
         ("what is no work copy", |f| {
             released(f, &fold::STORE);
             put(f, "work-copies/1.2026-12-01.db", b"");
-            for name in [".DS_Store", "2.2026-12-02.db.tmp.1", "1.2026-12-01.db-wal"] {
+            for name in [
+                ".DS_Store",
+                "2.2026-12-02.db.tmp.1",
+                "1.2026-12-01.db-wal",
+                "mine.db",
+                "2.old.db",
+            ] {
                 put(f, &format!("work-copies/{name}"), b"cut short");
             }
         }),
