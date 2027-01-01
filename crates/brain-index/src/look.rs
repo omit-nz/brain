@@ -1,12 +1,13 @@
 //! What is looked at before the first upgrade of a folder a release before `brain.db` wrote: a
 //! folder that is not plainly healthy is left as it is, with a list of what is wrong. Nothing
-//! here writes a record; a record's file mode is tightened, as every open of it does.
+//! here writes a record; a record's file mode is tightened, as every open of it does, and its logs'
+//! with it.
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::Context;
-use brain_platform::fs::tighten_private_file;
+use brain_platform::fs::{copy_private, create_dir_private, remove_any, tighten_private_file};
 use rusqlite::{Connection, ErrorCode, OptionalExtension};
 
 use crate::fold::{self, Legacy};
@@ -74,6 +75,18 @@ pub fn faults(data: &Path, legacy: &[Legacy<'_>]) -> anyhow::Result<Vec<Fault>> 
     if has_or_had_brain(data) {
         return Ok(Vec::new());
     }
+    let copies = data.join(files::LOOK_COPIES);
+    let clear = || remove_any(&copies).with_context(|| format!("removing {}", copies.display()));
+    // A cut run's.
+    clear()?;
+    let found = of_all(data, legacy);
+    let cleared = clear();
+    let found = found?;
+    cleared?;
+    Ok(found)
+}
+
+fn of_all(data: &Path, legacy: &[Legacy<'_>]) -> anyhow::Result<Vec<Fault>> {
     let mut found = Vec::new();
     for record in legacy {
         found.extend(of_record(data, record)?);
@@ -95,20 +108,14 @@ pub(crate) fn had_brain(data: &Path) -> bool {
 /// Whether `data` has a record of a release before `brain.db`, or what one left beside it, by name
 /// alone: what it holds is for a writer's start to look at.
 pub(crate) fn awaits_upgrade(data: &Path) -> anyhow::Result<bool> {
-    let aside = work_aside();
-    Ok(entries(data)?.iter().any(|name| {
+    let named = entries(data)?.iter().any(|name| {
         files::TRUTH
             .iter()
             .chain(&fold::BESIDE)
             .chain(&[WORK, WORK_COPIES])
             .any(|known| name == known)
-            || name.starts_with(&aside)
-    }))
-}
-
-/// What the name of a work graph set aside as unreadable starts with.
-fn work_aside() -> String {
-    format!("{WORK}.unreadable-")
+    });
+    Ok(named || !copies::set_aside(data, WORK).is_empty())
 }
 
 /// What a file holds.
@@ -125,11 +132,16 @@ enum Held {
 
 fn of_record(data: &Path, record: &Legacy<'_>) -> anyhow::Result<Option<Fault>> {
     let file = record.file;
-    let (conn, steps) = match read(data, file)? {
+    let (conn, steps) = match read_any(data, file)? {
         Held::Faulty(fault) => return Ok(Some(fault)),
         Held::Stub => return Ok(None),
-        Held::Records { conn, steps } if steps > 0 => (conn, steps),
-        Held::Nothing | Held::Records { .. } => return gone(data, record),
+        Held::Nothing => return gone(data, record),
+        Held::Records { conn, steps: 0 } => {
+            let count = tables(&conn).with_context(|| could_not_look(file))?.len();
+            let evidence = format!("{count} tables");
+            return Ok(Some(Fault::new("no-step-count", file, evidence)));
+        }
+        Held::Records { conn, steps } => (conn, steps),
     };
     let shipped = record.steps.steps.len();
     if steps > shipped {
@@ -156,7 +168,7 @@ fn of_record(data: &Path, record: &Legacy<'_>) -> anyhow::Result<Option<Fault>> 
 fn gone(data: &Path, record: &Legacy<'_>) -> anyhow::Result<Option<Fault>> {
     let marked = record.made.is_some_and(|m| data.join(m).exists());
     let copies = match record.copies {
-        Some(dir) => entries(&data.join(dir))?.len(),
+        Some(dir) => daily(&data.join(dir))?.len(),
         None => 0,
     };
     if !marked && copies == 0 {
@@ -176,48 +188,57 @@ fn gone(data: &Path, record: &Legacy<'_>) -> anyhow::Result<Option<Fault>> {
     Ok(Some(fault))
 }
 
-/// The work graph holds a record once it has a node, in its file or, with no graph there to read,
-/// in what stands in for it. A copy that cannot be read may hold one, so it is a fault of its own.
+/// The work graph holds a record once it has a node: in its file, in one set aside where that has
+/// none, or, with no graph there to read, in a daily copy. A copy or a file set aside that cannot
+/// be read may hold one.
 fn of_work(data: &Path) -> anyhow::Result<Vec<Fault>> {
     let mut found = Vec::new();
-    let (rows, place) = match read_any(data, WORK)? {
+    let mut in_copies = 0;
+    match read_any(data, WORK)? {
         Held::Faulty(fault) => return Ok(vec![fault]),
-        Held::Records { conn, .. } => (nodes(&conn, WORK)?, WORK.to_string()),
         Held::Stub => return Ok(found),
+        Held::Records { conn, .. } => {
+            let rows = nodes(&conn, WORK)?;
+            if rows > 0 {
+                return Ok(vec![not_folded(WORK, rows)]);
+            }
+        }
         Held::Nothing => {
-            let mut rows = 0;
-            for copy in entries(&data.join(WORK_COPIES))? {
+            for copy in daily(&data.join(WORK_COPIES))? {
                 let name = format!("{WORK_COPIES}/{copy}");
                 match read_any(data, &name)? {
-                    Held::Records { conn, .. } => rows += nodes(&conn, &name)?,
-                    // Another name is no copy: a log, one a cut run left half made, or a stray.
-                    Held::Faulty(fault) if copies::named(&copy).is_some() => {
-                        found.push(Fault {
-                            file: name,
-                            ..fault
-                        });
-                    }
-                    Held::Faulty(_) | Held::Nothing | Held::Stub => {}
+                    Held::Records { conn, .. } => in_copies += nodes(&conn, &name)?,
+                    Held::Faulty(fault) => found.push(Fault {
+                        file: name,
+                        ..fault
+                    }),
+                    Held::Nothing | Held::Stub => {}
                 }
             }
-            let aside = work_aside();
-            let aside = entries(data)?
-                .iter()
-                .filter(|n| n.starts_with(&aside) && !n.ends_with("-wal") && !n.ends_with("-shm"))
-                .count();
-            if aside > 0 {
-                let evidence = format!("no graph, {aside} set aside, {rows} nodes in copies");
-                found.push(Fault::new("work-not-folded", WORK, evidence));
-                return Ok(found);
-            }
-            (rows, WORK_COPIES.to_string())
         }
-    };
-    if rows > 0 {
-        let evidence = format!("{rows} nodes, which this release cannot take yet");
-        found.push(Fault::new("work-not-folded", &place, evidence));
+    }
+    let mut aside = 0;
+    for name in copies::set_aside(data, WORK) {
+        aside += usize::from(match read_any(data, &name)? {
+            Held::Records { conn, .. } => nodes(&conn, &name)? > 0,
+            Held::Faulty(_) => true,
+            Held::Nothing | Held::Stub => false,
+        });
+    }
+    if aside > 0 {
+        let evidence = format!(
+            "{aside} set aside that hold nodes or cannot be read, {in_copies} nodes in copies"
+        );
+        found.push(Fault::new("work-not-folded", WORK, evidence));
+    } else if in_copies > 0 {
+        found.push(not_folded(WORK_COPIES, in_copies));
     }
     Ok(found)
+}
+
+fn not_folded(place: &str, rows: i64) -> Fault {
+    let evidence = format!("{rows} nodes, which this release cannot take yet");
+    Fault::new("work-not-folded", place, evidence)
 }
 
 fn nodes(conn: &Connection, file: &str) -> anyhow::Result<i64> {
@@ -229,42 +250,31 @@ fn nodes(conn: &Connection, file: &str) -> anyhow::Result<i64> {
         .with_context(|| could_not_look(file))
 }
 
-/// `read_any`, for a record: one with tables and no count of steps is a fault.
-fn read(data: &Path, file: &str) -> anyhow::Result<Held> {
-    Ok(match read_any(data, file)? {
-        Held::Records { conn, steps: 0 } => {
-            let count = tables(&conn).with_context(|| could_not_look(file))?.len();
-            let has_meta = db::has_table(&conn, "meta").with_context(|| could_not_look(file))?;
-            let version = has_meta
-                .then(|| steps_in(&conn))
-                .transpose()
-                .with_context(|| could_not_look(file))?
-                .flatten();
-            match version {
-                Some(_) => Held::Records { conn, steps: 0 },
-                None => {
-                    let evidence = format!("{count} tables");
-                    Held::Faulty(Fault::new("no-step-count", file, evidence))
-                }
-            }
-        }
-        held => held,
-    })
-}
-
-/// Reads `file` of `data` whole, every page and every index, and leaves no log of its own.
+/// Reads `file` of `data` whole, every page and every index. A file with a log already there is
+/// only read, which can leave a `-shm`, and that holds no data.
 fn read_any(data: &Path, file: &str) -> anyhow::Result<Held> {
     let path = data.join(file);
-    let size = match fs::metadata(&path) {
-        Ok(found) => found.len(),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Held::Nothing),
-        Err(e) => return Err(e).with_context(|| could_not_look(file)),
-    };
+    // Before its size: a link, even to nothing, is not taken for a missing file.
+    if !tighten_private_file(&path).with_context(|| could_not_look(file))? {
+        return Ok(Held::Nothing);
+    }
+    for end in db::LOGS {
+        tighten_private_file(&beside(&path, end)).with_context(|| could_not_look(file))?;
+    }
+    let size = fs::metadata(&path)
+        .with_context(|| could_not_look(file))?
+        .len();
     if size == 0 {
         return Ok(Held::Nothing);
     }
-    tighten_private_file(&path).with_context(|| could_not_look(file))?;
-    match whole(&path) {
+    let held = match whole(&path) {
+        // SQLite says so of a journal only when no process is writing.
+        Err(e) if to_roll_back(&e, &path) => {
+            whole(&rolled_back(data, &path).with_context(|| could_not_look(file))?)
+        }
+        held => held,
+    };
+    match held {
         Ok(held) => Ok(held.unwrap_or(Held::Nothing)),
         Err(e) => match e.downcast_ref::<rusqlite::Error>().and_then(of_the_file) {
             Some(ErrorCode::NotADatabase) => Ok(Held::Faulty(Fault::new(
@@ -280,6 +290,39 @@ fn read_any(data: &Path, file: &str) -> anyhow::Result<Held> {
             None => Err(e.context(could_not_look(file))),
         },
     }
+}
+
+/// The log of the database at `path` whose name ends with `end`.
+fn beside(path: &Path, end: &str) -> PathBuf {
+    let mut log = path.as_os_str().to_owned();
+    log.push(end);
+    PathBuf::from(log)
+}
+
+/// Whether `e` says that the database at `path`, opened to read only, has a journal a cut write
+/// left, which must be rolled back first.
+fn to_roll_back(e: &anyhow::Error, path: &Path) -> bool {
+    e.downcast_ref::<rusqlite::Error>()
+        .and_then(rusqlite::Error::sqlite_error_code)
+        == Some(ErrorCode::ReadOnly)
+        && beside(path, "-journal").exists()
+}
+
+/// A private copy of the database at `path` with the write its journal is of rolled back. The
+/// file and its journal stay as they are, for the upgrade to roll back once the folder is taken.
+fn rolled_back(data: &Path, path: &Path) -> anyhow::Result<PathBuf> {
+    let dir = data.join(files::LOOK_COPIES);
+    create_dir_private(&dir)?;
+    let copy = dir.join(path.file_name().context("a database path has a name")?);
+    for end in ["", "-wal", "-journal"] {
+        let from = beside(path, end);
+        if from.exists() {
+            copy_private(&from, &beside(&copy, end))?;
+        }
+    }
+    // Opens it to write, which is what rolls it back. What it says is asked again by the look.
+    let _ = db::quick_check(&copy);
+    Ok(copy)
 }
 
 /// `None` when the file is gone or holds no table.
@@ -317,11 +360,12 @@ fn whole(path: &Path) -> anyhow::Result<Option<Held>> {
 fn steps_in(conn: &Connection) -> rusqlite::Result<Option<usize>> {
     let held: Option<String> = conn
         .query_row(
-            "SELECT value FROM meta WHERE key = 'schema_version'",
+            "SELECT CAST(value AS TEXT) FROM meta WHERE key = 'schema_version'",
             [],
             |r| r.get(0),
         )
-        .optional()?;
+        .optional()?
+        .flatten();
     Ok(held.and_then(|v| v.parse().ok()))
 }
 
@@ -356,6 +400,15 @@ fn of_the_file(e: &rusqlite::Error) -> Option<ErrorCode> {
 
 fn could_not_look(file: &str) -> String {
     format!("brain could not look at {file} and has changed nothing; it tries again")
+}
+
+/// The names of the daily copies in `dir`, in order: a log, a copy a cut run left half made or a
+/// stray is none.
+fn daily(dir: &Path) -> anyhow::Result<Vec<String>> {
+    let mut names = entries(dir)?;
+    names.retain(|name| copies::named(name).is_some());
+    names.sort();
+    Ok(names)
 }
 
 /// The names in the folder `dir`; none when there is no such folder.
