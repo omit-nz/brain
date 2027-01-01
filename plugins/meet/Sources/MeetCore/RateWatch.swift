@@ -1,12 +1,13 @@
 import Foundation
 
-/// Whether buffers arrive as fast as the sound they claim to hold. Most of the last five seconds has
-/// to be off, so a late buffer or the gap of a device change says nothing.
+/// Whether buffers arrive as fast as the sound they claim to hold. Most of the last five seconds of
+/// arrival has to be off, so a late buffer says nothing. A gap says nothing either way: a call may
+/// send sound only while someone speaks.
 struct RateWatch {
     private static let window: TimeInterval = 5
     private var last: (at: TimeInterval, seconds: TimeInterval?)?
-    private var since: TimeInterval = 0
-    private var seen: [(at: TimeInterval, off: Bool)] = []
+    private var seen: [(took: TimeInterval, off: Bool)] = []
+    private var counted: TimeInterval = 0
     private var wrong = false
 
     /// Forgets everything, and gives the verdict to take back if one stands.
@@ -19,19 +20,18 @@ struct RateWatch {
     /// the new verdict when it changes.
     mutating func note(at: TimeInterval, seconds: TimeInterval?) -> Bool? {
         defer { last = (at, seconds) }
-        // Nothing arrived for a while: the device changed, or nothing was playing. Start over.
-        guard let last, at - last.at < 1 else {
-            since = at
-            seen = []
+        guard let last, at - last.at < 1 else { return nil }
+        let took = at - last.at
+        if seconds == nil {
+            seen.append((took, true))
+        } else if let claimed = last.seconds {
+            seen.append((took, abs(took - claimed) > claimed * 0.2))
+        } else {
             return nil
         }
-        if seconds == nil {
-            seen.append((at, true))
-        } else if let claimed = last.seconds {
-            seen.append((at, abs(at - last.at - claimed) > claimed * 0.2))
-        }
-        seen.removeAll { $0.at <= at - Self.window }
-        guard at - since >= Self.window, !seen.isEmpty else { return nil }
+        counted += seen[seen.count - 1].took
+        while counted - seen[0].took >= Self.window { counted -= seen.removeFirst().took }
+        guard counted >= Self.window else { return nil }
         let now = seen.count(where: \.off) * 2 > seen.count
         guard now != wrong else { return nil }
         wrong = now

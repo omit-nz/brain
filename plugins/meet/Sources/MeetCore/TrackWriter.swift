@@ -61,8 +61,19 @@ public final class TrackWriter: @unchecked Sendable {
         events(.garbled(side, wrong))
     }
 
+    /// What one call from a capture device holds, said to be in `format`.
+    public func write(_ list: UnsafePointer<AudioBufferList>, format: AVAudioFormat, hostTime: UInt64) {
+        // An empty call holds no sound, which is not the same as sound that cannot be read.
+        guard list.pointee.mBuffers.mDataByteSize > 0 else { return }
+        guard let buffer = AVAudioPCMBuffer(pcmFormat: format, bufferListNoCopy: list, deallocator: nil) else {
+            unusable(hostTime: hostTime)
+            return
+        }
+        write(buffer, hostTime: hostTime)
+    }
+
     /// A buffer arrived that could not be read as sound.
-    public func unusable(hostTime: UInt64) {
+    func unusable(hostTime: UInt64) {
         lock.lock()
         defer { lock.unlock() }
         guard !closed else { return }

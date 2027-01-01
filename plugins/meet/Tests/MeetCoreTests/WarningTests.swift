@@ -120,3 +120,47 @@ private func written(
     _ = await record(env: folders.env, terminal: terminal, capture: capture, finisher: FakeFinisher(), now: clock.now, tick: .milliseconds(5))
     #expect(!terminal.said.contains { $0.hasPrefix("them: nothing heard yet") })
 }
+
+/// A call app may stop sending between sentences, so the sound is counted and the gaps are not.
+@Test func aVerdictIsTakenBackOverSoundThatComesInBursts() throws {
+    let verdicts = try written(count: 5000, at: { number in
+        guard number >= 500 else { return Double(number) * 0.02 }
+        let good = number - 500
+        return 11 + Double(good) * 0.01 + Double(good / 450) * 1.5
+    })
+    #expect(verdicts.map(\.wrong) == [true, false])
+}
+
+/// What the tap hands over, `count` streams of `bytes` each, fed every 10 ms for ten seconds to a
+/// side told to be one interleaved stream.
+private func taken(streams count: Int, bytes: Int) throws -> [Bool] {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent("warning-\(UUID().uuidString).caf")
+    defer { try? FileManager.default.removeItem(at: url) }
+    let verdicts = Verdicts()
+    let track = try TrackWriter(url, side: .them, zero: 0) { event in
+        if case .garbled(_, let wrong) = event { verdicts.all.append((0, wrong)) }
+    }
+    let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 48_000, channels: 2, interleaved: true)!
+    let list = AudioBufferList.allocate(maximumBuffers: count)
+    let data = UnsafeMutableRawPointer.allocate(byteCount: 3840, alignment: 16)
+    data.initializeMemory(as: UInt8.self, repeating: 0, count: 3840)
+    defer {
+        data.deallocate()
+        free(list.unsafeMutablePointer)
+    }
+    for index in 0..<count {
+        list[index] = AudioBuffer(mNumberChannels: 2, mDataByteSize: UInt32(bytes), mData: data)
+    }
+    for number in 0..<1000 {
+        track.write(list.unsafePointer, format: format, hostTime: AVAudioTime.hostTime(forSeconds: 100 + Double(number) * 0.01))
+    }
+    track.close()
+    return verdicts.all.map(\.wrong)
+}
+
+/// A headset's second stream cannot be read as the one the tap told. A call holding nothing is not
+/// that.
+@Test func onlySoundThatCannotBeReadIsWarnedAboutNotAnEmptyCall() throws {
+    #expect(try taken(streams: 2, bytes: 3840) == [true])
+    #expect(try taken(streams: 1, bytes: 0).isEmpty)
+}

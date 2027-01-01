@@ -31,13 +31,7 @@ final class SystemAudio {
 
         try check(
             AudioDeviceCreateIOProcIDWithBlock(&procedure, aggregate, queue) { _, input, inputTime, _, _ in
-                // An empty call holds no sound, which is not the same as sound that cannot be read.
-                guard input.pointee.mBuffers.mDataByteSize > 0 else { return }
-                guard let buffer = AVAudioPCMBuffer(pcmFormat: format, bufferListNoCopy: input, deallocator: nil) else {
-                    track.unusable(hostTime: inputTime.pointee.mHostTime)
-                    return
-                }
-                track.write(buffer, hostTime: inputTime.pointee.mHostTime)
+                track.write(input, format: format, hostTime: inputTime.pointee.mHostTime)
             }, "reading the capture device")
         try check(AudioDeviceStart(aggregate, procedure), "starting the system audio")
         return string(output, kAudioObjectPropertyName) ?? "the default output"
