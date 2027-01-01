@@ -3070,6 +3070,133 @@ fn a_release_that_skips_the_upgrade_check_is_found() {
     }
 }
 
+/// While this file is there no tag builds: each of its lines names one piece a release still lacks.
+const RELEASE_HOLD: &str = "scripts/release-hold";
+const HOLD_STEP: &str = "\
+if [ -e scripts/release-hold ]; then
+  echo \"no release while these are missing (scripts/release-hold):\" >&2
+  cat scripts/release-hold >&2
+  exit 1
+fi
+";
+
+/// The build every other job of a release waits for asks for the hold right after checkout, in a step
+/// that says nothing but its name and its script, so nothing can skip it, pass over it or run it
+/// elsewhere.
+fn a_held_release_builds_nothing(workflow: &str) -> Result<(), String> {
+    let docs = YamlLoader::load_from_str(workflow).map_err(|e| e.to_string())?;
+    let build = &docs[0]["jobs"]["build"];
+    if !build["continue-on-error"].is_badvalue() || !build["if"].is_badvalue() {
+        return Err("the build may be skipped or pass over its failure".into());
+    }
+    let steps = build["steps"].as_vec().ok_or("build: no steps")?;
+    let checkout = steps.first().and_then(action);
+    if checkout.is_none_or(|(uses, _)| uses != "actions/checkout") {
+        return Err("the build does not start with a checkout".into());
+    }
+    let hold = steps.get(1).ok_or("nothing follows the checkout")?;
+    if hold["run"].as_str() != Some(HOLD_STEP) {
+        return Err("the hold is not asked for right after checkout".into());
+    }
+    if !hold["if"].is_badvalue() {
+        return Err("the hold has a condition".into());
+    }
+    if !hold["continue-on-error"].is_badvalue() {
+        return Err("the hold may be passed over".into());
+    }
+    let plain = hold.as_hash().is_some_and(|keys| {
+        keys.keys()
+            .all(|key| matches!(key.as_str(), Some("name" | "run")))
+    });
+    if !plain {
+        return Err("the hold runs with a setting of its own".into());
+    }
+    Ok(())
+}
+
+#[test]
+fn a_held_release_stops_right_after_checkout() {
+    let workflow = fs::read_to_string(root().join(".github/workflows/release.yml")).unwrap();
+    assert_eq!(a_held_release_builds_nothing(&workflow), Ok(()));
+    let name = "      - name: No release while a piece is missing\n";
+    let toolchain = "      - name: Toolchain\n";
+    let build = "  build:\n";
+    let missed: Vec<&str> = [
+        ("a condition", name, format!("{name}        if: false\n")),
+        (
+            "a failure passed over",
+            name,
+            format!("{name}        continue-on-error: true\n"),
+        ),
+        (
+            "another folder",
+            name,
+            format!("{name}        working-directory: /tmp\n"),
+        ),
+        (
+            "a step before it",
+            name,
+            format!("      - run: cargo build\n{name}"),
+        ),
+        ("another script", "          exit 1\n", String::new()),
+        ("no step", RELEASE_HOLD, "scripts/another".to_string()),
+        (
+            "a build let fail",
+            build,
+            format!("{build}    continue-on-error: true\n"),
+        ),
+        ("no checkout", "actions/checkout@", "actions/other@".into()),
+    ]
+    .into_iter()
+    .filter(|(_, from, to)| a_held_release_builds_nothing(&planted(&workflow, from, to)).is_ok())
+    .map(|(name, ..)| name)
+    .collect();
+    assert_eq!(missed, Vec::<&str>::new());
+    // The same step, after the next one.
+    let (before, rest) = workflow.split_once(name).unwrap();
+    let (step, after) = rest.split_once(toolchain).unwrap();
+    let (run, others) = after.split_once("      # The copy").unwrap();
+    let late = format!("{before}{toolchain}{run}{name}{step}      # The copy{others}");
+    assert_eq!(
+        a_held_release_builds_nothing(&late),
+        Err("the hold is not asked for right after checkout".into())
+    );
+}
+
+/// What the step does: it fails and says every line while the file is there, and passes without it.
+#[cfg(unix)]
+#[test]
+fn the_hold_says_what_a_release_lacks() {
+    let dir = tempfile::tempdir().unwrap();
+    let asked = || {
+        std::process::Command::new("bash")
+            .args(["-e", "-c", HOLD_STEP])
+            .current_dir(dir.path())
+            .output()
+            .unwrap()
+    };
+    assert!(asked().status.success());
+    fs::create_dir(dir.path().join("scripts")).unwrap();
+    fs::write(dir.path().join(RELEASE_HOLD), "one piece\nanother piece\n").unwrap();
+    let held = asked();
+    assert_eq!(held.status.code(), Some(1));
+    let said = String::from_utf8(held.stderr).unwrap();
+    assert!(said.ends_with("one piece\nanother piece\n"), "{said}");
+}
+
+/// A line is one piece, so an empty or a repeated one is a slip. With no piece left the file goes.
+#[test]
+fn the_hold_names_one_piece_a_line() {
+    let path = root().join(RELEASE_HOLD);
+    if !path.exists() {
+        return;
+    }
+    let held = fs::read_to_string(path).unwrap();
+    let pieces: std::collections::BTreeSet<&str> = held.lines().map(str::trim).collect();
+    assert!(!pieces.is_empty() && !pieces.contains(""), "{held}");
+    assert_eq!(pieces.len(), held.lines().count(), "{held}");
+}
+
 // ll-core reads the 33 MB bge-small model from LL_MODELS_DIR at run time and curls it when it is
 // missing, so a test job that does not restore that folder fetches it again on every run.
 fn caches_the_models_folder(workflow: &str, job: &str) -> Result<(), String> {
