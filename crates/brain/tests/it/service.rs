@@ -25,10 +25,11 @@ impl Stub {
                 "#!/bin/sh\necho \"$*\" >> '{calls}'\ncase \"$1\" in\n\
                  bootout) : > '{out}' ;;\n\
                  bootstrap) rm -f '{out}' ;;\n\
-                 print) [ ! -e '{out}' ] || exit 113 ;;\n\
+                 print) [ ! -e '{out}' ] || exit 113; [ ! -e '{loaded}' ] || /bin/cat '{loaded}' ;;\n\
                  esac\nexit 0\n",
                 calls = dir.path().join("calls").display(),
-                out = dir.path().join("booted-out").display()
+                out = dir.path().join("booted-out").display(),
+                loaded = dir.path().join("loaded").display()
             ),
         )
         .unwrap();
@@ -42,6 +43,14 @@ impl Stub {
 
     pub(crate) fn path(&self) -> PathBuf {
         self.dir.path().join("launchctl")
+    }
+
+    /// Has `print` say, as the real one does, the login item's file and the program it runs.
+    #[cfg(unix)]
+    pub(crate) fn loads(&self, file: &Path, program: &Path) {
+        let (file, program) = (file.display(), program.display());
+        let text = format!("\tpath = {file}\n\tprogram = {program}\n");
+        fs::write(self.dir.path().join("loaded"), text).unwrap();
     }
 
     pub(crate) fn calls(&self) -> Vec<String> {
@@ -561,7 +570,7 @@ fn installed_by_home(s: &Setup, set_up: bool) -> PathBuf {
     exe
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(unix)]
 fn said(out: &std::process::Output) -> String {
     format!(
         "{}{}",
@@ -856,6 +865,39 @@ fn update_has_the_new_release_write_the_plugin() {
     assert_eq!(calls.first().map(String::as_str), Some("plugin-refresh"));
     #[cfg(target_os = "macos")]
     assert!(calls[1..].iter().any(|c| c == "take-over"), "{calls:?}");
+}
+
+/// An uninstall removes nothing while the update lock is held, so none comes between an update's
+/// swap and the plugin files it writes after.
+#[cfg(unix)]
+#[test]
+fn an_update_holds_its_lock_while_the_new_release_writes_the_plugin() {
+    let s = Setup::new(true);
+    scratch_agent(&s);
+    fs::create_dir_all(s.h.home.path().join("data/claude-plugin")).unwrap();
+    let releases = tempfile::tempdir().unwrap();
+    let (asked, go) = (releases.path().join("asked"), releases.path().join("go"));
+    let hex = script_release(
+        &s,
+        releases.path(),
+        &format!(
+            "[ \"$1\" = plugin-refresh ] || exit 0\n: > '{}'\n{}",
+            asked.display(),
+            crate::until_there(&go)
+        ),
+    );
+    let lock = s.h.home.path().join("data/bin/update.lock");
+    let (out, held) = std::thread::scope(|scope| {
+        let update = scope.spawn(|| update_from(&s, releases.path(), &hex));
+        while !asked.exists() && !update.is_finished() {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let held = brain_platform::fs::Lock::is_held(&lock);
+        fs::write(&go, "").unwrap();
+        (update.join().unwrap(), held)
+    });
+    assert!(asked.exists() && out.status.success(), "{}", said(&out));
+    assert!(held, "{}", said(&out));
 }
 
 #[cfg(unix)]

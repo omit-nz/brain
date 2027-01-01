@@ -74,21 +74,24 @@ pub fn run(dirs: &Dirs) -> anyhow::Result<()> {
         }
         failed
     };
-    // A login item that stays would start again the daemon ended here.
-    if !step(login_item(dirs)) {
-        step(stopped(dirs));
-    }
-    step(unreachable(dirs));
-    step(claude(dirs, &claudes));
-    step(each(&codexes, |at| tools::codex_hooks(dirs, at)));
-    step(each(&codexes, |at| codex(dirs, &home, &codexes, at)));
-    step(tools::gemini(dirs, &home));
-    let needed = step(tools::antigravity(dirs, &home));
+    // Before anything goes, and until all of it has: an update starts a daemon and writes the
+    // plugins again.
+    let mut no_update = None;
+    let needed = step(updates_held(dirs).map(|held| no_update = held)) || {
+        // A login item that stays would start again the daemon ended here.
+        if !step(login_item(dirs)) {
+            step(stopped(dirs));
+        }
+        step(unreachable(dirs));
+        step(claude(dirs, &claudes));
+        step(each(&codexes, |at| tools::codex_hooks(dirs, at)));
+        step(each(&codexes, |at| codex(dirs, &home, &codexes, at)));
+        step(tools::gemini(dirs, &home));
+        step(tools::antigravity(dirs, &home))
+    };
     // brain goes last, and only once nothing above needs it run again; its program files last
     // of all, so a step that fails here leaves them to run. Who keeps brain keeps its keys.
-    let mut no_update = None;
     let kept = needed
-        || step(updates_held(dirs).map(|held| no_update = held))
         || step(feed::run(dirs, config))
         || step(team::forget(dirs))
         || step(recorder(dirs))
@@ -714,8 +717,8 @@ fn path_line(home: &Path) -> anyhow::Result<()> {
     )
 }
 
-/// The update lock, held until brain is gone so that no `brain update` puts a release back. Refuses
-/// where the release folders cannot go, before the keys, the link and the PATH line do.
+/// The update lock, held until brain is gone so that no `brain update` puts any of it back. Refuses
+/// while an update holds it, and where the release folders cannot go, before anything does.
 fn updates_held(dirs: &Dirs) -> anyhow::Result<Option<Lock>> {
     // Through a link, the releases are in a folder that may not be brain's to empty.
     anyhow::ensure!(
@@ -724,7 +727,7 @@ fn updates_held(dirs: &Dirs) -> anyhow::Result<Option<Lock>> {
          move it back to {0}, in place of the link",
         dirs.bin.display()
     );
-    // Looked at as `programs` will, so that what stops it is said while the keys are still there.
+    // Looked at as `programs` will, so that what stops it is said while all of it is still there.
     match std::fs::read_dir(&dirs.bin) {
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
         entries => entries.with_context(|| format!("look at {}", dirs.bin.display()))?,
@@ -733,7 +736,7 @@ fn updates_held(dirs: &Dirs) -> anyhow::Result<Option<Lock>> {
     let held = Lock::try_acquire(&lock).with_context(|| format!("look at {}", lock.display()))?;
     anyhow::ensure!(
         held.is_some(),
-        "brain's program files: a `brain update` is running; let it finish or stop it"
+        "a `brain update` is running, so nothing was removed; let it finish or stop it"
     );
     Ok(held)
 }

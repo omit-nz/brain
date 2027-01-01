@@ -206,17 +206,27 @@ pub fn run(
     version: &str,
 ) -> anyhow::Result<String> {
     require(&trust.keys)?;
+    let _lock = hold(current)?;
+    // Said once the lock is held, so a wait is never called a download.
+    eprintln!("Downloading the newer release and checking it...");
+    let status = configure(source, trust, current, version)?.update()?;
+    Ok(status.version().to_string())
+}
+
+/// The update lock of the install `current`, waited for. `brain uninstall` removes nothing while it
+/// is held, so what follows an update (the plugin files, the daemon) is done under it too.
+pub fn hold(current: &Path) -> anyhow::Result<Lock> {
     let install = current
         .parent()
         .context("the install folder has no parent")?;
     // Said of an install gone since this began, or while it waited: an uninstall takes the lock's
     // file with the program, and what it removed stays removed.
-    let gone = "brain was uninstalled meanwhile, so nothing was installed";
+    let gone = "brain was uninstalled meanwhile, so the update stopped";
     // Looked at first, because opening the lock makes the folder it is in. Not `current`, which
     // another update's swap moves away for a moment: that one is waited for.
     anyhow::ensure!(install.is_dir(), gone);
     let lock = install.join(UPDATE_LOCK);
-    let _lock = Lock::acquire_saying(&lock, || {
+    let held = Lock::acquire_saying(&lock, || {
         eprintln!("Waiting for another update to finish...");
     })
     .with_context(|| format!("locking {}", lock.display()))?;
@@ -228,10 +238,7 @@ pub fn run(
         let _ = brain_platform::fs::remove_empty_dir(install);
         anyhow::bail!(gone);
     }
-    // Said once the lock is held, so a wait is never called a download.
-    eprintln!("Downloading the newer release and checking it...");
-    let status = configure(source, trust, current, version)?.update()?;
-    Ok(status.version().to_string())
+    Ok(held)
 }
 
 /// Whether the binary and the runtime library in the release folder `release`, unpacked and not

@@ -2584,6 +2584,9 @@ fn update(dirs: &Dirs, check: bool, source: impl update::Source + Clone) -> anyh
         println!("brain {version} is the newest release.");
     } else {
         println!("brain {installed} installed over {version}.");
+        // Until the daemon runs the new release. An uninstall that came first has taken the
+        // install, and then nothing of it is written or started again.
+        let _held = update::hold(&current)?;
         let new = current.join(update::exe_name());
         if plugin::any_written(dirs)
             && let Err(e) = run_new(&new, "plugin-refresh")

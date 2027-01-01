@@ -71,6 +71,7 @@ mod stubs {
                 put(&s.data("claude-plugin").join(written), "plugin");
             }
             s.login_item(s.h.home.path());
+            s.launchctl.loads(&s.plist(), &s.exe());
             fs::create_dir_all(s.link().parent().unwrap()).unwrap();
             symlink(s.exe(), s.link()).unwrap();
             put(&s.profile(), &format!("a=1\n{PATH_LINE}\nb=2"));
@@ -140,20 +141,32 @@ mod stubs {
 
         /// A `launchctl` that has `loaded` as the login item's file.
         fn has_loaded(&self, loaded: &Path) {
-            self.has_loaded_running(loaded, None);
+            self.has_loaded_running(Some(loaded), None);
         }
 
-        /// `has_loaded`, saying the job runs `program` too, as the real one does.
-        fn has_loaded_running(&self, loaded: &Path, program: Option<&Path>) {
+        /// A `launchctl` that says each of the file and the program it is given, as the real one
+        /// says both.
+        fn has_loaded_running(&self, loaded: Option<&Path>, program: Option<&Path>) {
             let calls = self.launchctl.path().with_file_name("calls");
+            let says = |key: &str, value: Option<&Path>| {
+                value.map_or(String::new(), |v| {
+                    format!("echo '\t{key} = {}'\n", v.display())
+                })
+            };
             let script = format!(
-                "#!/bin/sh\necho \"$*\" >> '{}'\necho '\tpath = {}'\n{}",
+                "#!/bin/sh\necho \"$*\" >> '{}'\n{}{}",
                 calls.display(),
-                loaded.display(),
-                program.map_or(String::new(), |p| format!(
-                    "echo '\tprogram = {}'\n",
-                    p.display()
-                ))
+                says("path", loaded),
+                says("program", program)
+            );
+            fs::write(self.launchctl.path(), script).unwrap();
+        }
+
+        /// A `launchctl` that has this home's login item loaded and will not unload it.
+        fn refuses_to_boot_out(&self) {
+            let script = format!(
+                "#!/bin/sh\n[ \"$1\" != bootout ] || exit 1\necho '\tpath = {}'\n",
+                self.plist().display()
             );
             fs::write(self.launchctl.path(), script).unwrap();
         }
@@ -405,17 +418,18 @@ mod stubs {
         }
     }
 
-    /// launchd names this home's own file, or one that is gone for a job that runs this brain.
+    /// launchd names this home's own file, or one that is gone or none for a job that runs this
+    /// brain.
     #[test]
     fn a_login_item_of_this_home_is_unloaded() {
-        for gone in [false, true] {
+        for file in [
+            Some("Library/LaunchAgents/nz.omit.brain.plist"),
+            Some("gone.plist"),
+            None,
+        ] {
             let s = Installed::new();
-            let loaded = if gone {
-                s.h.user.path().join("gone.plist")
-            } else {
-                s.plist()
-            };
-            s.has_loaded_running(&loaded, Some(&s.exe()));
+            let loaded = file.map(|file| s.h.user.path().join(file));
+            s.has_loaded_running(loaded.as_deref(), Some(&s.exe()));
             let out = s.uninstall("y\n");
             assert!(out.status.success(), "{}", said(&out));
             assert!(
@@ -428,12 +442,19 @@ mod stubs {
         }
     }
 
-    /// The file launchd names is gone, so only the program says whose the job is.
+    /// The file launchd names is gone, or it names none, so only the program says whose the job is.
     #[test]
     fn a_job_whose_file_is_gone_is_ended_only_where_it_runs_this_brain() {
-        for theirs in [Some(Path::new("/another/brain")), None] {
+        let another = Some(Path::new("/another/brain"));
+        for (gone, theirs) in [
+            (true, another),
+            (true, None),
+            (false, another),
+            (false, None),
+        ] {
             let s = Installed::new();
-            s.has_loaded_running(&s.h.user.path().join("gone.plist"), theirs);
+            let file = s.h.user.path().join("gone.plist");
+            s.has_loaded_running(gone.then_some(&*file), theirs);
             let out = s.uninstall("y\n");
             let calls = s.launchctl.calls();
             assert!(!calls.iter().any(|c| c.starts_with("bootout")), "{calls:?}");
@@ -614,11 +635,7 @@ mod stubs {
     #[test]
     fn a_login_item_that_stays_leaves_its_daemon_running() {
         let s = Installed::new();
-        fs::write(
-            s.launchctl.path(),
-            "#!/bin/sh\n[ \"$1\" != bootout ] || exit 1\n",
-        )
-        .unwrap();
+        s.refuses_to_boot_out();
         let lock = s.data(brain_index::files::DAEMON_LOCK);
         drop(brain_platform::fs::Lock::acquire(&lock).unwrap());
         // Open to read only, as in `a_daemon_still_running_keeps_the_program`.
@@ -652,11 +669,41 @@ mod stubs {
         assert!(said(&out).contains("`brain update` is running"));
         assert!(s.exe().exists() && lock.exists() && s.link().exists());
         assert!(s.data("test-secrets/Feed/zernio-key").exists());
+        // The update would start the daemon and write the plugin again behind it.
+        assert!(said(&out).contains("nothing was removed"), "{}", said(&out));
+        assert!(s.plist().exists() && s.launchctl.calls().is_empty());
+        assert!(s.calls("claude").is_empty() && s.calls("codex").is_empty());
 
         drop(held);
         let again = s.uninstall("y\n");
         assert!(again.status.success(), "{}", said(&again));
         assert!(!s.data("bin").exists(), "{}", said(&again));
+    }
+
+    /// The login item is the first thing to go.
+    #[test]
+    fn no_update_can_start_once_the_first_thing_goes() {
+        let s = Installed::new();
+        let (asked, go) = (s.tools.path().join("asked"), s.tools.path().join("go"));
+        let script = format!(
+            "#!/bin/sh\n: > '{}'\n{}\necho '\tpath = {}'\n",
+            asked.display(),
+            crate::until_there(&go),
+            s.plist().display()
+        );
+        fs::write(s.launchctl.path(), script).unwrap();
+        let lock = s.data("bin").join(brain::update::UPDATE_LOCK);
+        let (out, held) = std::thread::scope(|scope| {
+            let uninstall = scope.spawn(|| s.uninstall("y\n"));
+            while !asked.exists() && !uninstall.is_finished() {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            let held = brain_platform::fs::Lock::is_held(&lock);
+            put(&go, "");
+            (uninstall.join().unwrap(), held)
+        });
+        assert!(asked.exists() && out.status.success(), "{}", said(&out));
+        assert!(held, "{}", said(&out));
     }
 
     /// brain-meet holds the lock in a call's folder until its note is written.
@@ -1020,11 +1067,7 @@ mod stubs {
     #[test]
     fn a_bootout_that_fails_leaves_the_login_item() {
         let s = Installed::new();
-        fs::write(
-            s.launchctl.path(),
-            "#!/bin/sh\n[ \"$1\" != bootout ] || exit 1\n",
-        )
-        .unwrap();
+        s.refuses_to_boot_out();
         let out = s.uninstall("y\n");
         assert_eq!(out.status.code(), Some(1), "{}", said(&out));
         assert!(

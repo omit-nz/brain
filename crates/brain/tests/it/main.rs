@@ -112,6 +112,15 @@ pub(crate) fn texts_in(dir: &Path) -> Vec<String> {
         .collect()
 }
 
+/// Shell for a stub that waits for `file`, for a minute at most.
+#[cfg(unix)]
+pub(crate) fn until_there(file: &Path) -> String {
+    format!(
+        "n=0; while [ ! -e '{}' ] && [ $n -lt 600 ]; do /bin/sleep 0.1; n=$((n+1)); done",
+        file.display()
+    )
+}
+
 /// The binary under test.
 pub(crate) fn built() -> PathBuf {
     PathBuf::from(assert_cmd::cargo::cargo_bin!("brain"))

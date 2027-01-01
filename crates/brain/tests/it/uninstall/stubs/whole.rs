@@ -167,10 +167,12 @@ impl Person {
 
     fn login_item(&self) {
         let exe = self.folders().0.join("bin/brain-current/brain");
+        let file = self.user().join("Library/LaunchAgents/nz.omit.brain.plist");
         put(
-            &self.user().join("Library/LaunchAgents/nz.omit.brain.plist"),
+            &file,
             &brain_platform::service::plist(&exe, Path::new("/log"), None),
         );
+        self.launchctl.loads(&file, &exe);
     }
 }
 
@@ -736,6 +738,7 @@ fn a_login_item_laid_out_again_is_known() {
 #[test]
 fn a_daemon_no_login_item_runs_is_ended() {
     let s = Installed::new();
+    fs::remove_file(s.plist()).unwrap();
     let mut daemon =
         s.h.command()
             .env("PATH", s.tools.path())
@@ -746,6 +749,8 @@ fn a_daemon_no_login_item_runs_is_ended() {
     let held = || brain_platform::fs::Lock::is_held(&s.data(brain_index::files::DAEMON_LOCK));
     let started = std::time::Instant::now();
     while !held() {
+        let ended = daemon.try_wait().unwrap();
+        assert!(ended.is_none(), "it ended before it served: {ended:?}");
         if started.elapsed().as_secs() >= 60 {
             daemon.kill().unwrap();
             panic!("it never started");

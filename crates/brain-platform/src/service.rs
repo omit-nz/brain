@@ -152,7 +152,8 @@ pub enum LoginItem {
     Absent,
     Removed,
     Anothers,
-    /// This home's was deleted, and launchd left alone: what it has loaded is this other file.
+    /// This home's was deleted, and launchd left alone: what it has loaded is this other file, or
+    /// runs this other program where launchd names no file.
     LoadedElsewhere(PathBuf),
     /// launchd could not say whether it is loaded, for this reason, so it was kept.
     Unasked(io::Error),
@@ -389,16 +390,17 @@ impl Launchctl {
                     None
                 }
                 Some(file) if file.exists() || !accounts => Some(file),
-                // Its file is gone or cannot be looked at, so its program says whose the job is.
-                Some(file) => {
+                None if !accounts => return unsaid("login item"),
+                // Its file is gone, cannot be looked at or is not said, so its program says whose
+                // the job is.
+                file => {
                     let Some(program) = value("program = ") else {
                         return unsaid("program");
                     };
                     let ours = format!("<string>{}</string>", xml(program));
-                    (!std::fs::read_to_string(&path)?.contains(&ours)).then_some(file)
+                    (!std::fs::read_to_string(&path)?.contains(&ours))
+                        .then(|| file.unwrap_or_else(|| program.into()))
                 }
-                None if accounts => None,
-                None => return unsaid("login item"),
             };
             if let Some(other) = other {
                 crate::fs::remove(&path)?;

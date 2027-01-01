@@ -14,7 +14,7 @@ Secrets (`secret`, behind the feature of that name) live in the system's own sto
 
 The daemon's login item (`service`) asks for normal priority. An earlier one that says background is rewritten when the daemon starts, where `brain start` would be let, and macOS reads it at the next login or `brain start`; until then the daemon stays in the background.
 
-`Launchctl::uninstall` unloads the login item and deletes it, unless it is another brain's. One launchd runs from another home's file is left running, and where that file is gone, unless the program it runs is the one this item names; and from a home that is not the account's own only the job of this very file is unloaded.
+`Launchctl::uninstall` unloads the login item and deletes it, unless it is another brain's. One launchd runs from another home's file is left running, and where that file is gone or launchd names none, unless the program it runs is the one this item names (with no program said either, the item is kept); and from a home that is not the account's own only the job of this very file is unloaded.
 
 A line typed without being shown (`console::read_line_hidden`) puts the terminal back however the read ends; Ctrl-C ends it as an `Interrupted` error, not by stopping the process.
 
