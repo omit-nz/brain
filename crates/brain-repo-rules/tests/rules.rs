@@ -2853,6 +2853,80 @@ fn a_stale_readme_heading_is_found() {
     assert!(stale_heading("## What works today\n", "0.4.0").is_none());
 }
 
+/// What the README says of ONNX Runtime's telemetry, whole.
+const RUNTIME_TELEMETRY: &str = "\n- brain asks ONNX Runtime, Microsoft's library that runs its search models, for no telemetry. The Windows one in a release is built from source without the telemetry Microsoft's own build has.\n";
+
+/// Whether the README says of ONNX Runtime's telemetry what a release does: brain asks for none, and
+/// the Windows library is one it builds, since Microsoft's own can switch its reporting back on.
+/// build.py leaves telemetry out unless `--use_telemetry` or its CMake option asks for it.
+fn says_the_runtimes_telemetry(
+    readme: &str,
+    fetch: &str,
+    build: &str,
+    embed: &str,
+) -> Result<(), String> {
+    let code = |text: &str, comment: &str| -> String {
+        text.lines()
+            .filter(|l| !l.trim_start().starts_with(comment))
+            .map(|l| format!("{l}\n"))
+            .collect()
+    };
+    if !readme.contains(RUNTIME_TELEMETRY) {
+        return Err("README.md does not say it".into());
+    }
+    if readme.matches("ONNX Runtime").count() != 1 {
+        return Err("README.md says something else of ONNX Runtime too".into());
+    }
+    if !code(embed, "//").contains(".with_telemetry(false)") {
+        return Err("embed.rs does not ask for no telemetry".into());
+    }
+    let built = "x86_64-pc-windows-msvc) exec \"$(dirname \"$0\")/build-ort.sh\" \"$dir\" ;;";
+    if !code(fetch, "#").contains(built) {
+        return Err("fetch-ort.sh does not build the Windows library".into());
+    }
+    let build = code(build, "#");
+    if !build.contains("https://github.com/microsoft/onnxruntime \"$commit\"") {
+        return Err("build-ort.sh does not build it from source".into());
+    }
+    if build.to_lowercase().contains("telemetry") {
+        return Err("build-ort.sh builds telemetry in".into());
+    }
+    Ok(())
+}
+
+#[test]
+fn the_readme_says_what_the_runtime_reports() {
+    let read = |path: &str| fs::read_to_string(root().join(path)).unwrap();
+    let (readme, fetch, build, embed) = (
+        read("README.md"),
+        read("scripts/fetch-ort.sh"),
+        read("scripts/build-ort.sh"),
+        read("crates/brain-index/src/embed.rs"),
+    );
+    let says = says_the_runtimes_telemetry;
+    assert_eq!(says(&readme, &fetch, &build, &embed), Ok(()));
+    let planted = |text: &str, from: &str, to: &str| {
+        assert!(text.contains(from), "nothing to plant on: {from}");
+        text.replace(from, to)
+    };
+    let unsaid = planted(&readme, "built from source without", "built with");
+    assert!(says(&unsaid, &fetch, &build, &embed).is_err());
+    let more = format!("{readme}\n- On Windows ONNX Runtime may report.\n");
+    assert!(says(&more, &fetch, &build, &embed).is_err());
+    let packed = planted(
+        &fetch,
+        "x86_64-pc-windows-msvc) exec",
+        "x86_64-pc-windows-msvc) #",
+    );
+    assert!(says(&readme, &packed, &build, &embed).is_err());
+    for flag in ["--use_telemetry", "onnxruntime_USE_TELEMETRY=ON"] {
+        let reports = planted(&build, "--skip_tests", flag);
+        assert!(says(&readme, &fetch, &reports, &embed).is_err(), "{flag}");
+    }
+    let unasked = planted(&embed, ".with_telemetry(false)", ".with_telemetry(true)");
+    assert!(says(&readme, &fetch, &build, &unasked).is_err());
+}
+
 /// brain is pre-1.0, and its releases are not flagged as GitHub pre-releases once checked, so
 /// the README says the first and not the second.
 #[test]
