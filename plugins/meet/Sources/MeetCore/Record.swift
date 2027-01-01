@@ -142,6 +142,7 @@ public func record(
         case .capture(.garbled(let side, let wrong)):
             if !wrong {
                 garbled.remove(side)
+                watch.restart(side, at: now().timeIntervalSinceReferenceDate)
             } else if garbled.insert(side).inserted {
                 terminal.say(garbledWarning)
             }

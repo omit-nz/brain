@@ -53,6 +53,14 @@ public final class TrackWriter: @unchecked Sendable {
         events(.level(side, samples.reduce(0) { max($0, abs($1)) }))
     }
 
+    /// The side is being started again on whatever device is there now.
+    public func restarted() {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !closed, let wrong = rate.restart() else { return }
+        events(.garbled(side, wrong))
+    }
+
     /// A buffer arrived that could not be read as sound.
     public func unusable(hostTime: UInt64) {
         lock.lock()

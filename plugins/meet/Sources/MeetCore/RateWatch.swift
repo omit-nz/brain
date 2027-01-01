@@ -9,6 +9,12 @@ struct RateWatch {
     private var seen: [(at: TimeInterval, off: Bool)] = []
     private var wrong = false
 
+    /// Forgets everything, and gives the verdict to take back if one stands.
+    mutating func restart() -> Bool? {
+        defer { self = RateWatch() }
+        return wrong ? false : nil
+    }
+
     /// `seconds` is the sound the buffer claims to hold, nil for one that could not be used. Gives
     /// the new verdict when it changes.
     mutating func note(at: TimeInterval, seconds: TimeInterval?) -> Bool? {
@@ -22,7 +28,7 @@ struct RateWatch {
         if seconds == nil {
             seen.append((at, true))
         } else if let claimed = last.seconds {
-            seen.append((at, abs(at - last.at - claimed) > claimed * 0.05))
+            seen.append((at, abs(at - last.at - claimed) > claimed * 0.2))
         }
         seen.removeAll { $0.at <= at - Self.window }
         guard at - since >= Self.window, !seen.isEmpty else { return nil }

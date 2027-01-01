@@ -115,6 +115,7 @@ final class MacCapture: Capture, @unchecked Sendable {
                         try startMicrophone()
                     case .them:
                         others.stop()
+                        tracks[.them]?.restarted()
                         try startOthers()
                     }
                     return true
