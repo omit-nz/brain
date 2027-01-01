@@ -58,6 +58,7 @@ mod stage_a;
 mod setup_window;
 mod share;
 mod slips;
+mod status;
 #[cfg(feature = "team-sync")]
 mod sync_log;
 // launchd and `lsof`, so macOS alone.
@@ -144,6 +145,8 @@ pub(crate) fn confined(program: &Path, user: &Path) -> std::process::Command {
         .env("BRAIN_TEST_ACCOUNT_HOME", user)
         // No test opens an app of whoever runs it.
         .env("BRAIN_OPEN", user.join("no-open"))
+        // Nor their clipboard.
+        .env("BRAIN_CLIPBOARD", user.join("no-clipboard"))
         // Nor a browser.
         .env("BRAIN_BROWSER", user.join("no-browser"))
         // Nor a real window: a test that asks names its stand-in.

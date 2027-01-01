@@ -5,5 +5,6 @@ mod keys;
 mod log;
 mod state;
 mod support;
+mod ticket;
 mod traits;
 mod wipe;

@@ -2677,6 +2677,7 @@ fn both_harnesses_isolate_external_binaries() {
         "BRAIN_OPEN",
         "BRAIN_BROWSER",
         "BRAIN_AGY",
+        "BRAIN_CLIPBOARD",
         "BRAIN_APPLICATIONS",
         "BRAIN_TEST_DIALOG",
         "BRAIN_OSASCRIPT",
@@ -2686,6 +2687,22 @@ fn both_harnesses_isolate_external_binaries() {
         let named = format!("\"{var}\"");
         assert!(body.contains(&named), "confined: {var}");
         assert!(script.contains(&named), "throwaway.py: {var}");
+    }
+}
+
+/// An installed brain cannot be told to run another program on what a person typed or opens.
+#[test]
+fn a_stand_in_program_is_read_in_debug_builds_only() {
+    for (file, var) in [
+        ("editor.rs", "BRAIN_OPEN"),
+        ("clipboard.rs", "BRAIN_CLIPBOARD"),
+    ] {
+        let code = fs::read_to_string(root().join("crates/brain-platform/src").join(file)).unwrap();
+        let read = format!("var_os(\"{var}\")");
+        assert_eq!(code.matches(&read).count(), 1, "{file}");
+        let before = code.split(&read).next().unwrap();
+        let body = before.rsplit("\nfn ").next().unwrap();
+        assert!(body.contains("cfg!(debug_assertions)"), "{file}");
     }
 }
 
@@ -5254,6 +5271,21 @@ const REACHES_OUT: [&str; 15] = [
 /// network, to a model or to another program.
 fn reaches_out(code: &str) -> Option<&'static str> {
     REACHES_OUT.into_iter().find(|word| code.contains(word))
+}
+
+/// The secret detector reads text on the person's computer and sends none of it anywhere.
+#[test]
+fn the_detector_names_no_network_client() {
+    for name in [
+        "brain-note/src/secrets.rs",
+        "brain-note/src/redact.rs",
+        "brain-note/src/disclosure.rs",
+        "brain-note/src/escapes.rs",
+        "brain/src/prompt_guard.rs",
+    ] {
+        let code = fs::read_to_string(root().join("crates").join(name)).unwrap();
+        assert_eq!(reaches_out(&code), None, "{name}");
+    }
 }
 
 /// Joins by meaning are held until a join check passes the opposites gate in brain-index's
