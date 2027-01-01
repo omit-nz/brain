@@ -27,7 +27,7 @@ use crate::reindex::abort_at;
 use crate::rerank::{Reranker, best_first};
 use crate::search::passage;
 use crate::search::{every_word, is_topic};
-use crate::{RERANK_FLOOR, copies, db, files, look, scrub};
+use crate::{RERANK_FLOOR, db, files, look, scrub};
 
 /// The session steps of brain 0.9.0's own file, frozen as that release shipped them.
 pub const LEGACY_SESSIONS_MIGRATIONS: &db::Migrations = &db::Migrations {
@@ -1253,10 +1253,7 @@ fn made(data: &Path) -> anyhow::Result<bool> {
     if data.join(files::BRAIN_MADE).exists() {
         return Ok(true);
     }
-    if data.join(files::BRAIN).exists()
-        || copies::has_any(&data.join(files::BRAIN_COPIES))
-        || look::awaits_upgrade(data)?
-    {
+    if look::has_or_had_brain(data) || look::awaits_upgrade(data)? {
         return Err(crate::store::Updating.into());
     }
     Ok(false)

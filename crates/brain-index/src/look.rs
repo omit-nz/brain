@@ -9,9 +9,8 @@ use anyhow::Context;
 use brain_platform::fs::tighten_private_file;
 use rusqlite::{Connection, ErrorCode, OptionalExtension};
 
-use crate::db;
-use crate::files;
 use crate::fold::{self, Legacy};
+use crate::{copies, db, files};
 
 /// The work graph of a release before `brain.db`, which no upgrade takes yet.
 const WORK: &str = "work.db";
@@ -72,10 +71,7 @@ impl std::error::Error for Refused {}
 /// work graph. None in a folder with no upgrade ahead of it: one with `brain.db`, or that shows it
 /// had one. An error when a file could not be looked at, which says nothing of what it holds.
 pub fn faults(data: &Path, legacy: &[Legacy<'_>]) -> anyhow::Result<Vec<Fault>> {
-    if data.join(files::BRAIN).exists()
-        || data.join(files::BRAIN_MADE).exists()
-        || crate::copies::has_any(&data.join(files::BRAIN_COPIES))
-    {
+    if has_or_had_brain(data) {
         return Ok(Vec::new());
     }
     let mut found = Vec::new();
@@ -84,6 +80,16 @@ pub fn faults(data: &Path, legacy: &[Legacy<'_>]) -> anyhow::Result<Vec<Fault>> 
     }
     found.extend(of_work(data)?);
     Ok(found)
+}
+
+/// Whether `brain.db` is in `data` or was: a folder that shows either had its upgrade begun.
+pub(crate) fn has_or_had_brain(data: &Path) -> bool {
+    data.join(files::BRAIN).exists() || had_brain(data)
+}
+
+/// Whether `data` shows it had a `brain.db`, by its marker or its copies, whatever is there now.
+pub(crate) fn had_brain(data: &Path) -> bool {
+    data.join(files::BRAIN_MADE).exists() || copies::has_any(&data.join(files::BRAIN_COPIES))
 }
 
 /// Whether `data` has a record of a release before `brain.db`, or what one left beside it, by name
@@ -185,7 +191,7 @@ fn of_work(data: &Path) -> anyhow::Result<Vec<Fault>> {
                 match read_any(data, &name)? {
                     Held::Records { conn, .. } => rows += nodes(&conn, &name)?,
                     // Another name is no copy: a log, one a cut run left half made, or a stray.
-                    Held::Faulty(fault) if crate::copies::named(&copy).is_some() => {
+                    Held::Faulty(fault) if copies::named(&copy).is_some() => {
                         found.push(Fault {
                             file: name,
                             ..fault

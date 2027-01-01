@@ -104,7 +104,7 @@ pub fn ready_with(
     store::move_unreadable_aside(data, now)?;
     // U1. A store this folder shows it had, by its marker or its copies, with no old index to
     // migrate from.
-    let had = at(files::BRAIN_MADE).exists() || copies::has_any(&at(files::BRAIN_COPIES));
+    let had = look::had_brain(data);
     // One that reads but holds no record of the notes is no store: it is kept, set aside whole.
     if had && lacks_store(&at(files::BRAIN))? {
         copies::move_aside_existing(data, files::BRAIN, now)?;
