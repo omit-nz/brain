@@ -26,6 +26,9 @@ mod hours_bridge;
 mod import;
 mod infer_host;
 mod listen;
+// strace, which counts what the daemon does, is Linux's.
+#[cfg(target_os = "linux")]
+mod loop_work;
 mod mcp;
 #[cfg(unix)]
 mod meetings;

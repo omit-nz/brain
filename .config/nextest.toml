@@ -5,7 +5,7 @@ slow-timeout = { period = "30s", terminate-after = 4 }
 # turns no timing test on a small runner into a flake.
 [[profile.default.overrides]]
 filter = 'test(=room::tests::a_room_removed_while_it_is_listed_holds_no_posts)'
-threads-required = "num-cpus"
+threads-required = "num-test-threads"
 
 # These daemons hear of a save from the system's watcher or not at all. With the rest of the suite
 # writing beside them, macOS has held a report for 90 seconds, so nothing runs beside them. A test
@@ -25,3 +25,18 @@ test(=daemon::a_delete_under_way_is_not_given_the_mark_back)
 | test(=daemon::the_watcher_does_not_walk_a_linked_folder)
 '''
 threads-required = "num-test-threads"
+
+# The check of the daemon's loop at 80,000 notes, run by hand, takes minutes to make its notes.
+[[profile.default.overrides]]
+filter = 'test(=loop_work::no_turn_of_the_loop_grows_at_full_size)'
+slow-timeout = { period = "60s", terminate-after = 20 }
+
+# The tests of the Windows secret store run one at a time: they share the user's one store, and some
+# reach it other than through brain's calls. A new test that does so belongs in this group.
+[test-groups]
+windows-secret-store = { max-threads = 1 }
+
+[[profile.default.overrides]]
+platform = 'cfg(windows)'
+filter = 'package(=brain-platform) & test(/^secret(_windows)?::/)'
+test-group = 'windows-secret-store'

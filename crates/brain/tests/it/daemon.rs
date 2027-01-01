@@ -23,7 +23,7 @@ use super::provider_import::chatgpt_zip;
 const LIMIT: Duration = Duration::from_secs(20);
 
 /// A child that ends with whoever holds it, so a test that fails leaves no daemon watching.
-pub(crate) struct Reaped(Child);
+pub(crate) struct Reaped(pub(crate) Child);
 
 impl std::ops::Deref for Reaped {
     type Target = Child;
@@ -228,6 +228,11 @@ impl Daemon {
 
     pub(crate) fn stderr(&self) -> String {
         self.stderr.lock().unwrap().clone()
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn id(&self) -> u32 {
+        self.child.id()
     }
 
     pub(crate) fn passes(&self) -> usize {
@@ -439,6 +444,20 @@ fn recheck_runs_at_most_hourly() {
     assert_eq!(rechecks, 1, "{}", d.stderr());
 }
 
+/// Each thread that gives way says so, and whether the system lowered it, which only macOS does.
+#[test]
+fn the_reading_of_sessions_and_the_recheck_give_way() {
+    let h = Home::new();
+    h.init();
+    h.put("a.md", &note_with_id(1, "a note about pelicans"));
+    let d = Daemon::start_with(&h, &[("BRAIN_TEST_LOOKS", "1")]);
+    let lowered = cfg!(target_os = "macos");
+    for job in ["sessions", "recheck"] {
+        let line = format!("looked: {job} gave way: {lowered}\n");
+        until(&line, || d.stderr().contains(&line), || d.stderr());
+    }
+}
+
 #[test]
 fn the_daemon_catches_up_after_a_burst_an_atomic_save_and_a_folder_rename() {
     let h = Home::new();
@@ -644,6 +663,45 @@ fn the_watcher_does_not_walk_a_linked_folder() {
     d.wait_for_report("a.md");
     assert!(!d.stderr().contains("new.md"), "{}", d.stderr());
     wait_for_notes(&h, &d, 1);
+}
+
+/// The login item an earlier release wrote for the brain under `theirs`, before and after a daemon
+/// of `h` ran over it, with what a login item says now in place of the background.
+#[cfg(target_os = "macos")]
+fn login_item_after_a_daemon(h: &Home, theirs: Option<&std::path::Path>) -> [String; 3] {
+    h.init();
+    let agents = h.user.path().join("Library/LaunchAgents");
+    fs::create_dir_all(&agents).unwrap();
+    let item = agents.join("nz.omit.brain.plist");
+    let raised = brain_platform::service::plist(
+        std::path::Path::new("/x/brain"),
+        std::path::Path::new("/x/daemon.log"),
+        theirs,
+    );
+    let old = raised.replace("<string>Standard</string>", "<string>Background</string>");
+    assert_ne!(old, raised);
+    fs::write(&item, &old).unwrap();
+    let d = Daemon::start(h);
+    d.wait_for_passes(1);
+    [old, fs::read_to_string(&item).unwrap(), raised]
+}
+
+/// `brain update` only restarts the daemon, so a login item an earlier release wrote would keep it
+/// in the background, where a busy Mac barely lets it run.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_daemon_takes_its_login_item_out_of_the_background() {
+    let h = Home::new();
+    let [_, after, raised] = login_item_after_a_daemon(&h, Some(h.home.path()));
+    assert_eq!(after, raised);
+}
+
+/// Every daemon a test starts runs under `BRAIN_HOME`, and this login item is the person's own.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_daemon_under_brain_home_leaves_anothers_login_item() {
+    let [before, after, _] = login_item_after_a_daemon(&Home::new(), None);
+    assert_eq!(after, before);
 }
 
 #[test]

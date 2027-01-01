@@ -509,7 +509,8 @@ impl Sessions {
     ) -> anyhow::Result<Taken> {
         let now = self.now;
         // Held until the words are in, so no command changes what keeps them out meanwhile.
-        // Had before `cache.db`'s, as every change to a fence has them.
+        // Lock order: `brain.db`, then `cache.db`. Nothing that holds `cache.db`'s write may ask
+        // for `brain.db`'s, or the two wait on each other.
         let truth = write(&mut self.truth)?;
         let tx = write(&mut self.conn)?;
         let settings = settings(&truth)?;

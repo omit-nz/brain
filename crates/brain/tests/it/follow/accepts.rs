@@ -83,7 +83,9 @@ fn an_unwritten_copy_is_given_its_sources_time() {
     let (h, p) = two();
     let path = copy_path(h.vault.path(), "one");
     let modified = |at: &Path| -> SystemTime { fs::metadata(at).unwrap().modified().unwrap() };
-    crate::set_changed(&path, "2027-01-01T00:00:00Z");
+    // Both times are set, so the copy's is the later one whatever day the test runs.
+    crate::set_changed(&p.file("one"), "2026-01-01T00:00:00Z");
+    crate::set_changed(&path, "2026-01-02T00:00:00Z");
     move_ledger_on(&h, &path);
     pass(&h);
     assert_eq!(modified(&path), modified(&p.file("one")));

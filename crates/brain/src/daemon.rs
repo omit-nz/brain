@@ -7,7 +7,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::fmt::Display;
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, TryRecvError};
@@ -172,11 +172,19 @@ struct Asking {
     answer: Receiver<io::Result<Answer>>,
 }
 
-/// Tells a test what the daemon has just done, so that it waits for that and not for a time.
+/// Tells a test what the daemon has just done, so that it waits for that and not for a time. It is
+/// one write: `tests/it/loop_work.rs` reads the marks `turn`, `pass` and `memory` out of the
+/// loop's system calls, 16 bytes of each.
 pub(crate) fn told(what: &str) {
     if cfg!(debug_assertions) && std::env::var_os("BRAIN_TEST_LOOKS").is_some() {
-        eprintln!("looked: {what}");
+        let _ = io::stderr().write_all(format!("looked: {what}\n").as_bytes());
     }
+}
+
+/// Puts this thread, which does `job`, behind the work a person waits on.
+fn give_way(job: &str) {
+    let lowered = process::give_way();
+    told(&format!("{job} gave way: {lowered}"));
 }
 
 /// One look at the share requests, which never waits: the open window's answer, or else the next
@@ -351,9 +359,30 @@ fn answered(
     Ok(None)
 }
 
+/// The lines said so far, each once. The loop and the reading of sessions share it, so a reading
+/// that stops part-way loses none.
+#[derive(Clone, Default)]
+struct SaidOnce(Arc<Mutex<HashSet<String>>>);
+
+impl SaidOnce {
+    fn say(&self, line: String) {
+        let mut said = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if !said.contains(&line) {
+            eprintln!("{}", terminal(&line));
+            said.insert(line);
+        }
+    }
+}
+
 /// One batch of past sessions, and how long to wait for the next. Each failure is said once,
 /// and none stops anything else.
-fn read_sessions(dirs: &Dirs, clock: &dyn Clock, said: &mut HashSet<String>) -> Duration {
+fn read_sessions(dirs: &Dirs, clock: &dyn Clock, said: &SaidOnce) -> Duration {
+    // A test holds one reading here, or stops it part-way.
+    wait_at_gate("BRAIN_TEST_SESSIONS_GATE");
+    let stop = std::env::var_os("BRAIN_TEST_SESSIONS_PANIC").filter(|_| cfg!(debug_assertions));
+    if stop.is_some_and(|file| Path::new(&file).exists()) {
+        panic!("a session reading a test stops part-way");
+    }
     let passed = sessions::sources()
         .and_then(|sources| sessions::pass(dirs, &sources, clock.now(), sessions::BATCH_BYTES));
     let (news, failures, left) = match &passed {
@@ -364,15 +393,39 @@ fn read_sessions(dirs: &Dirs, clock: &dyn Clock, said: &mut HashSet<String>) -> 
         eprintln!("{}", terminal(&news));
     }
     for failure in failures {
-        let line = format!("sessions: {failure}");
-        if said.insert(line.clone()) {
-            eprintln!("{}", terminal(&line));
-        }
+        said.say(format!("sessions: {failure}"));
     }
     if left > 0 {
         BATCH_APART
     } else {
         sessions_every()
+    }
+}
+
+/// `read_sessions` beside the daemon's loop: listing the session files can take a busy computer
+/// many seconds, and every save would wait for it. What it gives back is when the next is due,
+/// counted from its end.
+fn sessions_beside(dirs: &Dirs, clock: Arc<dyn Clock>, said: SaidOnce) -> JoinHandle<Instant> {
+    let dirs = dirs.clone();
+    std::thread::spawn(move || {
+        give_way("sessions");
+        let wait = read_sessions(&dirs, &*clock, &said);
+        Instant::now() + wait
+    })
+}
+
+/// The reading of sessions beside the loop. `serve` waits for it as it returns: started over,
+/// or run as a new version, it would read beside this one.
+#[derive(Default)]
+struct Beside(Option<JoinHandle<Instant>>);
+
+impl Drop for Beside {
+    fn drop(&mut self) {
+        if let Some(read) = self.0.take() {
+            told("waiting for the sessions");
+            // What stopped it part-way it has said itself.
+            let _ = read.join();
+        }
     }
 }
 
@@ -563,6 +616,7 @@ fn pass(
         let hold = test_ms("BRAIN_TEST_MISSED_HOLD_MS").unwrap_or(MISSED_HOLD);
         std::thread::sleep(hold.saturating_sub(at.elapsed()));
     }
+    told("pass");
     let done = idx.reindex(vault, clock.now());
     *missed = holds_the_next(&done).then(Instant::now);
     done
@@ -590,6 +644,7 @@ fn follow_memory(
     };
     let vault = Vault::open(&config.vault)?;
     let w = Written::for_memory(&config.me, &vault);
+    told("memory");
     let done = import::sync(dirs, &vault, followed, &w, clock.today(), |vault| {
         let r = pass(idx, vault, clock, missed)?;
         forget(dirs, &r, clock.now());
@@ -704,6 +759,18 @@ pub fn run(dirs: &Dirs, clock: Arc<dyn Clock>, from_dir: Option<&Path>) -> anyho
             "{}",
             terminal(&format!("an editor plugin was not updated: {e:#}"))
         );
+    }
+    // An earlier release's login item runs this in the background, where a busy Mac barely lets
+    // it run.
+    if brain_platform::service::SUPPORTED {
+        let said = match crate::cli::launchctl().and_then(|agent| Ok(agent.raise_priority()?)) {
+            Ok(false) => None,
+            Ok(true) => Some("brain runs at normal priority from your next login".into()),
+            Err(e) => Some(format!("the login item was left as it is: {e:#}")),
+        };
+        if let Some(said) = said {
+            eprintln!("{}", terminal(&said));
+        }
     }
     // Started once, so they outlive a change of notes folder and a missing drive.
     // Only now: a launch file of a daemon still running is that daemon's.
@@ -1094,7 +1161,8 @@ fn serve(
     let mut bridge_said = None;
     let mut mark_said = None;
     let mut next_sessions = Instant::now();
-    let mut sessions_said = HashSet::new();
+    let sessions_said = SaidOnce::default();
+    let mut sessions_read = Beside::default();
     // Wall clock decides what is due; this is only how often to look, so a sleep makes a post
     // late by at most one look once the machine wakes.
     let scheduled_every = test_ms("BRAIN_TEST_SCHEDULED_EVERY_MS").unwrap_or(SCHEDULED_EVERY);
@@ -1118,6 +1186,7 @@ fn serve(
     // A doubt may be left by an earlier daemon, so the first pass that goes through takes it back.
     let mut doubted = true;
     loop {
+        told("turn");
         let mut events = Vec::new();
         // An unreadable config is a passing state, not another vault.
         if Config::load(dirs).is_ok_and(|c| c.vault != root) {
@@ -1361,8 +1430,21 @@ fn serve(
                 open.iter().filter(|o| **o).count()
             ));
         }
-        if Instant::now() >= next_sessions {
-            next_sessions = Instant::now() + read_sessions(dirs, &**clock, &mut sessions_said);
+        if sessions_read
+            .0
+            .as_ref()
+            .is_some_and(JoinHandle::is_finished)
+            && let Some(read) = sessions_read.0.take()
+        {
+            // One that stopped part-way waits as a routine one does.
+            next_sessions = read.join().unwrap_or_else(|_| {
+                sessions_said.say("sessions: the reading stopped part-way".into());
+                Instant::now() + sessions_every()
+            });
+        }
+        if sessions_read.0.is_none() && Instant::now() >= next_sessions {
+            let said = sessions_said.clone();
+            sessions_read.0 = Some(sessions_beside(dirs, clock.clone(), said));
         }
         // One batch a turn, so a save made during a long first embed waits for one batch only.
         if embedding && let Some(p) = &provider {
@@ -1435,10 +1517,15 @@ fn serve(
                 .map(|t| slips_every.saturating_sub(t.elapsed()));
             let followed = last_follow.map(|t| follow_every().saturating_sub(t.elapsed()));
             let asked = last_request.map(|t| requests_every().saturating_sub(t.elapsed()));
+            // Nor is a reading of sessions, which the next poll for requests finds done.
+            let sessions = sessions_read
+                .0
+                .is_none()
+                .then(|| next_sessions.saturating_duration_since(Instant::now()));
             next.saturating_duration_since(Instant::now())
                 .min(followed.unwrap_or_default())
                 .min(asked.unwrap_or_default())
-                .min(next_sessions.saturating_duration_since(Instant::now()))
+                .min(sessions.unwrap_or(Duration::MAX))
                 .min(next_scheduled.saturating_duration_since(Instant::now()))
                 .min(slipped.unwrap_or(Duration::MAX))
         };
@@ -1774,6 +1861,7 @@ fn recheck(
 ) -> JoinHandle<()> {
     let data = data.to_path_buf();
     std::thread::spawn(move || {
+        give_way("recheck");
         // Taken out and put back, as only one recheck runs at a time: the lock is never held
         // across one, so a recheck that panics loses the memory and no more.
         let mut told = scores.lock().unwrap().take();
