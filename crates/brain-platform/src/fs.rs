@@ -658,6 +658,12 @@ pub(crate) fn open_itself(path: &Path) -> io::Result<fs::File> {
         .open(path)
 }
 
+/// Copies the file at `from` to `to`, a new owner-only file. One already at `to` is an error.
+pub fn copy_private(from: &Path, to: &Path) -> io::Result<()> {
+    let mut source = fs::File::open(from)?;
+    io::copy(&mut source, &mut new_file(Privacy::Private).open(to)?).map(drop)
+}
+
 /// Removes the file at `path`; one already gone is no error, so processes clearing the same
 /// leftover at once all succeed.
 pub fn remove(path: &Path) -> io::Result<()> {

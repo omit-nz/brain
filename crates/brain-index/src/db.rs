@@ -573,6 +573,28 @@ pub fn open_read_only(path: &Path) -> anyhow::Result<Option<Connection>> {
     opened(open_file(path, flags), path).map(Some)
 }
 
+/// `open_read_only`, leaving no log where there was none. A connection that may not write cannot
+/// take away the logs its read of a WAL database makes, so this one may: SQLite removes them as
+/// the last connection closes, and does not while another has the file open. With a log or a
+/// journal there already, what it holds stays in it, so that file is only read.
+pub(crate) fn open_to_look(path: &Path) -> anyhow::Result<Option<Connection>> {
+    for end in ["-wal", "-shm", "-journal"] {
+        let mut log = path.as_os_str().to_owned();
+        log.push(end);
+        if std::fs::symlink_metadata(Path::new(&log)).is_ok() {
+            return open_read_only(path);
+        }
+    }
+    if !path.is_file() {
+        return Ok(None);
+    }
+    let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let conn = opened(open_file(path, flags), path)?;
+    let set = conn.pragma_update(None, "query_only", "ON");
+    named(&conn, path, "PRAGMA query_only on", set)?;
+    Ok(Some(conn))
+}
+
 /// A daily copy opened to change in place, as it is: never made, migrated or switched to WAL,
 /// with deletes overwritten and a removed row's children removed with it. A copy another holds
 /// is waited for as long as rusqlite waits on any open, five seconds, and so is one that opens

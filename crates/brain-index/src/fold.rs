@@ -356,7 +356,7 @@ fn open_to_unmark(cache: &Path) -> anyhow::Result<Connection> {
 }
 
 /// Every name a release before `brain.db` kept a database under.
-const NAMES: [&str; 6] = [
+pub(crate) const NAMES: [&str; 6] = [
     files::STORE,
     files::HOURS,
     files::TRANSCRIPTS,
@@ -366,7 +366,7 @@ const NAMES: [&str; 6] = [
 ];
 
 /// The daily copies and markers those releases kept beside them.
-const BESIDE: [&str; 4] = [
+pub(crate) const BESIDE: [&str; 4] = [
     files::COPIES,
     files::MADE,
     files::HOURS_COPIES,
@@ -624,10 +624,11 @@ pub fn cache(
     vault: &Vault,
     now: Timestamp,
     extra: &[ExtraFold<'_>],
-) -> anyhow::Result<()> {
+) -> anyhow::Result<usize> {
     if legacy_folded(data)? {
-        return Ok(());
+        return Ok(0);
     }
+    let mut kept = 0;
     let cache_db = data.join(files::CACHE);
     if copies::unreadable(&cache_db) {
         db::clear(&cache_db)?;
@@ -646,7 +647,7 @@ pub fn cache(
         clear_temporary(data)?;
         // It holds the words, so a build that failed leaves none of it.
         db::clear(&data.join(files::building(files::CACHE)))?;
-        built?;
+        kept = built?;
     }
     abort_at("cache-sealed");
     // What is fenced leaves the words and every kept copy, and the copy of the fences is whole.
@@ -666,7 +667,7 @@ pub fn cache(
     )?;
     abort_at("legacy-folded");
     store::copy_today(data, now.to_zoned(TimeZone::system()).date())?;
-    Ok(())
+    Ok(kept)
 }
 
 /// Whether `brain.db` says `cache.db` has had what the old caches give.
@@ -974,6 +975,20 @@ fn found(conn: &Connection) -> rusqlite::Result<Found> {
         Some("999") => Found::Stub,
         Some(_) => Found::Records,
     })
+}
+
+/// Whether the file at `path` holds an earlier release's records: neither missing, a stub nor a
+/// database no release wrote. One SQLite cannot read holds none that can be taken, and the fold
+/// sets it aside.
+pub(crate) fn holds_records(path: &Path) -> anyhow::Result<bool> {
+    if copies::unreadable(path) {
+        return Ok(false);
+    }
+    let Some(conn) = db::open_read_only(path)? else {
+        return Ok(false);
+    };
+    let found = found(&conn).with_context(|| format!("reading {}", path.display()))?;
+    Ok(matches!(found, Found::Records))
 }
 
 /// Whether nothing was ever kept at `path`: no file, or one that is no release's.
