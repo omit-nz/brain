@@ -882,6 +882,123 @@ fn another_folder_is_not_taken_while_the_record_cannot_be_read() {
     }
 }
 
+/// A daemon started over a notes folder that is not there, once it waits for it.
+fn daemon_without_its_folder(h: &Home) -> Daemon {
+    let d = Daemon::start(h);
+    let data = h.home.path().join("data");
+    // Where brain follows a moved folder it may never say that it waits.
+    until(
+        "the daemon to wait for its folder",
+        || d.stderr().contains("waiting for it") || data.join(files::BRAIN_MADE).exists(),
+        || d.stderr(),
+    );
+    d
+}
+
+/// A daemon that waits for a folder moved before the update holds the lock all the while, so it
+/// takes up the record itself and the new place can be named with it running.
+#[test]
+fn a_folder_moved_before_the_upgrade_is_taken_while_a_daemon_waits_for_it() {
+    for command in ["setup", "init"] {
+        let h = Home::new();
+        let root = init_over_old(&h);
+        let ids = record_ids(&h);
+        let new = root.join("new");
+        fs::rename(root.join("old"), &new).unwrap();
+        as_0_14_1(&h);
+        let d = daemon_without_its_folder(&h);
+
+        let out = match command {
+            "setup" => crate::setup::setup(&h, &["--auto", "--vault", new.to_str().unwrap()], ""),
+            _ => init_in(&h, &new, ""),
+        };
+
+        let said = String::from_utf8_lossy(&out.stdout);
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{command}: {said}{err}");
+        assert!(
+            said.contains("kept your record of these notes"),
+            "{command}: {said}"
+        );
+        assert!(config_text(&h).contains("new"), "{command}");
+        until(
+            "the daemon to take the new place",
+            || {
+                let rows = vault_rows(&h);
+                rows.len() == 1 && rows[0].ends_with("new")
+            },
+            || d.stderr(),
+        );
+        assert_eq!(record_ids(&h), ids, "{command}");
+    }
+}
+
+/// A record the waiting daemon cannot take is said and waited with. No restart helps the person
+/// then, so the refusal says to stop brain, and the command run after that says what is wrong.
+#[test]
+fn a_daemon_waiting_for_its_folder_says_what_it_cannot_take_and_goes_on() {
+    let h = Home::new();
+    let root = init_over_old(&h);
+    let new = root.join("new");
+    fs::rename(root.join("old"), &new).unwrap();
+    as_0_14_1(&h);
+    let activity = h.home.path().join("data").join(files::ACTIVITY);
+    fs::write(activity, "not a database ".repeat(400)).unwrap();
+    let mut d = daemon_without_its_folder(&h);
+    let fault = "not-a-database in activity.db";
+
+    let out = init_in(&h, &new, "");
+
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{err}");
+    assert!(err.contains("`brain stop`"), "{err}");
+    assert!(d.stderr().contains("waiting for it"), "{}", d.stderr());
+    assert_eq!(d.stderr().matches(fault).count(), 1, "{}", d.stderr());
+    d.kill();
+    let out = init_in(&h, &new, "");
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success() && err.contains(fault), "{err}");
+}
+
+/// Where only the notes can give the record, a daemon that waits for them cannot make it. The
+/// refusal says to stop brain, and the same command then goes through.
+#[test]
+fn a_record_only_the_notes_can_give_is_made_once_brain_is_stopped() {
+    let h = Home::new();
+    let root = init_over_old(&h);
+    let (old, new) = (root.join("old"), root.join("new"));
+    fs::remove_dir_all(&old).unwrap();
+    fs::create_dir(&new).unwrap();
+    fs::write(
+        new.join("plan.md"),
+        format!("---\nid: {ID}\n---\nthe quince plan\n"),
+    )
+    .unwrap();
+    // A release before the store kept counts, and no record of the notes.
+    as_0_14_1(&h);
+    let data = h.home.path().join("data");
+    for end in ["", "-wal", "-shm"] {
+        let _ = fs::remove_file(data.join(format!("{}{end}", files::STORE)));
+    }
+    fs::write(data.join(files::ACTIVITY), "").unwrap();
+    let mut d = daemon_without_its_folder(&h);
+
+    let out = init_in(&h, &new, "");
+
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{err}");
+    assert!(err.contains("`brain stop`"), "{err}");
+    d.kill();
+    let out = init_in(&h, &new, "");
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{err}");
+    assert!(
+        record_ids(&h).iter().any(|id| id.contains(ID)),
+        "{:?}",
+        record_ids(&h)
+    );
+}
+
 #[test]
 fn a_rebind_keeps_traces_and_the_ledger_records() {
     let h = Home::new();

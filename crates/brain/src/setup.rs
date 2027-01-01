@@ -597,12 +597,16 @@ pub(crate) fn take_folder(
 const UPDATED: &str = "brain updated its record of your notes and left only the notes folder as \
                        it was";
 
-/// What naming another notes folder ends with while the record cannot be read. The words of `why`
+/// What naming another notes folder ends with while the record cannot be read. A restart is not
+/// always enough: a brain waiting for a folder that is away holds the record's lock, and cannot
+/// make one that only the notes can give. Once it is stopped this command can. The words of `why`
 /// alone are passed on, as in `not_taken`.
 fn folder_not_taken(why: &anyhow::Error) -> anyhow::Error {
     anyhow::anyhow!(
         "your notes folder was not changed: brain cannot read which folder its record of your \
-         notes is of ({why:#}). Restart brain, then run the same command again"
+         notes is of ({why:#}). Restart brain, then run the same command again. If it says this \
+         again, stop brain (`brain stop` on macOS; elsewhere end `brain daemon`), run the same \
+         command, then start brain again"
     )
 }
 
