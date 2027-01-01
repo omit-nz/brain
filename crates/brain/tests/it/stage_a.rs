@@ -198,6 +198,79 @@ fn a_providers_import_on_a_refused_folder_writes_no_note() {
     writes_nothing_where_refused(configured, &import);
 }
 
+/// Past sessions' file as 0.14.1 left it, with `sql` run on it.
+fn sessions_of(h: &Home, sql: &str) {
+    let path = data(h).join(files::TRANSCRIPTS);
+    released(&path, fold::TRANSCRIPTS.steps, sql);
+    Connection::open(path)
+        .unwrap()
+        .execute_batch("UPDATE meta SET value = '2' WHERE key = 'schema_version'")
+        .unwrap();
+}
+
+/// What the person told an earlier release stands, whether setup asks or takes the defaults, and
+/// a question shows it.
+#[test]
+fn a_setup_before_the_upgrade_keeps_what_was_chosen_of_past_sessions() {
+    const OFF: &str = "INSERT INTO meta VALUES ('switch', 'off'), ('days', '30');";
+    for (args, answers) in [
+        (&["--me", "Ann Example"][..], ""),
+        (&["--guided"], "Ann Example\n\n\n\n\n\n\n\n\n"),
+    ] {
+        let h = Home::new();
+        sessions_of(&h, OFF);
+
+        let out = super::setup::setup(&h, args, answers);
+
+        let said = String::from_utf8_lossy(&out.stdout);
+        let why = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{args:?}: {said}{why}");
+        assert!(said.contains("Past sessions: not read"), "{args:?}: {said}");
+        if !answers.is_empty() {
+            assert!(said.contains("sessions? (on/off) [off]"), "{said}");
+        }
+        let status = h.run(&["transcripts", "status"]);
+        assert!(status.contains("reading: off"), "{args:?}: {status}");
+        assert!(status.contains("kept: 30 days"), "{args:?}: {status}");
+    }
+
+    // One who never answered gets the default, as on a new folder, and a flag still decides.
+    for (sql, args, reading) in [
+        ("", &["--me", "Ann Example"][..], "reading: on"),
+        (
+            OFF,
+            &["--me", "Ann Example", "--sessions", "on"],
+            "reading: on",
+        ),
+    ] {
+        let h = Home::new();
+        sessions_of(&h, sql);
+        let out = super::setup::setup(&h, args, "");
+        assert!(out.status.success(), "{args:?}");
+        let status = h.run(&["transcripts", "status"]);
+        assert!(status.contains(reading), "{args:?}: {status}");
+    }
+}
+
+/// While another process holds the folder nothing can be read of the choice, so none is written.
+#[test]
+fn a_setup_that_cannot_upgrade_writes_no_choice_of_past_sessions() {
+    let h = Home::new();
+    sessions_of(&h, "INSERT INTO meta VALUES ('switch', 'off');");
+    let lock = data(&h).join(files::WRITER_LOCK);
+    let held = brain_platform::fs::Lock::try_acquire(&lock).unwrap();
+    assert!(held.is_some());
+
+    let out = super::setup::setup(&h, &["--me", "Ann Example"], "");
+
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(said.contains("sessions: unreadable"), "{said}");
+    drop(held);
+    h.run(&["index"]);
+    let status = h.run(&["transcripts", "status"]);
+    assert!(status.contains("reading: off"), "{status}");
+}
+
 /// Verdicts are a cache's, so a damaged file of them refuses no folder: it is kept under another
 /// name, and what the records hold comes through.
 #[test]

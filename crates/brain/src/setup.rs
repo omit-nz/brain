@@ -111,6 +111,14 @@ pub fn run(dirs: &Dirs, clock: &dyn Clock, args: SetupArgs) -> anyhow::Result<()
     let vault_given = given.is_some();
     let root = notes_folder(&home, given, configured.clone())?;
     let recorded = take_folder(dirs, &root, true, configured.as_deref())?;
+    // What an earlier release recorded is taken up before anything is asked, so each question
+    // shows the choice that stands and no default is written over it. A folder the upgrade refuses
+    // stops here.
+    if sessions::recorded(dirs).is_err_and(|e| e.is::<Updating>())
+        && let Some(_writer) = Lock::try_acquire(&writer_lock(dirs))?
+    {
+        crate::daemon::writer_index(dirs, &make_vault(&root)?, clock.now())?;
+    }
 
     let followed = before.as_ref().is_some_and(|c| c.memory.projects.is_some());
     let said_no = before.as_ref().is_some_and(|c| c.memory.off);

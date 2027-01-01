@@ -351,15 +351,22 @@ fn an_upgraded_folder_that_lost_its_record_is_not_looked_at() {
     assert_eq!(f.fts("alpha"), ["a.md"]);
 }
 
-/// A refused folder may leave folders out of past sessions, so no reader may take it that none
-/// is.
+/// Every read of what the person chose says a writer has still to take `f`'s record.
+fn awaited(f: &Fixture, what: &str) {
+    let err = sessions::skipped_in(f.data.path()).expect_err(what);
+    assert!(err.is::<Updating>(), "{what}: {err:#}");
+    let err = sessions::recorded(f.data.path()).expect_err(what);
+    assert!(err.is::<Updating>(), "{what}: {err:#}");
+}
+
+/// A refused folder may leave folders out of past sessions, or have them off, so no reader may
+/// take it that nothing was chosen.
 #[test]
-fn folders_left_out_are_not_read_as_none_before_the_upgrade() {
+fn what_was_chosen_is_not_read_as_nothing_before_the_upgrade() {
     for record in [fold::TRANSCRIPTS, fold::STORE] {
         let f = Fixture::new();
         released(&f, &record);
-        let err = sessions::skipped_in(f.data.path()).expect_err(record.file);
-        assert!(err.is::<Updating>(), "{}: {err:#}", record.file);
+        awaited(&f, record.file);
     }
     // Nor one whose sessions and store are gone, which shows only by what stands beside them.
     for sign in [
@@ -369,12 +376,15 @@ fn folders_left_out_are_not_read_as_none_before_the_upgrade() {
         files::HOURS_MADE,
         "work.db",
         "work.db.unreadable-1",
+        // A start cut before its marker, or a marker lost since.
+        files::BRAIN,
+        "brain-copies/1.2026-12-01.db",
     ] {
         let f = Fixture::new();
         put(&f, sign, b"");
-        let err = sessions::skipped_in(f.data.path()).expect_err(sign);
-        assert!(err.is::<Updating>(), "{sign}: {err:#}");
+        awaited(&f, sign);
     }
     let f = Fixture::new();
+    assert!(sessions::recorded(f.data.path()).unwrap().is_none());
     assert!(sessions::skipped_in(f.data.path()).unwrap().is_empty());
 }
