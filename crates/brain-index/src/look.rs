@@ -10,6 +10,7 @@ use anyhow::Context;
 use brain_platform::fs::{copy_private, create_dir_private, remove_any, tighten_private_file};
 use rusqlite::{Connection, ErrorCode, OptionalExtension};
 
+use crate::db::beside;
 use crate::fold::{self, Legacy};
 use crate::{copies, db, files};
 
@@ -290,13 +291,6 @@ fn read_any(data: &Path, file: &str) -> anyhow::Result<Held> {
             None => Err(e.context(could_not_look(file))),
         },
     }
-}
-
-/// The log of the database at `path` whose name ends with `end`.
-fn beside(path: &Path, end: &str) -> PathBuf {
-    let mut log = path.as_os_str().to_owned();
-    log.push(end);
-    PathBuf::from(log)
 }
 
 /// Whether `e` says that the database at `path`, opened to read only, has a journal a cut write

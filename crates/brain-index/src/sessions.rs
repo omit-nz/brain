@@ -1089,10 +1089,8 @@ fn read_store(path: &Path, said: &mut Vec<Said>) -> anyhow::Result<()> {
     // The scrub writes to the store and its logs. Tried before SQLite sees them: it gives the
     // files it makes to read a store that store's own mode, and they outlast a change of it.
     for end in [""].into_iter().chain(db::LOGS) {
-        let mut file = path.as_os_str().to_owned();
-        file.push(end);
-        let file = Path::new(&file);
-        fs::can_write(file).with_context(|| format!("{} cannot be written", file.display()))?;
+        let file = db::beside(path, end);
+        fs::can_write(&file).with_context(|| format!("{} cannot be written", file.display()))?;
     }
     let conn = match db::open_plain_to_read(path)? {
         PlainTarget::Skip => return Ok(()),

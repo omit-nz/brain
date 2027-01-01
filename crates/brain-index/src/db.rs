@@ -377,9 +377,7 @@ const STUB_BYTES: u64 = 64 * 1024;
 /// whatever keeps it from that now is met again by the next call.
 pub(crate) fn shrink(path: &Path) {
     let size = |path: &Path| std::fs::metadata(path).map_or(0, |m| m.len());
-    let mut log = path.as_os_str().to_owned();
-    log.push("-wal");
-    if size(path) <= STUB_BYTES && size(Path::new(&log)) == 0 {
+    if size(path) <= STUB_BYTES && size(&beside(path, "-wal")) == 0 {
         return;
     }
     if let Ok(Some(conn)) = open_never_making(path) {
@@ -578,10 +576,8 @@ pub fn open_read_only(path: &Path) -> anyhow::Result<Option<Connection>> {
 /// the last connection closes, and does not while another has the file open. With a log or a
 /// journal there already, what it holds stays in it, so that file is only read.
 pub(crate) fn open_to_look(path: &Path) -> anyhow::Result<Option<Connection>> {
-    for end in ["-wal", "-shm", "-journal"] {
-        let mut log = path.as_os_str().to_owned();
-        log.push(end);
-        if std::fs::symlink_metadata(Path::new(&log)).is_ok() {
+    for end in LOGS {
+        if std::fs::symlink_metadata(beside(path, end)).is_ok() {
             return open_read_only(path);
         }
     }
@@ -722,6 +718,13 @@ pub fn seal(conn: Connection, built: &Path, to: &Path) -> anyhow::Result<()> {
 /// How the names of a database's logs end.
 pub(crate) const LOGS: [&str; 3] = ["-wal", "-shm", "-journal"];
 
+/// The file beside the database at `path` whose name ends with `end`, one of `LOGS`.
+pub(crate) fn beside(path: &Path, end: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(end);
+    PathBuf::from(name)
+}
+
 /// Removes the database at `path` and its logs.
 pub fn clear(path: &Path) -> anyhow::Result<()> {
     remove(path)?;
@@ -731,9 +734,7 @@ pub fn clear(path: &Path) -> anyhow::Result<()> {
 /// Removes the logs beside `path`.
 pub(crate) fn remove_logs(path: &Path) -> anyhow::Result<()> {
     for end in LOGS {
-        let mut name = path.as_os_str().to_owned();
-        name.push(end);
-        remove(Path::new(&name))?;
+        remove(&beside(path, end))?;
     }
     Ok(())
 }
