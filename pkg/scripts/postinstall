@@ -1,8 +1,9 @@
 #!/bin/sh
 # Runs as the person installing, with HOME their own, since the package installs into their home
 # only. Links brain into ~/.local/bin through the link scripts/install.sh makes, and puts that
-# folder on the PATH in ~/.zprofile (once, unless a PATH line for it is already there), so a new
-# Terminal finds brain. A profile that cannot be changed is said and left: the install never
+# folder on the PATH in ~/.zprofile, so a new Terminal finds brain: one line, added once, that does
+# nothing when the folder is already there. Nothing else in the profile is read, so the shell and
+# not this script answers what is on the PATH. A profile that cannot be changed is said and left: the install never
 # fails for it. Last, the brain just installed takes over from a daemon already running
 # (`brain take-over`, which limits itself to a minute), so no restart of the Mac is needed. With
 # no daemon running and no login item loaded it starts nothing: the daemon starts when
@@ -14,15 +15,12 @@ ln -sfn "$brain" "$HOME/.local/bin/brain"
 
 profile="$HOME/.zprofile"
 # shellcheck disable=SC2016
-path_line='export PATH="$HOME/.local/bin:$PATH" # added by brain.pkg'
+path_line='case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) export PATH="$HOME/.local/bin:$PATH" ;; esac # added by brain.pkg'
 if ! (
   if [ -e "$profile" ] && [ ! -r "$profile" ]; then
     exit 1
   fi
-  if [ -f "$profile" ] && {
-    grep -Fq '# added by brain.pkg' "$profile" ||
-      grep -Eq '^[[:space:]]*(export[[:space:]]+)?PATH=.*\.local/bin' "$profile"
-  }; then
+  if [ -f "$profile" ] && grep -Fq '# added by brain.pkg' "$profile"; then
     exit 0
   fi
   if [ -s "$profile" ] && [ "$(tail -c 1 "$profile" | wc -l)" -eq 0 ]; then
