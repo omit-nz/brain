@@ -94,6 +94,11 @@ def upgrade():
     }
     if fault in once:
         sql("brain.db", once[fault])
+    if fault == "clutters_copies":
+        # Later numbers that are no copy: another name's, a folder's, and one in a folder.
+        (archive / "store.db.old.97").touch()
+        (archive / "store.db.98").mkdir()
+        (archive / "store.db.98/store.db.99").touch()
     if fault == "no_copies":
         shutil.rmtree(archive)
     for file in OLD:
@@ -194,12 +199,14 @@ expect() {
   case=$work/case-$cases
   mkdir "$case"
   printf '%s' "$1" >"$case/what"
-  brain "candidate-$3" candidate "$3"
+  # Its own candidate: one being written again is no program to the case that runs it.
+  brain "candidate-$cases" candidate "$3"
   local released=$work/$2
   [[ "$2" != v* ]] || released=$2
+  local candidate=$work/candidate-$cases
   (
     got=0
-    bash "$here/upgrade-check.sh" "$released" "$work/candidate-$3" >"$case/out" 2>&1 || got=1
+    bash "$here/upgrade-check.sh" "$released" "$candidate" >"$case/out" 2>&1 || got=1
     want=1
     [ "$4" != "$opens" ] || want=0
     if [ "$got" = "$want" ] && grep -qF -- "$4" "$case/out"; then touch "$case/ok"; fi
@@ -226,6 +233,7 @@ expect "a candidate that takes the note for deleted anew fails" released gone_an
 expect "a candidate that drops the record on its second pass fails" released drops_later "after a second pass, changed the record"
 expect "a candidate that starts only once fails" released starts_once "does not start a second time"
 expect "a candidate that keeps no copies fails" released no_copies "the candidate kept no copy of store.db"
+expect "what is no copy beside the copies is passed over" released clutters_copies "$opens"
 expect "a store copy the release cannot open fails" released bad_copy_store.db "does not open the copies"
 expect "a clients copy the release cannot open fails" released bad_copy_hours.db "cannot list the clients"
 expect "a sessions copy the release cannot open fails" released bad_copy_transcripts.db "cannot say whether past sessions are read"

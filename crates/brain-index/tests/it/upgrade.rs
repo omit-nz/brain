@@ -263,6 +263,18 @@ impl EmbeddingProvider for Refuses {
     }
 }
 
+/// The notes come through the store, so the leftover index is not told as the upgrade of no notes.
+#[test]
+fn an_old_index_beside_a_released_store_is_not_told_as_an_upgrade() {
+    let f = Fixture::new();
+    with_six(&f);
+    let store = data_file(&f, files::STORE);
+    drop(db::open(&store, fold::STORE.steps, db::Durability::Full).unwrap());
+    let up = upgrade(&f);
+    assert!(up.is_none(), "{up:?}");
+    assert!(!data_file(&f, files::OLD_INDEX).exists());
+}
+
 #[test]
 fn the_upgrade_embeds_nothing() {
     let f = Fixture::new();

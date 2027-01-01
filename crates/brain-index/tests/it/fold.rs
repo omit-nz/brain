@@ -30,7 +30,7 @@ pub(crate) const BRAIN_HOURS: &db::Migrations = &db::Migrations {
         include_str!("../../../brain-hours/migrations/brain_hours/0001_hours_truth.sql"),
     )],
 };
-const HOURS: Legacy<'static> = Legacy {
+pub(crate) const HOURS: Legacy<'static> = Legacy {
     file: files::HOURS,
     steps: LEGACY_HOURS,
     copies: Some(files::HOURS_COPIES),
@@ -3991,6 +3991,114 @@ fn a_lost_brain_db_reads_no_copy_that_is_no_record() {
     upgrade_all(&f);
 
     assert_eq!(column(&brain_db(&f), "SELECT id FROM vaults"), ["v1"]);
+}
+
+/// An upgraded folder whose `brain.db` is gone, with no daily copy: each record is a stub, and the
+/// rows of `files` are in the archive alone.
+fn lost_with_an_archive(files: &[&str]) -> Fixture {
+    let f = Fixture::new();
+    for file in files {
+        match *file {
+            _ if f.data.path().join(file).exists() => {}
+            "store.db" => old_store_here(&f),
+            file => drop(old(&f, file, 9)),
+        }
+    }
+    made(&f);
+    remove_db(&f.data.path().join(files::BRAIN));
+    f
+}
+
+/// The records brain-index and `hours_namespace` fold. `brain-work` holds its own.
+fn folded_here() -> impl Iterator<Item = &'static str> {
+    files::TRUTH.into_iter().filter(|file| *file != files::WORK)
+}
+
+/// What a writer's start gives `brain.db` beside brain-index's own.
+fn hours_namespace() -> [upgrade::ExtraFold<'static>; 1] {
+    [upgrade::ExtraFold {
+        migrations: BRAIN_HOURS,
+        carry_on_rebuild: None,
+        legacy: Some(HOURS),
+    }]
+}
+
+/// The doors may write as soon as `brain.db` is there, so a lost one is not made from the notes
+/// while an archive still holds its rows: a fold that fails leaves none.
+#[test]
+fn a_lost_brain_db_is_not_made_before_its_archive_is_folded() {
+    for file in folded_here() {
+        let f = lost_with_an_archive(&[file]);
+        f.put(
+            "a.md",
+            "---\nid: 0190a000-0000-7000-8000-00000000000a\n---\nbody\n",
+        );
+        let start = || {
+            upgrade::ready_with(f.data.path(), &f.vault(), now(), &hours_namespace(), &[]).map(drop)
+        };
+        let copy = newest_copy(&f, file).unwrap();
+        let whole = fs::read(&copy).unwrap();
+        break_index(&copy);
+
+        let said = format!("{:#}", start().unwrap_err());
+
+        assert!(said.contains("does not read whole"), "{file}: {said}");
+        assert!(!f.data.path().join(files::BRAIN).exists(), "{file}: made");
+
+        remove_db(&copy);
+        fs::write(&copy, whole).unwrap();
+        start().unwrap();
+        let brain = brain_db(&f);
+        for (of, rows) in [
+            (
+                "store.db",
+                "SELECT value FROM meta WHERE key = 'share.offs'",
+            ),
+            ("hours.db", "SELECT id FROM clients"),
+            ("transcripts.db", "SELECT folder FROM session_skips"),
+            ("activity.db", "SELECT query FROM gaps"),
+        ] {
+            assert_eq!(
+                column(&brain, rows).len(),
+                usize::from(of == file),
+                "{file}: {rows}"
+            );
+        }
+        assert_eq!(
+            column(&brain, "SELECT id FROM notes WHERE here"),
+            ["0190a000-0000-7000-8000-00000000000a"],
+            "{file}"
+        );
+        assert_eq!(column(&brain, "SELECT id FROM vaults").len(), 1, "{file}");
+        assert!(
+            paused(&brain),
+            "{file}: what it fenced since is not said lost"
+        );
+    }
+}
+
+/// With no notes folder to read, the archive is all there is to bring a lost `brain.db` back from,
+/// and the start that reads the notes goes on from it.
+#[test]
+fn a_lost_brain_db_is_brought_back_from_its_archive_with_no_notes_folder() {
+    for file in folded_here() {
+        let f = lost_with_an_archive(&[file, "hours.db"]);
+        f.put("a.md", "body\n");
+
+        upgrade::record_with(f.data.path(), now(), &hours_namespace()).unwrap();
+
+        let clients = "SELECT id FROM clients";
+        assert_eq!(column(&brain_db(&f), clients), ["c1"], "{file}");
+        let vaults = column(&brain_db(&f), "SELECT id FROM vaults");
+        assert_eq!(vaults.len(), usize::from(file == "store.db"), "{file}");
+
+        upgrade::ready_with(f.data.path(), &f.vault(), now(), &hours_namespace(), &[]).unwrap();
+
+        let brain = brain_db(&f);
+        assert_eq!(column(&brain, clients), ["c1"], "{file}");
+        assert_eq!(column(&brain, "SELECT id FROM vaults").len(), 1, "{file}");
+        assert_eq!(column(&brain, "SELECT path FROM notes"), ["a.md"], "{file}");
+    }
 }
 
 /// Windows refuses to move a folder another process is in; a link, which is never renamed, is

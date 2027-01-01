@@ -1152,6 +1152,27 @@ fn copy_private_makes_an_owner_only_copy_and_writes_over_nothing() {
     assert_eq!(fs::read_to_string(&to).unwrap(), "held");
 }
 
+#[cfg(unix)]
+#[test]
+fn copy_private_follows_no_link() {
+    let dir = tempfile::tempdir().unwrap();
+    let (from, to) = (dir.path().join("from"), dir.path().join("to"));
+    fs::write(dir.path().join("another"), "another's").unwrap();
+    std::os::unix::fs::symlink("another", &from).unwrap();
+    copy_private(&from, &to).unwrap_err();
+    assert!(!to.exists());
+}
+
+/// A process's own memory is a regular file whose first page cannot be read.
+#[cfg(target_os = "linux")]
+#[test]
+fn copy_private_leaves_nothing_of_a_copy_that_failed() {
+    let dir = tempfile::tempdir().unwrap();
+    let to = dir.path().join("to");
+    copy_private(Path::new("/proc/self/mem"), &to).unwrap_err();
+    assert!(!to.exists());
+}
+
 #[test]
 fn tighten_private_file_makes_nothing_and_tightens_what_is_there() {
     let root = tempfile::tempdir().unwrap();

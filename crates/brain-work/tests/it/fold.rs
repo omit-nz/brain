@@ -247,3 +247,24 @@ fn a_graph_with_no_node_is_folded() {
     f.start().unwrap();
     assert!(rows(&f.open(files::BRAIN), "work_nodes").is_empty());
 }
+
+#[test]
+fn a_lost_brain_db_gets_the_graph_back_from_the_archive() {
+    let f = Folder::new();
+    let old = f.released();
+    let held: Vec<Vec<String>> = TABLES.iter().map(|t| rows(&old, t)).collect();
+    drop(old);
+    f.start().unwrap();
+    for end in ["", "-wal", "-shm"] {
+        let _ = fs::remove_file(f.at(&format!("{}{end}", files::BRAIN)));
+    }
+    // Its daily copies would bring it back first; the archive is what is tried here.
+    let _ = fs::remove_dir_all(f.at(files::BRAIN_COPIES));
+
+    f.start().unwrap();
+
+    let brain = f.open(files::BRAIN);
+    for (table, held) in TABLES.iter().zip(held) {
+        assert_eq!(rows(&brain, table), held, "{table}");
+    }
+}

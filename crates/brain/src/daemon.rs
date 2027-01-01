@@ -593,7 +593,8 @@ fn record_namespaces() -> [ExtraFold<'static>; 3] {
 }
 
 /// The record alone, for the holder of `writer.lock` before the person has said which folder is
-/// theirs: what an earlier release recorded, taken up with no notes folder read.
+/// theirs, or while that folder is away: what an earlier release recorded, taken up with no notes
+/// folder read.
 pub fn writer_record(dirs: &Dirs, now: jiff::Timestamp) -> anyhow::Result<()> {
     brain_index::upgrade::record_with(&dirs.data, now, &record_namespaces())
 }
@@ -1079,6 +1080,14 @@ fn serve(
     // restarts the daemon into the same failure every few seconds.
     let root = Config::load(dirs)?.vault;
     let mut missing = HashSet::new();
+    // While this waits it holds the lock a `brain init` in the folder's new place would need to take
+    // up an earlier release's record, so this takes it up. One it cannot take is said, and still
+    // waited with: the folder's return, or brain's next start, tries again.
+    if !is_folder(&root)
+        && let Err(e) = writer_record(dirs, clock.now())
+    {
+        eprintln!("{}", terminal(&format!("{e:#}")));
+    }
     while !is_folder(&root) {
         // Where the folder was: a link left there is not resolved, or the folder it leads to
         // would be the one already known.

@@ -7,11 +7,11 @@ use std::path::Path;
 use brain_index::db::{self, Durability};
 use brain_index::fold::{self, Legacy};
 use brain_index::store::Updating;
-use brain_index::upgrade::ready;
+use brain_index::upgrade::{ExtraFold, ready, ready_with};
 use brain_index::{copies, files, look, sessions};
 use rusqlite::Connection;
 
-use crate::fold::{break_a_page, column};
+use crate::fold::{BRAIN_HOURS, HOURS, break_a_page, column};
 use crate::{Fixture, now};
 
 const RECORDS: [Legacy<'static>; 3] = [fold::STORE, fold::TRANSCRIPTS, fold::ACTIVITY];
@@ -60,7 +60,7 @@ type Plant = fn(&Fixture);
 
 #[test]
 fn a_folder_with_a_fault_is_refused_by_name_and_left_as_it_was() {
-    let cases: [(&str, &str, Plant); 12] = [
+    let cases: [(&str, &str, Plant); 16] = [
         ("junk", "not-a-database in store.db", |f| {
             put(f, files::STORE, &b"not a database ".repeat(400));
         }),
@@ -70,6 +70,15 @@ fn a_folder_with_a_fault_is_refused_by_name_and_left_as_it_was() {
                 f,
                 files::STORE,
                 "UPDATE meta SET value = '4' WHERE key = 'schema_version'",
+            );
+        }),
+        ("a step unknown", "steps-newer in store.db", |f| {
+            released(f, &fold::STORE);
+            sql(
+                f,
+                files::STORE,
+                "UPDATE schema_migrations SET id = '0000_later'
+                 WHERE id = (SELECT min(id) FROM schema_migrations)",
             );
         }),
         ("table", "table-missing in activity.db", |f| {
@@ -121,6 +130,33 @@ fn a_folder_with_a_fault_is_refused_by_name_and_left_as_it_was() {
                 "CREATE TABLE meta(key, value); INSERT INTO meta VALUES ('schema_version', 9);",
             );
         }),
+        (
+            "work aside",
+            "work-not-folded in work.db.unreadable-1 (",
+            |f| {
+                put(f, "work.db.unreadable-1", b"junk");
+            },
+        ),
+        (
+            "work aside, empty graph",
+            "work-not-folded in work.db.unreadable-1 (",
+            |f| {
+                sql(f, "work.db", "CREATE TABLE work_nodes(id)");
+                sql(
+                    f,
+                    "work.db.unreadable-1",
+                    "CREATE TABLE work_nodes(id); INSERT INTO work_nodes VALUES (1);",
+                );
+            },
+        ),
+        (
+            "junk work aside, empty graph",
+            "work-not-folded in work.db.unreadable-1 (",
+            |f| {
+                sql(f, "work.db", "CREATE TABLE work_nodes(id)");
+                put(f, "work.db.unreadable-1", b"junk");
+            },
+        ),
         ("cut short", "not-a-database in activity.db", |f| {
             cut_store(f);
             put(f, files::ACTIVITY, &b"not a database ".repeat(400));
@@ -139,6 +175,126 @@ fn a_folder_with_a_fault_is_refused_by_name_and_left_as_it_was() {
         let said = format!("{err:#}");
         assert!(said.contains(fault), "{what}: {said}");
         assert_eq!(snapshot(f.data.path()), before, "{what}");
+    }
+}
+
+/// The old release restores a record from its daily copies, so with none it is not promised to: it
+/// starts a new one from the notes.
+#[test]
+fn the_old_release_is_named_only_where_it_has_a_copy_to_restore() {
+    let promise = "it restores the record";
+    let anew = "install brain 0.14.1 over this folder and let it start once: it starts a new record \
+                from the notes";
+    for (copy, promised) in [(false, false), (true, true)] {
+        let f = Fixture::new();
+        put(&f, files::MADE, b"");
+        if copy {
+            put(&f, "store-copies/1.2026-12-01.db", b"");
+        }
+        let err = ready(f.data.path(), &f.vault(), now()).unwrap_err();
+        let said = format!("{err:#}");
+        assert!(said.contains("record-gone in store.db"), "{said}");
+        assert_eq!(said.contains(promise), promised, "{said}");
+        assert_eq!(said.contains("no daily copy"), !promised, "{said}");
+        assert_eq!(said.contains(anew), !promised, "{said}");
+    }
+}
+
+/// No notes hold hours, so the old release is not named for them: their marker is what refuses.
+#[test]
+fn a_folder_refused_for_hours_with_no_copy_starts_once_their_marker_is_moved_out() {
+    let hours = [ExtraFold {
+        migrations: BRAIN_HOURS,
+        carry_on_rebuild: None,
+        legacy: Some(HOURS),
+    }];
+    for emptied in [false, true] {
+        let f = Fixture::new();
+        f.put("a.md", "alpha\n");
+        released(&f, &fold::STORE);
+        put(&f, files::HOURS_MADE, b"");
+        if emptied {
+            put(&f, files::HOURS, b"");
+        }
+        let start = || ready_with(f.data.path(), &f.vault(), now(), &hours, &[]);
+
+        let said = format!("{:#}", start().expect_err("hours are gone"));
+
+        assert!(said.contains("record-gone in hours.db"), "{said}");
+        assert!(said.contains("no daily copy"), "{said}");
+        assert!(
+            said.contains("move hours.made out of the folder and brain starts"),
+            "{said}"
+        );
+        assert!(!said.contains("0.14.1"), "{said}");
+
+        fs::remove_file(f.data.path().join(files::HOURS_MADE)).unwrap();
+        start().expect("a start with no marker");
+        assert_eq!(f.fts("alpha"), ["a.md"]);
+    }
+}
+
+/// The one file that keeps the folder from starting is a graph set aside, so it is the one named, and
+/// moving it out is all that is asked.
+#[test]
+fn a_folder_refused_for_a_graph_set_aside_starts_once_that_file_is_moved_out() {
+    let aside = "work.db.unreadable-1700000000";
+    let junk: Plant = |f| put(f, "work.db.unreadable-1700000000", b"junk");
+    let nodes: Plant = |f| {
+        sql(
+            f,
+            "work.db.unreadable-1700000000",
+            "CREATE TABLE work_nodes(id); INSERT INTO work_nodes VALUES (1);",
+        );
+    };
+    let cases: [(&str, Plant, &str); 2] = [
+        ("junk", junk, "cannot be read"),
+        ("one that holds a node", nodes, "1 nodes"),
+    ];
+    for (what, plant, why) in cases {
+        let f = Fixture::new();
+        f.put("a.md", "alpha\n");
+        released(&f, &fold::STORE);
+        put(&f, "work.db", b"");
+        put(&f, "work.db.unreadable-1600000000", b"");
+        plant(&f);
+
+        let err = ready(f.data.path(), &f.vault(), now()).expect_err(what);
+
+        let said = format!("{err:#}");
+        for words in [
+            format!("in {aside} ("),
+            why.to_string(),
+            "move that file out of the folder and brain starts".to_string(),
+        ] {
+            assert!(said.contains(&words), "{what}: {said}");
+        }
+        for other in ["in work.db (", "1600000000", "work-copies"] {
+            assert!(!said.contains(other), "{what}: {said}");
+        }
+
+        let out = tempfile::tempdir().unwrap();
+        fs::copy(f.data.path().join(aside), out.path().join(aside)).unwrap();
+        fs::remove_file(f.data.path().join(aside)).unwrap();
+        ready(f.data.path(), &f.vault(), now()).expect(what);
+        assert_eq!(f.fts("alpha"), ["a.md"], "{what}");
+    }
+}
+
+/// Every file to move is named.
+#[test]
+fn each_graph_set_aside_is_named() {
+    let f = Fixture::new();
+    let node = "CREATE TABLE work_nodes(id); INSERT INTO work_nodes VALUES (1);";
+    put(&f, "work.db.unreadable-1", b"junk");
+    sql(&f, "work.db.unreadable-2", node);
+
+    let err = ready(f.data.path(), &f.vault(), now()).expect_err("two that may hold work");
+
+    let said = format!("{err:#}");
+    for place in ["work.db.unreadable-1", "work.db.unreadable-2"] {
+        let fault = format!("work-not-folded in {place} (");
+        assert!(said.contains(&fault), "{said}");
     }
 }
 
@@ -380,7 +536,7 @@ fn a_store_whose_log_may_not_be_read_is_folded() {
 
 #[test]
 fn a_healthy_folder_of_an_earlier_release_is_folded() {
-    let cases: [(&str, Plant); 7] = [
+    let cases: [(&str, Plant); 9] = [
         ("names that are no work copy's", |f| {
             released(f, &fold::STORE);
             put(f, "work-copies/old/x", b"x");
@@ -397,6 +553,21 @@ fn a_healthy_folder_of_an_earlier_release_is_folded() {
         ("a journal of a work graph set aside", |f| {
             released(f, &fold::STORE);
             put(f, "work.db.unreadable-1-journal", b"junk");
+        }),
+        ("an empty work graph set aside", |f| {
+            released(f, &fold::STORE);
+            sql(f, "work.db", "CREATE TABLE work_nodes(id)");
+            put(f, "work.db.unreadable-1", b"");
+            sql(f, "work.db.unreadable-2", "CREATE TABLE work_nodes(id)");
+        }),
+        ("a set aside graph beside one with nodes", |f| {
+            released(f, &fold::STORE);
+            sql(
+                f,
+                "work.db",
+                "CREATE TABLE work_nodes(id); INSERT INTO work_nodes VALUES (1);",
+            );
+            put(f, "work.db.unreadable-1", b"junk");
         }),
         ("every record", |f| {
             for record in &RECORDS {

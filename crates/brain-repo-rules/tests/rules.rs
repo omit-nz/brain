@@ -3082,7 +3082,7 @@ fi
 
 /// The build asks for the hold right after checkout, in a step that says nothing but its name and its
 /// script, so nothing can skip it, pass over it or run it elsewhere, and every other job of a release
-/// waits for the build.
+/// waits for the build, on no condition that runs it when the build failed.
 fn a_held_release_builds_nothing(workflow: &str) -> Result<(), String> {
     let docs = YamlLoader::load_from_str(workflow).map_err(|e| e.to_string())?;
     let build = &docs[0]["jobs"]["build"];
@@ -3124,6 +3124,16 @@ fn a_held_release_builds_nothing(workflow: &str) -> Result<(), String> {
     }) {
         waits.push(next);
     }
+    // GitHub runs a job whose condition calls one of these whatever became of the jobs it needs.
+    for (name, job) in jobs {
+        let condition = job["if"].as_str().unwrap_or_default().to_lowercase();
+        let condition: String = condition.split_whitespace().collect();
+        let asks = ["always(", "failure(", "cancelled(", "success("];
+        if asks.iter().any(|status| condition.contains(status)) {
+            let name = name.as_str().unwrap_or_default();
+            return Err(format!("{name} may run when the build failed"));
+        }
+    }
     match jobs
         .keys()
         .filter_map(Yaml::as_str)
@@ -3141,6 +3151,7 @@ fn a_held_release_stops_right_after_checkout() {
     let name = "      - name: No release while a piece is missing\n";
     let toolchain = "      - name: Toolchain\n";
     let build = "  build:\n";
+    const DRAFT_NEEDS: &str = "    needs: [attest, upgrade]\n";
     let missed: Vec<&str> = [
         ("a condition", name, format!("{name}        if: false\n")),
         (
@@ -3176,12 +3187,36 @@ fn a_held_release_stops_right_after_checkout() {
             "    needs: build\n    runs-on: macos-15\n",
             "    runs-on: macos-15\n".to_string(),
         ),
+        (
+            "a job that runs always",
+            DRAFT_NEEDS,
+            format!("{DRAFT_NEEDS}    if: always()\n"),
+        ),
+        (
+            "a job that runs on a failure",
+            DRAFT_NEEDS,
+            format!("{DRAFT_NEEDS}    if: ${{{{ github.ref_type == 'tag' && Failure () }}}}\n"),
+        ),
+        (
+            "a job that runs unless cancelled",
+            DRAFT_NEEDS,
+            format!("{DRAFT_NEEDS}    if: ${{{{ !cancelled() }}}}\n"),
+        ),
+        (
+            "a job that runs unless all went well",
+            DRAFT_NEEDS,
+            format!("{DRAFT_NEEDS}    if: ${{{{ !success() }}}}\n"),
+        ),
     ]
     .into_iter()
     .filter(|(_, from, to)| a_held_release_builds_nothing(&planted(&workflow, from, to)).is_ok())
     .map(|(name, ..)| name)
     .collect();
     assert_eq!(missed, Vec::<&str>::new());
+    // A condition that asks for no status still waits for the jobs it needs to pass.
+    let plain = format!("{DRAFT_NEEDS}    if: github.ref_type == 'tag'\n");
+    let plain = planted(&workflow, DRAFT_NEEDS, &plain);
+    assert_eq!(a_held_release_builds_nothing(&plain), Ok(()));
     // The same step, after the next one.
     let (before, rest) = workflow.split_once(name).unwrap();
     let (step, after) = rest.split_once(toolchain).unwrap();

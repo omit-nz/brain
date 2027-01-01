@@ -160,8 +160,8 @@ if [ -n "$before_brain_db" ]; then
   new_home back
   for file in store.db hours.db transcripts.db activity.db work.db; do
     # No folder at all is no copy, which the next line says.
-    number=$(find "$work/brain/data/legacy-pre-brain-db" -name "$file.*" 2>/dev/null |
-      sed -n 's/.*\.\([0-9][0-9]*\)$/\1/p' | sort -n | tail -n1) || true
+    number=$(find "$work/brain/data/legacy-pre-brain-db" -maxdepth 1 -type f -name "$file.*" 2>/dev/null |
+      sed -n "s/.*\/$file\.\([0-9][0-9]*\)\$/\1/p" | sort -n | tail -n1) || true
     [ -n "$number" ] || fail "the candidate kept no copy of $file"
     cp "$work/brain/data/legacy-pre-brain-db/$file.$number" "$work/back/data/$file"
   done

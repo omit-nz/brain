@@ -10,6 +10,7 @@ use anyhow::Context;
 use brain_platform::fs::{copy_private, create_dir_private, remove_any, tighten_private_file};
 use rusqlite::{Connection, ErrorCode, OptionalExtension};
 
+use crate::db::beside;
 use crate::fold::{self, Legacy};
 use crate::{copies, db, files};
 
@@ -17,8 +18,17 @@ use crate::{copies, db, files};
 const STUB_STEPS: usize = 999;
 
 const UNTOUCHED: &str = "your notes and these files are left as they are";
+const MOVE_IT_OUT: &str =
+    "move that file out of the folder and brain starts, unless something else is named here";
 const RUN_THE_OLD_RELEASE: &str =
     "install brain 0.14.1 again over this folder and let it start once: it restores the record";
+
+const NO_COPY: &str = "there is no daily copy to restore it from; install brain 0.14.1 over this \
+                       folder and let it start once: it starts a new record from the notes";
+/// No notes hold hours, and 0.14.1 knows no marker of them.
+const NO_HOURS_COPY: &str = "there is no daily copy to restore it from; move hours.made out of \
+                             the folder and brain starts with no hours, unless something else is \
+                             named here";
 
 /// One thing that keeps a folder from being upgraded. Its evidence is counts and states, never
 /// what a record holds.
@@ -86,6 +96,7 @@ fn of_all(data: &Path, legacy: &[Legacy<'_>]) -> anyhow::Result<Vec<Fault>> {
     for record in legacy {
         found.extend(of_record(data, record)?);
     }
+    found.extend(of_work_aside(data)?);
     Ok(found)
 }
 
@@ -141,6 +152,14 @@ fn of_record(data: &Path, record: &Legacy<'_>) -> anyhow::Result<Option<Fault>> 
         let evidence = format!("{steps} steps, the newest release shipped {shipped}");
         return Ok(Some(Fault::new("steps-newer", file, evidence)));
     }
+    // A step put in below the newest leaves the count within what shipped.
+    if let Err(e) = db::check_known(&conn, record.steps) {
+        if !e.is::<db::Newer>() {
+            return Err(e.context(could_not_look(file)));
+        }
+        let evidence = format!("{steps} steps, one of them unknown to this release");
+        return Ok(Some(Fault::new("steps-newer", file, evidence)));
+    }
     let made = db::open_memory()?;
     for (_, sql) in &record.steps.steps[..steps] {
         made.execute_batch(sql)?;
@@ -177,8 +196,51 @@ fn gone(data: &Path, record: &Legacy<'_>) -> anyhow::Result<Option<Fault>> {
         record.file,
         format!("no record, {marker}, {copies} daily copies"),
     );
-    fault.remedy = RUN_THE_OLD_RELEASE;
+    fault.remedy = match copies {
+        0 if record.file == files::HOURS => NO_HOURS_COPY,
+        0 => NO_COPY,
+        _ => RUN_THE_OLD_RELEASE,
+    };
     Ok(Some(fault))
+}
+
+/// A work graph set aside may hold what the one in its place does not. With no node there to fold,
+/// one that holds a node, or cannot be read, refuses the folder.
+fn of_work_aside(data: &Path) -> anyhow::Result<Vec<Fault>> {
+    let mut found = Vec::new();
+    let aside = copies::set_aside(data, files::WORK);
+    if aside.is_empty() {
+        return Ok(found);
+    }
+    match read_any(data, files::WORK)? {
+        // Its own record names what is wrong with it, or it was folded.
+        Held::Faulty(_) | Held::Stub => return Ok(found),
+        Held::Records { conn, .. } if nodes(&conn, files::WORK)? > 0 => return Ok(found),
+        Held::Records { .. } | Held::Nothing => {}
+    }
+    for name in aside {
+        let evidence = match read_any(data, &name)? {
+            Held::Records { conn, .. } => match nodes(&conn, &name)? {
+                0 => continue,
+                rows => format!("set aside with {rows} nodes, which an upgrade does not take"),
+            },
+            Held::Faulty(_) => "set aside, and it cannot be read, so it may hold work".to_string(),
+            Held::Nothing | Held::Stub => continue,
+        };
+        let mut fault = Fault::new("work-not-folded", &name, evidence);
+        fault.remedy = MOVE_IT_OUT;
+        found.push(fault);
+    }
+    Ok(found)
+}
+
+fn nodes(conn: &Connection, file: &str) -> anyhow::Result<i64> {
+    let there = db::has_table(conn, "work_nodes").with_context(|| could_not_look(file))?;
+    if !there {
+        return Ok(0);
+    }
+    conn.query_row("SELECT count(*) FROM work_nodes", [], |r| r.get(0))
+        .with_context(|| could_not_look(file))
 }
 
 /// Reads `file` of `data` whole, every page and every index. A file with a log already there is
@@ -198,10 +260,11 @@ fn read_any(data: &Path, file: &str) -> anyhow::Result<Held> {
     if size == 0 {
         return Ok(Held::Nothing);
     }
-    let held = match whole(&path) {
+    let held = match whole(&path, file) {
         // SQLite says so of a journal only when no process is writing.
         Err(e) if to_roll_back(&e, &path) => {
-            whole(&rolled_back(data, &path).with_context(|| could_not_look(file))?)
+            let copy = rolled_back(data, &path).with_context(|| could_not_look(file))?;
+            whole(&copy, file)
         }
         held => held,
     };
@@ -221,13 +284,6 @@ fn read_any(data: &Path, file: &str) -> anyhow::Result<Held> {
             None => Err(e.context(could_not_look(file))),
         },
     }
-}
-
-/// The log of the database at `path` whose name ends with `end`.
-fn beside(path: &Path, end: &str) -> PathBuf {
-    let mut log = path.as_os_str().to_owned();
-    log.push(end);
-    PathBuf::from(log)
 }
 
 /// Whether `e` says that the database at `path`, opened to read only, has a journal a cut write
@@ -256,8 +312,9 @@ fn rolled_back(data: &Path, path: &Path) -> anyhow::Result<PathBuf> {
     Ok(copy)
 }
 
-/// `None` when the file is gone or holds no table.
-fn whole(path: &Path) -> anyhow::Result<Option<Held>> {
+/// What the database at `path` holds, a fault of it named as `file`'s. `None` when the file is gone
+/// or holds no table.
+fn whole(path: &Path, file: &str) -> anyhow::Result<Option<Held>> {
     let Some(conn) = db::open_to_look(path)? else {
         return Ok(None);
     };
@@ -266,11 +323,10 @@ fn whole(path: &Path) -> anyhow::Result<Option<Held>> {
         .query_map([], |r| r.get(0))?
         .collect::<Result<_, _>>()?;
     if said != ["ok"] {
-        let name = path.file_name().unwrap_or_default().to_string_lossy();
         let evidence = format!("{} integrity check messages", said.len());
         return Ok(Some(Held::Faulty(Fault::new(
             "file-damaged",
-            &name,
+            file,
             evidence,
         ))));
     }
