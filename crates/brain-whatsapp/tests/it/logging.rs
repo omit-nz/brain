@@ -1,9 +1,7 @@
-#[cfg(unix)]
-use brain_whatsapp::claim;
 use brain_whatsapp::logging::line;
 #[cfg(unix)]
 use brain_whatsapp::store_path;
-use brain_whatsapp::{end_session, lock};
+use brain_whatsapp::{claim, end_session, lock};
 use log::{Level, Record};
 
 #[test]
@@ -186,6 +184,14 @@ fn a_claim_removes_the_copy_a_killed_write_left() {
         brain_platform::fs::Privacy::Private,
     )
     .unwrap();
+
+    let reader = lock(data.path()).unwrap();
+    assert!(claim(data.path()).unwrap().is_none());
+    assert!(
+        copy.exists(),
+        "the reader holding the lock may be writing it"
+    );
+    drop(reader);
 
     let held = claim(data.path()).unwrap();
 

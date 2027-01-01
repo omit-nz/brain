@@ -1312,6 +1312,7 @@ mod tests {
             fs::write(other.join(".brain-c"), "words").unwrap();
             std::os::unix::fs::symlink(&other, dir.join("linked")).unwrap();
             std::os::unix::fs::symlink(&other, root.path().join("a-link")).unwrap();
+            std::os::unix::fs::symlink(other.join(".brain-c"), dir.join(".brain-link")).unwrap();
             remove_leftovers(&root.path().join("a-link"));
             other.join(".brain-c")
         };
@@ -1324,6 +1325,11 @@ mod tests {
         assert!(deep.exists());
         #[cfg(unix)]
         assert!(outside.exists(), "a link is not followed");
+        #[cfg(unix)]
+        assert!(
+            dir.join(".brain-link").is_symlink(),
+            "a link to a file stays"
+        );
     }
 
     #[test]
