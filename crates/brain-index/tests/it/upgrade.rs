@@ -7,7 +7,7 @@ use std::time::SystemTime;
 use brain_index::HashEmbedder;
 use brain_index::store::Updating;
 use brain_index::upgrade::ready;
-use brain_index::{Index, db, files};
+use brain_index::{Index, db, files, fold};
 use brain_note::{Note, Place, Vault};
 use ll_core::embed::{EmbeddingProvider, ModelConfig};
 use rusqlite::{Connection, params};
@@ -173,6 +173,62 @@ fn an_upgraded_vault_keeps_every_id() {
         .filter(|(name, ..)| name != ".brain")
         .collect();
     assert_eq!(marked, before, "no file written but the mark");
+}
+
+/// The index of a release before the store can stand beside a later release's store, which alone
+/// holds the id of a note whose file holds none.
+#[test]
+fn an_old_index_beside_a_released_store_changes_no_id() {
+    let f = Fixture::new();
+    f.put("a.md", &format!("---\nid: {ONE}\n---\nalpha\n"));
+    f.put("b.md", "beta\n");
+    upgrade(&f);
+    let ids = record_ids(&f);
+    // The record as the last release before `brain.db` kept it, in a folder of its own.
+    let g = Fixture::new();
+    let old = db::open(
+        &data_file(&g, files::STORE),
+        fold::STORE.steps,
+        db::Durability::Full,
+    )
+    .unwrap();
+    old.pragma_update(None, "foreign_keys", "OFF").unwrap();
+    old.execute(
+        "ATTACH DATABASE ?1 AS made",
+        [data_file(&f, files::BRAIN).to_string_lossy()],
+    )
+    .unwrap();
+    for table in ["vaults", "sources", "notes"] {
+        let columns: String = one(
+            &old,
+            "SELECT group_concat(name, ', ') FROM pragma_table_info(?1, 'main')",
+            [table],
+        );
+        old.execute_batch(&format!(
+            "INSERT INTO main.{table}({columns}) SELECT {columns} FROM made.{table}"
+        ))
+        .unwrap();
+    }
+    old.execute_batch("DETACH DATABASE made").unwrap();
+    old.execute(
+        "UPDATE vaults SET path = ?1",
+        [g.vault().root.to_string_lossy()],
+    )
+    .unwrap();
+    drop(old);
+    old_brain(
+        &g,
+        &[
+            ("a.md", &format!("---\nid: {ONE}\n---\nalpha\n")),
+            ("b.md", "beta\n"),
+        ],
+    );
+
+    upgrade(&g);
+
+    assert_eq!(record_ids(&g), ids);
+    assert!(!data_file(&g, files::OLD_INDEX).exists());
+    assert_eq!(g.count("SELECT count(*) FROM vectors"), 2);
 }
 
 #[test]
