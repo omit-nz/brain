@@ -653,6 +653,19 @@ fn joins_both(m: &mut super::mcp::Mcp) {
     }
 }
 
+/// What `joins_both` leaves, written with no server: squads followed as the lane and as a witness.
+/// Gives what it wrote.
+fn follows_both(h: &Home) -> serde_json::Value {
+    let both = json!([
+        {"kind": "room", "room": "squads", "as": "lane", "named": false},
+        {"kind": "room", "room": "squads", "as": "witness", "named": false},
+    ]);
+    follows(h, "s1", both.clone());
+    hold(h, "squads", "lane", "s1");
+    hold(h, "squads", "witness", "s1");
+    both
+}
+
 /// A gate that holds a listener once for each time its file is made: the next time the listener sets
 /// its watch again, with the follows file unwatched.
 fn rearm_gate(h: &Home) -> std::path::PathBuf {
@@ -716,9 +729,13 @@ fn a_leave_as_the_room_is_first_made_is_heard() {
         NO_REREAD[0],
         ("BRAIN_TEST_REARM_GATE", gate.to_str().unwrap()),
     ];
+    // Followed before the listener starts, and not by a join after it: a join's event still queued
+    // as the room is made would have the follows read again whatever the new room did. The ready
+    // line comes once the watch is live and the follows are read, so from here only the rooms
+    // folder coming can have them read again.
+    follows_both(&h);
     let l = Listener::start(&h, Some("s1"), &env);
     let mut m = server(&h, "s1");
-    joins_both(&mut m);
     fs::write(&gate, "").unwrap();
     // The first post makes the rooms folder, so the watch is set again.
     post_in(&h, "squads", "manager", "first");
@@ -883,13 +900,7 @@ fn another_sessions_follows_wake_nothing() {
     let h = home();
     post_in(&h, "squads", "manager", "makes the room");
     // Two readers of one room: a pass its event wakes reads the lane, then the witness.
-    let both = json!([
-        {"kind": "room", "room": "squads", "as": "lane", "named": false},
-        {"kind": "room", "room": "squads", "as": "witness", "named": false},
-    ]);
-    follows(&h, "s1", both.clone());
-    hold(&h, "squads", "lane", "s1");
-    hold(&h, "squads", "witness", "s1");
+    let both = follows_both(&h);
     // No timed re-read comes inside the test, as one would print the post held back below.
     let l = Listener::start(&h, Some("s1"), NO_REREAD);
     for _ in 0..2 {
@@ -915,8 +926,11 @@ fn another_sessions_follows_wake_nothing() {
     );
     // The session's own file does wake it, so the quiet above was not a deaf watch.
     follows(&h, "s1", both);
-    let line = l.next(BOUND).expect("its own file woke it");
-    assert!(line.contains("held back"), "{line}");
+    // The lane also left unread any nudge `woken` made, and may print one first.
+    assert!(
+        hears(&l, "held back", 1, Instant::now() + BOUND),
+        "its own file did not wake it"
+    );
 }
 
 #[test]
