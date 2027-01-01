@@ -815,18 +815,43 @@ fn a_join_keeps_a_follow_of_a_later_kind() {
 #[test]
 fn another_sessions_follows_wake_nothing() {
     let h = home();
-    follow(&h, "s1", "squads", "lane");
+    post_in(&h, "squads", "manager", "makes the room");
+    // Two readers of one room: a pass its event wakes reads the lane, then the witness.
+    let both = json!([
+        {"kind": "room", "room": "squads", "as": "lane", "named": false},
+        {"kind": "room", "room": "squads", "as": "witness", "named": false},
+    ]);
+    follows(&h, "s1", both.clone());
     hold(&h, "squads", "lane", "s1");
-    post_in(&h, "squads", "manager", "first");
-    let l = Listener::start(&h, Some("s1"), &[]);
-    assert!(l.next(BOUND).is_some());
-    let read = watch_mark(&h, "squads", "lane").with_extension("read");
-    let stamp = || fs::metadata(&read).and_then(|m| m.modified()).unwrap();
-    std::thread::sleep(Duration::from_millis(500));
-    let before = stamp();
+    hold(&h, "squads", "witness", "s1");
+    // No timed re-read comes inside the test, as one would print the post held back below.
+    let l = Listener::start(&h, Some("s1"), &[("BRAIN_TEST_REREAD_MS", "600000")]);
+    for _ in 0..2 {
+        assert!(l.next(BOUND).unwrap().contains("makes the room"));
+    }
+    // A post made while the lane's mark is another's is left unread by the lane, and the witness
+    // printing it says that its event is spent. Any later read of the lane would print it.
+    hold(&h, "squads", "lane", "other");
+    woken(
+        &|d| l.next(d),
+        &|t| post_in(&h, "squads", "manager", t),
+        "held back",
+        "held back",
+    );
+    // Past the follow-up read a change to the room's folder queues, two seconds on.
+    assert_eq!(l.next(Duration::from_secs(3)), None);
+    // Nothing watches the marks, so giving the lane back wakes nothing.
+    hold(&h, "squads", "lane", "s1");
     follows(&h, "s2", json!([]));
-    std::thread::sleep(Duration::from_secs(1));
-    assert_eq!(stamp(), before, "another session's file made it read again");
+    assert_eq!(
+        l.next(Duration::from_secs(3)),
+        None,
+        "another session's file made it read again"
+    );
+    // The session's own file does wake it, so the quiet above was not a deaf watch.
+    follows(&h, "s1", both);
+    let line = l.next(BOUND).expect("its own file woke it");
+    assert!(line.contains("held back"), "{line}");
 }
 
 #[test]
