@@ -1693,3 +1693,68 @@ fn a_block_with_a_blank_follow_up_room_is_refused() {
     );
     assert_eq!(g.everything(), before);
 }
+
+/// No verb writes the room of a block yet, so it goes in as an earlier release wrote it.
+fn told_in(g: &mut Graph, id: &str) {
+    let sql = "UPDATE work_nodes SET follow_up_room = 'shop', follow_up_vault = 'v1' WHERE id = ?1";
+    assert_eq!(g.conn().execute(sql, [id]).unwrap(), 1);
+}
+
+fn room_of(g: &mut Graph, id: &str) -> [String; 2] {
+    ["follow_up_room", "follow_up_vault"].map(|column| g.text(id, column).unwrap())
+}
+
+#[test]
+fn a_blocked_node_keeps_its_room_until_it_leaves_and_undo_brings_it_back() {
+    type Way = fn(&mut Graph, &str, &str) -> Written;
+    let ways: [Way; 3] = [
+        |g, step, _| g.unblock(step),
+        |g, step, _| g.drop(step),
+        |g, _, decision| g.done(decision),
+    ];
+    for way in ways {
+        let mut g = graph();
+        let (step, decision, _) = blocked_on_a_decision(&mut g);
+        told_in(&mut g, &step);
+        let part = g.add("a part");
+        g.link(&part, "serves", &step).unwrap();
+        assert_eq!(room_of(&mut g, &step), ["shop", "v1"]);
+        let left = way(&mut g, &step, &decision).unwrap();
+        assert_eq!(room_of(&mut g, &step), ["", ""]);
+        g.undo(&left).unwrap();
+        assert_eq!(room_of(&mut g, &step), ["shop", "v1"]);
+    }
+}
+
+/// What an earlier release told of a node goes with the node, as nothing else could name it.
+#[test]
+fn undoing_the_add_of_a_node_told_late_removes_it() {
+    let mut g = graph();
+    let made = verbs::add(g.conn(), me(), NOW, "print the menu", None, None, WHOLE).unwrap();
+    g.conn()
+        .execute_batch(&format!(
+            "INSERT INTO work_late_posts(id, room, vault, at) VALUES ('p', 'shop', 'v1', 1);
+             INSERT INTO work_late VALUES ('{}', 1, 'p');",
+            made.node
+        ))
+        .unwrap();
+    g.undo(&made).unwrap();
+    assert_eq!(g.count("work_nodes"), 0);
+    assert_eq!(g.count("work_late"), 0);
+}
+
+#[test]
+fn undoing_a_done_takes_back_the_wake_it_owed() {
+    let mut g = graph();
+    let (step, decision, _) = blocked_on_a_decision(&mut g);
+    let done = g.done(&decision).unwrap();
+    g.conn()
+        .execute(
+            "INSERT INTO work_wakes(id, node, blocker, kind, room, vault, at, batch)
+             VALUES ('w', ?1, ?2, 'done', 'shop', 'v1', 1, ?3)",
+            [&step, &decision, &done.batch.0],
+        )
+        .unwrap();
+    g.undo(&done).unwrap();
+    assert_eq!(g.count("work_wakes"), 0);
+}

@@ -19,6 +19,10 @@ pub const BRAIN_WORK_MIGRATIONS: &db::Migrations = &db::Migrations {
             "0002_waits",
             include_str!("../migrations/brain_work/0002_waits.sql"),
         ),
+        (
+            "0003_wakes_late",
+            include_str!("../migrations/brain_work/0003_wakes_late.sql"),
+        ),
     ],
 };
 
