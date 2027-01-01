@@ -22,6 +22,8 @@ const WORK_COPIES: &str = "work-copies";
 const STUB_STEPS: usize = 999;
 
 const UNTOUCHED: &str = "your notes and these files are left as they are";
+const MOVE_IT_OUT: &str =
+    "move that file out of the folder and brain starts, unless something else is named here";
 const RUN_THE_OLD_RELEASE: &str =
     "install brain 0.14.1 again over this folder and let it start once: it restores the record";
 
@@ -218,21 +220,23 @@ fn of_work(data: &Path) -> anyhow::Result<Vec<Fault>> {
             }
         }
     }
-    let mut aside = 0;
-    for name in copies::set_aside(data, WORK) {
-        aside += usize::from(match read_any(data, &name)? {
-            Held::Records { conn, .. } => nodes(&conn, &name)? > 0,
-            Held::Faulty(_) => true,
-            Held::Nothing | Held::Stub => false,
-        });
-    }
-    if aside > 0 {
-        let evidence = format!(
-            "{aside} set aside that hold nodes or cannot be read, {in_copies} nodes in copies"
-        );
-        found.push(Fault::new("work-not-folded", WORK, evidence));
-    } else if in_copies > 0 {
+    if in_copies > 0 {
         found.push(not_folded(WORK_COPIES, in_copies));
+    }
+    for name in copies::set_aside(data, WORK) {
+        let mut fault = match read_any(data, &name)? {
+            Held::Records { conn, .. } => match nodes(&conn, &name)? {
+                0 => continue,
+                rows => not_folded(&name, rows),
+            },
+            Held::Faulty(_) => {
+                let evidence = "set aside, and it cannot be read, so it may hold work";
+                Fault::new("work-not-folded", &name, evidence.to_string())
+            }
+            Held::Nothing | Held::Stub => continue,
+        };
+        fault.remedy = MOVE_IT_OUT;
+        found.push(fault);
     }
     Ok(found)
 }

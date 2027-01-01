@@ -165,12 +165,16 @@ fn a_folder_with_a_fault_is_refused_by_name_and_left_as_it_was() {
                 put(f, "work-copies/1.2026-12-01.db", &junk);
             },
         ),
-        ("work aside", "work-not-folded in work.db", |f| {
-            put(f, "work.db.unreadable-1", b"junk");
-        }),
+        (
+            "work aside",
+            "work-not-folded in work.db.unreadable-1 (",
+            |f| {
+                put(f, "work.db.unreadable-1", b"junk");
+            },
+        ),
         (
             "work aside, empty graph",
-            "work-not-folded in work.db",
+            "work-not-folded in work.db.unreadable-1 (",
             |f| {
                 sql(f, "work.db", "CREATE TABLE work_nodes(id)");
                 sql(
@@ -182,7 +186,7 @@ fn a_folder_with_a_fault_is_refused_by_name_and_left_as_it_was() {
         ),
         (
             "junk work aside, empty graph",
-            "work-not-folded in work.db",
+            "work-not-folded in work.db.unreadable-1 (",
             |f| {
                 sql(f, "work.db", "CREATE TABLE work_nodes(id)");
                 put(f, "work.db.unreadable-1", b"junk");
@@ -206,6 +210,76 @@ fn a_folder_with_a_fault_is_refused_by_name_and_left_as_it_was() {
         let said = format!("{err:#}");
         assert!(said.contains(fault), "{what}: {said}");
         assert_eq!(snapshot(f.data.path()), before, "{what}");
+    }
+}
+
+/// The one file that keeps the folder from starting is a graph set aside, so it is the one named, and
+/// moving it out is all that is asked.
+#[test]
+fn a_folder_refused_for_a_graph_set_aside_starts_once_that_file_is_moved_out() {
+    let aside = "work.db.unreadable-1700000000";
+    let junk: Plant = |f| put(f, "work.db.unreadable-1700000000", b"junk");
+    let nodes: Plant = |f| {
+        sql(
+            f,
+            "work.db.unreadable-1700000000",
+            "CREATE TABLE work_nodes(id); INSERT INTO work_nodes VALUES (1);",
+        );
+    };
+    let cases: [(&str, Plant, &str); 2] = [
+        ("junk", junk, "cannot be read"),
+        ("one that holds a node", nodes, "1 nodes"),
+    ];
+    for (what, plant, why) in cases {
+        let f = Fixture::new();
+        f.put("a.md", "alpha\n");
+        released(&f, &fold::STORE);
+        put(&f, "work.db", b"");
+        put(&f, "work.db.unreadable-1600000000", b"");
+        plant(&f);
+
+        let err = ready(f.data.path(), &f.vault(), now()).expect_err(what);
+
+        let said = format!("{err:#}");
+        for words in [
+            format!("in {aside} ("),
+            why.to_string(),
+            "move that file out of the folder and brain starts".to_string(),
+        ] {
+            assert!(said.contains(&words), "{what}: {said}");
+        }
+        for other in ["in work.db (", "1600000000", "work-copies"] {
+            assert!(!said.contains(other), "{what}: {said}");
+        }
+
+        let out = tempfile::tempdir().unwrap();
+        fs::copy(f.data.path().join(aside), out.path().join(aside)).unwrap();
+        fs::remove_file(f.data.path().join(aside)).unwrap();
+        ready(f.data.path(), &f.vault(), now()).expect(what);
+        assert_eq!(f.fts("alpha"), ["a.md"], "{what}");
+    }
+}
+
+/// Every file to move is named, beside the copies that refuse the folder on their own.
+#[test]
+fn each_graph_set_aside_is_named_beside_the_copies() {
+    let f = Fixture::new();
+    let node = "CREATE TABLE work_nodes(id); INSERT INTO work_nodes VALUES (1);";
+    fs::create_dir(f.data.path().join("work-copies")).unwrap();
+    sql(&f, "work-copies/1.2026-12-01.db", node);
+    put(&f, "work.db.unreadable-1", b"junk");
+    sql(&f, "work.db.unreadable-2", node);
+
+    let err = ready(f.data.path(), &f.vault(), now()).expect_err("three that may hold work");
+
+    let said = format!("{err:#}");
+    for place in [
+        "work-copies",
+        "work.db.unreadable-1",
+        "work.db.unreadable-2",
+    ] {
+        let fault = format!("work-not-folded in {place} (");
+        assert!(said.contains(&fault), "{said}");
     }
 }
 
