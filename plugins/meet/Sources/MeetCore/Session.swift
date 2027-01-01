@@ -31,6 +31,8 @@ public struct Session: Codable, Sendable {
     public var ended: Date?
     /// The sides that never made a sound above the noise of an open input. Nil before the call ends.
     public var unheard: [Side]?
+    /// Set once the note is on disk. The sound stays until it expires or is dropped.
+    public var writtenUp: Bool?
 
     public init(started: Date, consentAt: Date, me: String, with: [String], notes: String) {
         self.started = started
@@ -71,17 +73,22 @@ public final class FileLock {
     deinit { close(descriptor) }
 }
 
-/// Sessions left on disk that nothing is working on, oldest first.
+/// Sessions with no note yet that nothing is working on, oldest first.
 public func unfinished(in work: URL) -> [URL] {
+    recordings(in: work).filter { (try? Session.read($0))?.writtenUp != true }
+}
+
+/// Every session on disk that nothing is working on, written up or not, oldest first.
+public func recordings(in work: URL) -> [URL] {
     let names = (try? FileManager.default.contentsOfDirectory(atPath: work.path)) ?? []
     return names.sorted().map { work.appendingPathComponent($0) }.filter { folder in
         FileManager.default.fileExists(atPath: folder.appendingPathComponent(Session.file).path) && FileLock(folder) != nil
     }
 }
 
-/// Removes audio of a call that was never written up once it is seven days old.
+/// Removes the audio of a call once it is seven days old.
 public func expire(in work: URL, now: Date) {
-    for folder in unfinished(in: work) {
+    for folder in recordings(in: work) {
         // A session that cannot be read still ages, by its folder.
         let started = (try? Session.read(folder))?.started
             ?? (try? FileManager.default.attributesOfItem(atPath: folder.path))?[.creationDate] as? Date

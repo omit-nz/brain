@@ -123,7 +123,7 @@ private struct Nothing: Transcriber, Diariser {
     #expect(folders.sessions == ["a"])
     let terminal = FakeTerminal(["y"])
     #expect(await drop(env: folders.env, terminal: terminal) == 0)
-    #expect(terminal.said.contains("Delete 1 unfinished recording? [y/N] "))
+    #expect(terminal.said.contains("Delete 1 recording? [y/N] "))
     #expect(folders.sessions.isEmpty)
 }
 

@@ -65,8 +65,7 @@ public func record(
     }
     expire(in: env.work, now: now())
     for folder in unfinished(in: env.work) {
-        let when = (try? Session.read(folder)).map { $0.started.formatted(date: .abbreviated, time: .shortened) } ?? "an unknown time"
-        if yes(terminal.ask("A recording from \(when) was never written up. Transcribe it now? [y/N] ")) {
+        if yes(terminal.ask("A recording from \(when(folder)) was never written up. Transcribe it now? [y/N] ")) {
             _ = await writeUp(folder, terminal: terminal, finisher: finisher)
         }
     }
@@ -182,26 +181,31 @@ public func record(
     return await finish(folder, session, terminal: terminal, finisher: finisher)
 }
 
-/// `brain meet retry`: writes up whatever was never written up.
+/// `brain meet retry`: writes up whatever was never written up, then asks about each call that was.
 public func retry(env: Env, terminal: Terminal, finisher: Finisher) async -> Int32 {
-    let folders = unfinished(in: env.work)
-    if folders.isEmpty { terminal.say("Nothing to write up.") }
+    let left = unfinished(in: env.work)
+    let written = recordings(in: env.work).filter { !left.contains($0) }
+    if left.isEmpty && written.isEmpty { terminal.say("Nothing to write up.") }
     var code: Int32 = 0
-    for folder in folders {
+    for folder in left {
+        code = max(code, await writeUp(folder, terminal: terminal, finisher: finisher))
+    }
+    for folder in written
+    where yes(terminal.ask("The call from \(when(folder)) is already written up. Write it again, as a second note? [y/N] ")) {
         code = max(code, await writeUp(folder, terminal: terminal, finisher: finisher))
     }
     return code
 }
 
-/// `brain meet drop`: deletes whatever was never written up, once a person says so.
+/// `brain meet drop`: deletes every recording still on disk, once a person says so.
 public func drop(env: Env, terminal: Terminal) async -> Int32 {
     guard terminal.interactive else {
         terminal.say("brain meet drop deletes recordings, so run it in a terminal.")
         return 1
     }
-    let folders = unfinished(in: env.work)
+    let folders = recordings(in: env.work)
     let plural = folders.count == 1 ? "" : "s"
-    if !folders.isEmpty && !yes(terminal.ask("Delete \(folders.count) unfinished recording\(plural)? [y/N] ")) {
+    if !folders.isEmpty && !yes(terminal.ask("Delete \(folders.count) recording\(plural)? [y/N] ")) {
         terminal.say("Nothing was deleted.")
         return 0
     }
@@ -215,7 +219,7 @@ public func drop(env: Env, terminal: Terminal) async -> Int32 {
             return 1
         }
     }
-    terminal.say("Deleted \(dropped) unfinished recording\(dropped == 1 ? "" : "s").")
+    terminal.say("Deleted \(dropped) recording\(dropped == 1 ? "" : "s").")
     return 0
 }
 
@@ -230,7 +234,7 @@ private func writeUp(_ folder: URL, terminal: Terminal, finisher: Finisher) asyn
     }
 }
 
-/// The audio goes only once the note is on disk.
+/// The audio stays, so the person can check the note against it.
 private func finish(_ folder: URL, _ session: Session, terminal: Terminal, finisher: Finisher) async -> Int32 {
     terminal.say("Transcribing...")
     do {
@@ -239,9 +243,19 @@ private func finish(_ folder: URL, _ session: Session, terminal: Terminal, finis
         terminal.say("brain meet could not write it up: \(error.localizedDescription). The audio is kept; brain meet retry tries again.")
         return 1
     }
-    try? FileManager.default.removeItem(at: folder)
+    var written = session
+    written.writtenUp = true
+    try? written.save(folder)
     terminal.say("Saved. Open it with: brain meetings open")
+    terminal.say(soundKept)
     return 0
+}
+
+private let soundKept =
+    "The sound is kept on this computer so you can check the note. brain meet retry writes the note again. brain meet drop deletes the sound. After seven days, the next brain meet run deletes it. Until you run brain meet again, it stays."
+
+private func when(_ folder: URL) -> String {
+    (try? Session.read(folder)).map { $0.started.formatted(date: .abbreviated, time: .shortened) } ?? "an unknown time"
 }
 
 private func yes(_ answer: String?) -> Bool {

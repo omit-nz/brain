@@ -23,6 +23,10 @@ let engines = Engines(transcriber: AppleTranscriber(), diariser: FluidDiariser()
 let terminal = SystemTerminal()
 let arguments = Array(CommandLine.arguments.dropFirst())
 
+// Every run deletes sound past its seven days, as the words said after a call promise.
+if let env = Env.from(ProcessInfo.processInfo.environment) {
+    expire(in: env.work, now: Date())
+}
 if arguments == ["check"] {
     exit(await check(terminal: terminal, capture: MacCapture(), prepare: fetch, playSound: playSound))
 }
