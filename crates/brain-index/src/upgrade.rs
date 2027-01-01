@@ -128,8 +128,8 @@ pub fn ready_with(
 
 /// The first part of `ready_with`, for a command that asks the person about a folder before it
 /// takes it: what an earlier release recorded is taken up with no notes folder read or named.
-/// Where no record of the notes is there to take, only `ready_with` can make one, and none is
-/// made. The same holder calls it, and the same folders are refused.
+/// Where one can only be made from the notes, only `ready_with` can make it, and none is made. The
+/// same holder calls it, and the same folders are refused.
 pub fn record_with(
     data: &Path,
     now: Timestamp,
@@ -206,9 +206,12 @@ fn record(
         }
     }
     // A store of an earlier release had the notes, so an old index beside it is only a leftover.
-    let stored = !at(files::BRAIN).is_file() && fold::holds_records(&at(files::STORE))?;
-    // U2. With no store of an earlier release to fold, one is made from the vault, and from an
-    // older index when there is one.
+    // So had a lost `brain.db` whose rows are in the archive: `brain.made` may be there, so none
+    // is made for the doors to write to before those are folded.
+    let stored = !at(files::BRAIN).is_file()
+        && (fold::holds_records(&at(files::STORE))? || fold::archived(data, &legacy)?);
+    // U2. With nothing of an earlier release to fold first, one is made from the vault, and from
+    // an older index when there is one.
     if !at(files::BRAIN).is_file() && !stored {
         let Some(vault) = vault else {
             return Ok(old);

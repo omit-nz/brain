@@ -991,6 +991,18 @@ pub(crate) fn holds_records(path: &Path) -> anyhow::Result<bool> {
     Ok(matches!(found, Found::Records))
 }
 
+/// Whether one of `legacy` is a stub whose records are in the archive, where `truth` finds them for a
+/// `brain.db` that was lost.
+pub(crate) fn archived(data: &Path, legacy: &[Legacy<'_>]) -> anyhow::Result<bool> {
+    let archive = data.join(files::LEGACY_ARCHIVE);
+    for l in legacy {
+        if is_stub(&data.join(l.file)) && has_records(&archive, l.file)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Whether nothing was ever kept at `path`: no file, or one that is no release's.
 pub(crate) fn never_used(path: &Path) -> bool {
     db::open_read_only(path)
