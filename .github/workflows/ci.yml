@@ -58,7 +58,8 @@ jobs:
       # main moves to the commit the queue tested, so a push asks what the queue's run said of this job
       # and leaves out the tests that passed there. It is still what saves the caches. A pull request
       # and the queue never ask, and test everything. test (ubuntu-24.04) stands for all of Linux: this
-      # job's lint entry, linux-build and every shard. test (macos-15) stands for both tries of macOS.
+      # job's lint entry, linux-build, every shard and upgrade. test (macos-15) stands for both tries of
+      # macOS.
       - id: queue
         if: github.event_name == 'push'
         env:
