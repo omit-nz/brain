@@ -5,4 +5,6 @@ port from 0.14: brain uninstall
 port from 0.14: the work graph's posts to an owner when a blocker ends or a date passes
 port from 0.14: a room post says how it was written, and an agent's closes a node as an agent does
 port from 0.14: a room_leave heard while the watch is set again
+a mend to how the new copy is made
+the merge of v0.14.1 into main
 privacy items: the maintainer's list, held outside this public repository
