@@ -1,0 +1,11 @@
+Devika's chat with an AI assistant, Wednesday 10 March 2027.
+
+Devika: summarise this lease clause in plain words for my client
+
+Assistant: In plain words, the tenant must repair damage they cause, but not ordinary wear from age and use.
+
+Devika: good. Draft me a two line covering note to go with it.
+
+Assistant: Dear client, I have set out the repair clause in plain words below. Please let me know if anything is unclear before you sign.
+
+Devika: I'll send both to the client tonight.
