@@ -89,7 +89,7 @@ The features cargo resolves for macOS and Windows were checked from the Linux ma
 
 ## Tried and taken out: a shared model fetch
 
-The `brain` crate's tests link a shared copy of the 33 MB embedding model into each test's home, but only when `LL_MODELS_DIR` names a folder that holds one. CI's does. On a developer's machine that names none, each test that loads the model fetches its own.
+The `brain` crate's tests link a shared copy of the 33 MB embedding model into each test's home, but only when `LL_MODELS_DIR` names a folder that holds one. CI's does. At the time, on a developer's machine that named none, each test that loaded the model fetched its own.
 
 This branch had `.cargo/config.toml` name `target/models` and had the first test fill it under a lock.
 

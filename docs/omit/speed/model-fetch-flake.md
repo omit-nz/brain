@@ -7,7 +7,7 @@
 Two things together.
 
 1. The models cache never held bge-small. `actions/cache` restores `.model-cache` under the fixed key `ll-core-models-0.2.3-bge-small` and does not save again after a hit. The saved entry is about 16 MB on all three systems (run 51255954166 on main: "Cache Size: ~15 MB", then "Cache hit occurred on the primary key, not saving cache"). The two bge-small files alone are 24.5 MB compressed, so the entry cannot hold them; its size fits the reranker, which the build puts in the same folder. No test writes to that folder (see 2), so a run that started without bge-small saved without it.
-2. `LL_MODELS_DIR` does not reach the subprocess. The test harness removes it and `runtime::prepare` sets it to the home's own `data/models`. The harness links the shared files into the home instead (`seed_models`), but only the files the shared folder has. When it has none, the brain in each test home downloads its own copy, through ll-core's one `curl` call with no retry.
+2. `LL_MODELS_DIR` does not reach the subprocess. The test harness removes it and `runtime::prepare` sets it to the home's own `data/models`. The harness links the shared files into the home instead (`seed_models`), but only the files the shared folder has. When it had none, the brain in each test home downloaded its own copy, through ll-core's one `curl` call with no retry.
 
 `LL_MODEL_CACHE_DIR` is read only by the build scripts, for the reranker. It has no effect on bge-small.
 
