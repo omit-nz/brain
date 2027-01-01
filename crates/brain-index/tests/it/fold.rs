@@ -30,7 +30,7 @@ pub(crate) const BRAIN_HOURS: &db::Migrations = &db::Migrations {
         include_str!("../../../brain-hours/migrations/brain_hours/0001_hours_truth.sql"),
     )],
 };
-const HOURS: Legacy<'static> = Legacy {
+pub(crate) const HOURS: Legacy<'static> = Legacy {
     file: files::HOURS,
     steps: LEGACY_HOURS,
     copies: Some(files::HOURS_COPIES),

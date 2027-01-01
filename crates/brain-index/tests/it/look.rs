@@ -7,11 +7,11 @@ use std::path::Path;
 use brain_index::db::{self, Durability};
 use brain_index::fold::{self, Legacy};
 use brain_index::store::Updating;
-use brain_index::upgrade::ready;
+use brain_index::upgrade::{ExtraFold, ready, ready_with};
 use brain_index::{copies, files, look, sessions};
 use rusqlite::Connection;
 
-use crate::fold::{break_a_page, column};
+use crate::fold::{BRAIN_HOURS, HOURS, break_a_page, column};
 use crate::{Fixture, now};
 
 const RECORDS: [Legacy<'static>; 3] = [fold::STORE, fold::TRANSCRIPTS, fold::ACTIVITY];
@@ -222,10 +222,13 @@ fn a_folder_with_a_fault_is_refused_by_name_and_left_as_it_was() {
     }
 }
 
-/// The old release restores a record from its daily copies, so with none it is not promised to.
+/// The old release restores a record from its daily copies, so with none it is not promised to: it
+/// starts a new one from the notes.
 #[test]
 fn the_old_release_is_named_only_where_it_has_a_copy_to_restore() {
     let promise = "it restores the record";
+    let anew = "install brain 0.14.1 over this folder and let it start once: it starts a new record \
+                from the notes";
     for (copy, promised) in [(false, false), (true, true)] {
         let f = Fixture::new();
         put(&f, files::MADE, b"");
@@ -237,6 +240,41 @@ fn the_old_release_is_named_only_where_it_has_a_copy_to_restore() {
         assert!(said.contains("record-gone in store.db"), "{said}");
         assert_eq!(said.contains(promise), promised, "{said}");
         assert_eq!(said.contains("no daily copy"), !promised, "{said}");
+        assert_eq!(said.contains(anew), !promised, "{said}");
+    }
+}
+
+/// No notes hold hours, so the old release is not named for them: their marker is what refuses.
+#[test]
+fn a_folder_refused_for_hours_with_no_copy_starts_once_their_marker_is_moved_out() {
+    let hours = [ExtraFold {
+        migrations: BRAIN_HOURS,
+        carry_on_rebuild: None,
+        legacy: Some(HOURS),
+    }];
+    for emptied in [false, true] {
+        let f = Fixture::new();
+        f.put("a.md", "alpha\n");
+        released(&f, &fold::STORE);
+        put(&f, files::HOURS_MADE, b"");
+        if emptied {
+            put(&f, files::HOURS, b"");
+        }
+        let start = || ready_with(f.data.path(), &f.vault(), now(), &hours, &[]);
+
+        let said = format!("{:#}", start().expect_err("hours are gone"));
+
+        assert!(said.contains("record-gone in hours.db"), "{said}");
+        assert!(said.contains("no daily copy"), "{said}");
+        assert!(
+            said.contains("move hours.made out of the folder and brain starts"),
+            "{said}"
+        );
+        assert!(!said.contains("0.14.1"), "{said}");
+
+        fs::remove_file(f.data.path().join(files::HOURS_MADE)).unwrap();
+        start().expect("a start with no marker");
+        assert_eq!(f.fts("alpha"), ["a.md"]);
     }
 }
 

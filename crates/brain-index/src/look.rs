@@ -27,8 +27,12 @@ const MOVE_IT_OUT: &str =
 const RUN_THE_OLD_RELEASE: &str =
     "install brain 0.14.1 again over this folder and let it start once: it restores the record";
 
-const NO_COPY: &str = "there is no daily copy to restore it from; your notes and these files are \
-                       left as they are";
+const NO_COPY: &str = "there is no daily copy to restore it from; install brain 0.14.1 over this \
+                       folder and let it start once: it starts a new record from the notes";
+/// No notes hold hours, and 0.14.1 knows no marker of them.
+const NO_HOURS_COPY: &str = "there is no daily copy to restore it from; move hours.made out of \
+                             the folder and brain starts with no hours, unless something else is \
+                             named here";
 
 /// One thing that keeps a folder from being upgraded. Its evidence is counts and states, never
 /// what a record holds.
@@ -199,6 +203,7 @@ fn gone(data: &Path, record: &Legacy<'_>) -> anyhow::Result<Option<Fault>> {
         format!("no record, {marker}, {copies} daily copies"),
     );
     fault.remedy = match copies {
+        0 if record.file == files::HOURS => NO_HOURS_COPY,
         0 => NO_COPY,
         _ => RUN_THE_OLD_RELEASE,
     };
