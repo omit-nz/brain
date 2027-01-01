@@ -18,6 +18,8 @@ The index keeps in `meta` (`unread`) the path and title of a note that left sear
 
 `cc` is a build dependency that no code here uses. `aws-lc-sys` turns its `parallel` on in a whole-workspace build, and naming it here turns it on for this crate and each one above, so `-p` finds the OpenSSL already compiled. `brain-repo-rules` fails without it.
 
+`upgrade::ready_with` folds the records of a release before `brain.db` into it. Before that first upgrade, `look::faults` reads each of them whole and writes nothing: a folder with a damaged, newer, emptied or uncounted record, or with a work graph no upgrade takes yet, is refused with a named list (`look::Refused`) and left as it was. A file it cannot reach is an error, not a fault. A new record of an earlier release is named in the `legacy` list its `ExtraFold` gives, or the look never sees it.
+
 ## Outputs
 
 Its public API in `src/lib.rs`, for the crates above it; a change there is a change to each of them.

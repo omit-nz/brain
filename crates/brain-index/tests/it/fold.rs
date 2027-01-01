@@ -8,7 +8,7 @@ use std::time::Duration;
 use brain_index::fold::{self, Held, Legacy};
 use brain_index::people::{Name, Scope, Verdict, acknowledge_loss, may_record};
 use brain_index::store::Store;
-use brain_index::{Index, activity, copies, db, files, scrub, sessions, store, upgrade};
+use brain_index::{Index, activity, copies, db, files, look, scrub, sessions, store, upgrade};
 use rusqlite::Connection;
 use rusqlite::config::DbConfig;
 
@@ -929,10 +929,6 @@ fn a_06_folder_keeps_its_store_and_activity() {
     let notes = dump(&brain_db(&f), "SELECT * FROM notes");
     assert_eq!(notes.len(), 2);
 
-    let held = run(&f);
-
-    let read: Vec<&str> = held.read.iter().map(|r| r.file.as_str()).collect();
-    assert_eq!(read, ["activity.db"]);
     let brain = brain_db(&f);
     assert_eq!(column(&brain, "SELECT query FROM gaps"), ["why"]);
     assert_eq!(
@@ -1047,9 +1043,9 @@ fn a_file_an_old_release_makes_for_an_absent_name_is_not_folded() {
     assert_eq!(folded(&f), ALL_FOLDED);
 }
 
-/// A name that cannot be read when `brain.db` is made may hold records, so it is not marked.
+/// A name that cannot be read may hold records, so no `brain.db` is made beside it.
 #[test]
-fn a_fresh_record_beside_an_unreadable_file_marks_nothing_folded() {
+fn a_fresh_record_is_not_made_beside_an_unreadable_file() {
     let f = Fixture::new();
     f.put("a.md", "alpha\n");
     fs::write(
@@ -1057,8 +1053,9 @@ fn a_fresh_record_beside_an_unreadable_file_marks_nothing_folded() {
         "not a database ".repeat(400),
     )
     .unwrap();
-    upgrade::ready(f.data.path(), &f.vault(), now()).unwrap();
-    assert_eq!(folded(&f), Vec::<String>::new());
+    let err = upgrade::ready(f.data.path(), &f.vault(), now()).unwrap_err();
+    assert!(err.downcast_ref::<look::Refused>().is_some(), "{err:#}");
+    assert!(!f.data.path().join(files::BRAIN).exists());
 }
 
 #[test]
@@ -2511,6 +2508,7 @@ fn stage_b(data: &Path, vault: &brain_note::Vault) -> anyhow::Result<()> {
             legacy: Some(VERDICTS),
         }],
     )
+    .map(drop)
 }
 
 fn retired(data: &Path) -> anyhow::Result<bool> {

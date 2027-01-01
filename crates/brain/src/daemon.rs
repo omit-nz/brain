@@ -577,10 +577,10 @@ fn deaf_watch() -> bool {
 /// The index, for the holder of `writer.lock`: the store and the index are made, or upgraded from
 /// an older release's, before it opens.
 pub fn writer_index(dirs: &Dirs, vault: &Vault, now: jiff::Timestamp) -> anyhow::Result<Index> {
-    let namespace = |migrations, carry_on_rebuild| brain_index::upgrade::ExtraFold {
+    let namespace = |migrations, carry_on_rebuild, legacy| brain_index::upgrade::ExtraFold {
         migrations,
         carry_on_rebuild,
-        legacy: None,
+        legacy,
     };
     let verdicts: &brain_index::upgrade::Carry = &brain_reflex::carry;
     if let Some(u) = brain_index::upgrade::ready_with(
@@ -588,13 +588,18 @@ pub fn writer_index(dirs: &Dirs, vault: &Vault, now: jiff::Timestamp) -> anyhow:
         vault,
         now,
         &[
-            namespace(brain_hours::BRAIN_HOURS_MIGRATIONS, None),
-            namespace(brain_money::BRAIN_MONEY_MIGRATIONS, None),
-            namespace(brain_work::BRAIN_WORK_MIGRATIONS, None),
+            namespace(
+                brain_hours::BRAIN_HOURS_MIGRATIONS,
+                None,
+                Some(brain_hours::LEGACY),
+            ),
+            namespace(brain_money::BRAIN_MONEY_MIGRATIONS, None, None),
+            namespace(brain_work::BRAIN_WORK_MIGRATIONS, None, None),
         ],
         &[namespace(
             brain_reflex::CACHE_VERDICTS_MIGRATIONS,
             Some(verdicts),
+            Some(brain_reflex::LEGACY),
         )],
     )? {
         eprintln!(
