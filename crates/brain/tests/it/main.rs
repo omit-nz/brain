@@ -1036,18 +1036,20 @@ fn a_gone_note_is_not_marked_purged_while_a_copy_refuses_its_scrub() {
 /// Posts with `post` and gives the line holding `want`, for a watch with no timed re-read to fall
 /// back on and one reader that prints. A post made while the watch is being armed has no event, so
 /// each two quiet seconds another post is made: its event reads both. Every such nudge is heard
-/// before this returns, so none is left to break a quiet check after it. A watch that hears no
-/// event gives nothing.
+/// before this returns, so none is left to break a quiet check after it. No two nudges of a run
+/// share a name, in one call or over several: a room made again can take a file name its reader has
+/// seen, and that post is never printed. A watch that hears no event gives nothing.
 fn woken(
     next: &dyn Fn(std::time::Duration) -> Option<String>,
     post: &dyn Fn(&str),
     text: &str,
     want: &str,
 ) -> String {
+    static NUDGES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let mut heard = None;
     let mut owed = std::collections::BTreeSet::new();
     post(text);
-    for n in 0..10 {
+    for _ in 0..10 {
         while heard.is_none() || !owed.is_empty() {
             let Some(line) = next(std::time::Duration::from_secs(2)) else {
                 break;
@@ -1062,6 +1064,7 @@ fn woken(
         {
             return line;
         }
+        let n = NUDGES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         post(&format!("nudge {n}"));
         owed.insert(format!(">nudge {n}</post>"));
     }
@@ -1071,24 +1074,52 @@ fn woken(
 /// A nudge printed well after the post it was made for is heard before `woken` returns.
 #[test]
 fn a_slow_nudge_is_not_left_for_the_next_check() {
-    let (tx, lines) = std::sync::mpsc::channel();
+    // What each wait for a line gives, in order: a line, or a quiet wait.
+    let script = std::cell::RefCell::new(std::collections::VecDeque::new());
     let posts = std::cell::Cell::new(0);
     let post = |text: &str| {
         posts.set(posts.get() + 1);
-        // The first post has no event, so the nudge's event prints it, and the nudge itself late.
-        if posts.get() == 2 {
-            let (tx, nudge) = (tx.clone(), format!("<post>{text}</post>"));
-            tx.send("<post>wanted</post>".to_string()).unwrap();
-            std::thread::spawn(move || {
-                std::thread::sleep(std::time::Duration::from_millis(1500));
-                let _ = tx.send(nudge);
-            });
+        let own = Some(format!("<post>{text}</post>"));
+        match posts.get() {
+            // The first post has no event.
+            1 => {}
+            // The first nudge's event prints that post, and the nudge itself a quiet wait later.
+            2 => script
+                .borrow_mut()
+                .extend([Some("<post>wanted</post>".to_string()), None, own]),
+            _ => script.borrow_mut().push_back(own),
         }
     };
-    let next = |within| lines.recv_timeout(within).ok();
+    let next = |_| script.borrow_mut().pop_front().flatten();
     assert_eq!(
         woken(&next, &post, "wanted", ">wanted</post>"),
         "<post>wanted</post>"
     );
-    assert_eq!(next(std::time::Duration::from_secs(3)), None);
+    assert_eq!(*script.borrow(), [], "lines left for the next check");
+}
+
+/// A room made again can hold a post under a file name its reader has seen, which is never
+/// printed: a nudge of a later call is not one of those.
+#[test]
+fn a_nudge_is_never_named_as_one_of_an_earlier_call() {
+    let lines = std::cell::RefCell::new(std::collections::VecDeque::new());
+    let seen = std::cell::RefCell::new(std::collections::BTreeSet::new());
+    for text in ["one", "two"] {
+        // The room is made again for each call, and what its reader has seen stays.
+        let room = std::cell::RefCell::new(Vec::new());
+        let post = |text: &str| {
+            room.borrow_mut().push(text.to_string());
+            // The first post has no event. Each later one's event prints every post not seen.
+            if room.borrow().len() > 1 {
+                for name in room.borrow().iter() {
+                    if seen.borrow_mut().insert(name.clone()) {
+                        lines.borrow_mut().push_back(format!("<post>{name}</post>"));
+                    }
+                }
+            }
+        };
+        let next = |_| lines.borrow_mut().pop_front();
+        let want = format!("<post>{text}</post>");
+        assert_eq!(woken(&next, &post, text, &want), want);
+    }
 }
