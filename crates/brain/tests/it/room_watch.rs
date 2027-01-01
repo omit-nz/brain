@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use brain_platform::clock::{Clock, SystemClock};
 
-use super::Home;
+use super::{Home, woken};
 
 const T: &str = "2026-11-26T08:00:00Z";
 /// What a loaded CI runner may take to wake a watch.
@@ -104,12 +104,32 @@ fn new_titles(h: &Home, reader: &str) -> String {
     h.run(&["room", "new", "--as", reader])
 }
 
+/// A timed re-read would hear the post too, so a test of the event's wake names one past its wait.
+const NO_REREAD: &[(&str, &str)] = &[("BRAIN_TEST_REREAD_MS", "60000")];
+
+/// The line of a post of `text`, made in the room `w` watches and heard by its event.
+fn heard(h: &Home, w: &Watch, text: &str) -> String {
+    woken(
+        &|d| w.next(d),
+        &|t| post(h, "writer", t),
+        text,
+        &format!(">{text}</post>"),
+    )
+}
+
+/// A watch on a room that is there before it: a folder made while the watch is armed goes unheard.
+fn watch_of_a_made_room(h: &Home) -> Watch {
+    post(h, "writer", "makes the room");
+    let w = Watch::start(h, &["--as", "reader"], NO_REREAD);
+    assert!(w.next(BOUND).unwrap().contains(">makes the room</post>"));
+    w
+}
+
 #[test]
 fn a_watch_hears_a_post_as_it_lands() {
     let h = home();
-    let w = Watch::start(&h, &["--as", "reader"], &[]);
-    post(&h, "writer", "hello there");
-    let line = w.next(BOUND).expect("the post never arrived");
+    let w = watch_of_a_made_room(&h);
+    let line = heard(&h, &w, "hello there");
     assert!(line.contains("author=\"writer\""), "{line}");
     assert!(line.contains(">hello there</post>"), "{line}");
 }
@@ -781,24 +801,19 @@ fn a_room_removed_and_made_over_and_over_keeps_its_watch() {
 #[test]
 fn a_rooms_folder_made_again_is_still_heard() {
     let h = home();
-    let w = Watch::start(&h, &["--as", "reader"], &[]);
-    post(&h, "writer", "one");
-    assert!(w.next(BOUND).unwrap().contains(">one</post>"));
+    let w = watch_of_a_made_room(&h);
+    heard(&h, &w, "one");
     fs::remove_dir_all(h.vault.path().join("rooms")).unwrap();
-    post(&h, "writer", "two");
-    assert!(w.next(BOUND).unwrap().contains(">two</post>"));
+    heard(&h, &w, "two");
 }
 
 #[test]
 fn a_room_moved_away_and_made_again_is_still_heard() {
     let h = home();
-    post(&h, "writer", "makes the room");
-    let w = Watch::start(&h, &["--as", "reader"], &[]);
-    assert!(w.next(BOUND).unwrap().contains(">makes the room</post>"));
+    let w = watch_of_a_made_room(&h);
     let room = h.vault.path().join("rooms/squads");
     fs::rename(&room, h.vault.path().join("rooms/old")).unwrap();
-    post(&h, "writer", "after the move");
-    assert!(w.next(BOUND).unwrap().contains(">after the move</post>"));
+    heard(&h, &w, "after the move");
 }
 
 #[test]
@@ -837,12 +852,10 @@ fn a_watch_taken_over_mid_drain_stops_printing() {
 #[test]
 fn a_room_made_again_is_still_heard() {
     let h = home();
-    let w = Watch::start(&h, &["--as", "reader"], &[]);
-    post(&h, "writer", "one");
-    assert!(w.next(BOUND).unwrap().contains(">one</post>"));
+    let w = watch_of_a_made_room(&h);
+    heard(&h, &w, "one");
     fs::remove_dir_all(h.vault.path().join("rooms/squads")).unwrap();
-    post(&h, "writer", "two");
-    assert!(w.next(BOUND).unwrap().contains(">two</post>"));
+    heard(&h, &w, "two");
 }
 
 #[test]

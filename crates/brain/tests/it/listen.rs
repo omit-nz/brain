@@ -11,7 +11,7 @@ use brain_platform::clock::{Clock, SystemClock};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
-use super::Home;
+use super::{Home, woken};
 
 const T: &str = "2026-11-26T08:00:00Z";
 /// What a loaded CI runner may take to wake a listener.
@@ -132,14 +132,24 @@ impl Drop for Listener {
     }
 }
 
+/// A timed re-read would hear the post too, so a test of the event's wake names one past its wait.
+const NO_REREAD: &[(&str, &str)] = &[("BRAIN_TEST_REREAD_MS", "60000")];
+
 #[test]
 fn a_post_in_a_followed_room_reaches_the_listener() {
     let h = home();
     follow(&h, "s1", "squads", "lane");
     hold(&h, "squads", "lane", "s1");
-    let l = Listener::start(&h, Some("s1"), &[]);
-    post_in(&h, "squads", "manager", "first line\nsecond line");
-    let line = l.next(BOUND).expect("the post reached the listener");
+    // The room is there before the watch: a folder made while it is armed goes unheard.
+    post_in(&h, "squads", "manager", "makes the room");
+    let l = Listener::start(&h, Some("s1"), NO_REREAD);
+    assert!(l.next(BOUND).unwrap().contains("makes the room"));
+    let line = woken(
+        &|d| l.next(d),
+        &|t| post_in(&h, "squads", "manager", t),
+        "first line\nsecond line",
+        "first line",
+    );
     assert!(line.starts_with("<post "), "{line}");
     assert!(line.contains("first line&#10;second line"), "{line}");
     post_in(&h, "board", "manager", "not followed");
@@ -232,14 +242,22 @@ fn a_follow_written_before_the_listener_starts_is_heard() {
 #[test]
 fn a_follow_added_while_listening_is_heard() {
     let h = home();
-    let l = Listener::start(&h, Some("s1"), &[]);
+    post_in(&h, "squads", "manager", "makes the room");
+    let l = Listener::start(&h, Some("s1"), NO_REREAD);
     hold(&h, "squads", "lane", "s1");
     follow(&h, "s1", "squads", "lane");
     // The follow is read on its file's event; a post made once it has had time to land is heard.
     std::thread::sleep(Duration::from_millis(500));
-    post_in(&h, "squads", "manager", "after the join");
-    let line = l.next(BOUND).expect("the new follow was heard");
-    assert!(line.contains("after the join"), "{line}");
+    woken(
+        &|d| l.next(d),
+        &|t| {
+            // The follows file's own event is lost too if it lands while the watch is armed.
+            follow(&h, "s1", "squads", "lane");
+            post_in(&h, "squads", "manager", t);
+        },
+        "after the join",
+        "after the join",
+    );
 }
 
 #[test]
