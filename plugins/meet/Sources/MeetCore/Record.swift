@@ -287,7 +287,7 @@ func statusLine(elapsed: TimeInterval, peaks: [Side: Float], silent: [Side], dev
     let clock = String(format: "%d:%02d", seconds / 60, seconds % 60)
     let sides = [Side.you, Side.them].map { side in
         if silent.contains(side) {
-            return "\(side.rawValue) silent: \((devices[side] ?? "no device").prefix(20))"
+            return "\(side.rawValue) silent: \(cut(devices[side] ?? "no device", columns: 20))"
         }
         let bars = Int((min(1, Double(peaks[side] ?? 0).squareRoot()) * 8).rounded())
         return "\(side.rawValue) [\(String(repeating: "#", count: bars))\(String(repeating: ".", count: 8 - bars))]"
