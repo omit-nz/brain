@@ -279,6 +279,36 @@ fn a_card_needs_an_issuer_and_luhn() {
     }
 }
 
+/// Chinese and Japanese are typed with no space before a pasted secret, and a letter that no
+/// secret is written with is no part of one.
+#[test]
+fn a_secret_against_a_letter_outside_ascii_is_found() {
+    let secrets = [
+        cat(&["sk-", "proj-", &run("a1", 20)]),
+        cat(&["sk-ant-", "oat01-", &run("a1", 20)]),
+        "4111111111111111".to_string(),
+        ticket(),
+    ];
+    let beside = [
+        ("\u{9375}\u{306f}", ""),
+        ("", "\u{3067}\u{3059}"),
+        ("\u{9375}\u{306f}", "\u{3067}\u{3059}"),
+        ("caf\u{e9}", ""),
+        ("", "\u{e9}"),
+    ];
+    let mut missed = Vec::new();
+    for secret in &secrets {
+        for (before, after) in beside {
+            let text = format!("{before}{secret}{after}");
+            let clean = redact(&text).map(|found| found.clean);
+            if clean != Some(format!("{before}{GONE}{after}")) {
+                missed.push(text);
+            }
+        }
+    }
+    assert!(missed.is_empty(), "{missed:#?}");
+}
+
 #[test]
 fn a_card_is_found_whatever_touches_the_far_end_of_its_run() {
     let visa = "4111 1111 1111 1111";
@@ -585,6 +615,12 @@ fn a_large_paste_is_read_in_one_pass() {
     }
     // Nor is the rest of a line read again at each group of it.
     redact(&cat(&["brain-kit1:\nAAAA\n", &"AAAA-".repeat(40_000)]));
+    // Nor is what stands before each run after a key's header, where none holds a capital.
+    let header = format!("-----BEGIN {} KEY-----", "PRIVATE");
+    redact(&format!(
+        "{header} {}",
+        format!("{} ", run("+", 32)).repeat(16_000)
+    ));
     // A shape's next match is looked for from near the end of the last one, never from each byte
     // of one that runs the whole paste, and never at the same byte again.
     let address = cat(&[&run("a", 200_000), "://u:", "hunter22x", "@db"]);

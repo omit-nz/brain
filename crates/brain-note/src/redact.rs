@@ -186,6 +186,11 @@ static KEY_TEXT: LazyLock<Regex> = LazyLock::new(|| {
 fn holds_key_text(shape: &str) -> bool {
     KEY_TEXT.find_iter(shape).any(|found| {
         let (run, before) = (found.as_str(), &shape[..found.start()]);
+        // Asked first: looking back from every run with no capital takes the square of the
+        // paste's length. From a run with one, the look back ends at the capital before it.
+        if !run.bytes().any(|b| b.is_ascii_uppercase()) {
+            return false;
+        }
         // `//` that opens a line, past a quotation's, a diff's, a list's or a comment's marks,
         // comments a key out, and JSON may write `/` as `\/`, which is inside a key: neither
         // starts a path.
@@ -194,7 +199,7 @@ fn holds_key_text(shape: &str) -> bool {
             .ends_with('\n');
         let commented = run.starts_with("//") && opens_line;
         let from_root = run.starts_with('/') && !commented && !before.ends_with('\\');
-        !from_root && run.bytes().any(|b| b.is_ascii_uppercase())
+        !from_root
     })
 }
 
@@ -745,9 +750,9 @@ fn walk(bytes: &[u8], at: usize, count: usize, on: bool) -> Option<usize> {
 }
 
 /// Whether the text read going away from one side of a span leaves that side clear: no letter,
-/// digit or `_` against it, and no `.` with one of those beyond it.
+/// digit or `_` against it, of ASCII's, and no `.` with one of those beyond it.
 fn clear(mut beyond: impl Iterator<Item = char>) -> bool {
-    let word = |c: char| c.is_alphanumeric() || c == '_';
+    let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
     match beyond.next() {
         Some('.') => !beyond.next().is_some_and(word),
         next => !next.is_some_and(word),

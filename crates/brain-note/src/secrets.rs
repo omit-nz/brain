@@ -19,8 +19,9 @@ pub(crate) static SECRETS: LazyLock<Vec<(SecretKind, Regex)>> = LazyLock::new(||
         (Token, r"sk-ant-api[A-Za-z0-9_-]{20,}"),
         (Token, r"(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{20,}"),
         // At a word's start: `task-` and `risk-` end in the same three letters.
-        // A key in pasted JSON or an address may follow a written `\n` or `%3D`.
-        (Token, r"(?:\b|\\[nrt]|%[0-9A-Fa-f]{2})(?P<secret>sk-[A-Za-z0-9_-]{20,})"),
+        // A key in pasted JSON or an address may follow a written `\n` or `%3D`. A word is ASCII's:
+        // Chinese and Japanese are typed with no space before a key.
+        (Token, r"(?:(?-u:\b)|\\[nrt]|%[0-9A-Fa-f]{2})(?P<secret>sk-[A-Za-z0-9_-]{20,})"),
         (Token, r"whsec_[A-Za-z0-9+/=]{20,}"),
         (Token, r"npm_[A-Za-z0-9]{36,}"),
         (Token, r"hf_[A-Za-z0-9]{30,}"),
