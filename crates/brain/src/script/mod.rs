@@ -51,14 +51,19 @@ impl share::Dated for Request {
 /// The plugin installed as `name`, as its files are now.
 pub fn named(dirs: &Dirs, vault: &Vault, name: &str) -> anyhow::Result<Loaded> {
     ensure!(extension::plain(name), "{name:?} is not a plugin's name");
-    let store = Store::open(&dirs.data)?;
-    let save = match store.vault_id(&vault.root)? {
-        Some(id) => store.save_folder(&id)?,
-        None => vault.layout.inbox.clone(),
-    };
+    let save = save_folder(dirs, vault)?;
     let folder = extension::home(dirs, name);
     ensure!(is_folder(&folder), "there is no plugin named {name:?}");
     manifest::load(vault, &save, &folder)
+}
+
+/// Where brain saves what an AI writes in this vault.
+fn save_folder(dirs: &Dirs, vault: &Vault) -> anyhow::Result<PathBuf> {
+    let store = Store::open(&dirs.data)?;
+    Ok(match store.vault_id(&vault.root)? {
+        Some(id) => store.save_folder(&id)?,
+        None => vault.layout.inbox.clone(),
+    })
 }
 
 /// What the store keeps of a yes: the notes folder it was given for and the files it was given to.
@@ -119,7 +124,10 @@ pub fn report(dirs: &Dirs, vault: &Vault) -> anyhow::Result<String> {
     if names.len() > MOST_LISTED {
         writeln!(said, "and {} more", names.len() - MOST_LISTED)?;
     }
-    if let Some(last) = Store::open(&dirs.data)?.meta(share::PLUGIN.result)? {
+    // The last answer is not this one's, while one is waiting.
+    if waiting(dirs)? {
+        said.push_str("A plugin is waiting for their answer.\n");
+    } else if let Some(last) = Store::open(&dirs.data)?.meta(share::PLUGIN.result)? {
         writeln!(said, "The last window: {}", short(&last))?;
     }
     said.push('\n');
@@ -155,6 +163,11 @@ pub fn ask(
     if !daemon::running(dirs) {
         bail!(no_daemon());
     }
+    // A second request would replace the first with no word to anyone.
+    ensure!(
+        !waiting(dirs)?,
+        "brain is already asking them about a plugin; wait for their answer"
+    );
     let request = Request {
         vault: vault.root.clone(),
         name: loaded.name,
@@ -162,6 +175,12 @@ pub fn ask(
         at: now,
     };
     share::leave(dirs, &share::PLUGIN, &request)
+}
+
+/// Whether a plugin has been asked about and not answered yet.
+fn waiting(dirs: &Dirs) -> anyhow::Result<bool> {
+    let open = Store::open(&dirs.data)?.meta(share::PLUGIN.open)?;
+    Ok(share::waiting(dirs, &share::PLUGIN) || open.is_some_and(|open| !open.is_empty()))
 }
 
 /// The title, text and button of the window asking to turn `loaded` on.
@@ -178,7 +197,12 @@ pub fn window(loaded: &Loaded) -> (String, String, &'static str) {
         ""
     };
     let title = format!("Turn on the plugin {:?}?", loaded.name);
-    let text =
-        format!("{title}\n\nIt can read {reads}{adds}. It cannot reach the network or your files.");
+    let left = match loaded.reads.is_empty() {
+        true => "",
+        false => " Private and inbox folders are left out.",
+    };
+    let text = format!(
+        "{title}\n\nIt can read {reads}{adds}.{left} It cannot reach the network or your files."
+    );
     (title, text, "Turn on")
 }

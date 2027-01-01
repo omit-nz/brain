@@ -31,11 +31,20 @@ const MEMORY: usize = 64 << 20;
 const STACK: usize = 512 << 10;
 const MOST_ADDS: usize = 100;
 const LONGEST_TITLE: usize = 500;
+/// The notes a run hands its script, in bytes: well inside what the engine can hold.
+const MOST_NOTES: usize = 4 << 20;
 
 /// The script is handed these two and builds nothing else: strings in, strings out.
-const PRELUDE: &str = "(notes, add) => ({
+const PRELUDE: &str = "(notes, add, refuse) => ({
   newNotes: async (folder) => JSON.parse(notes(String(folder))),
-  work: { add: async (step) => add(String(step.title ?? ''), String(step.ref ?? '')) },
+  work: { add: async (step) => {
+    try {
+      return add(String(step.title ?? '').toWellFormed(), String(step.ref ?? '').toWellFormed());
+    } catch (e) {
+      refuse();
+      throw e;
+    }
+  } },
 })";
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -44,6 +53,8 @@ pub struct Ran {
     pub read: usize,
     /// The titles of the steps it added.
     pub added: Vec<String>,
+    /// Notes or steps were left for the next run.
+    pub more: bool,
 }
 
 /// Runs the plugin `name` for the tool `asking`, in a process of its own.
@@ -110,20 +121,37 @@ struct Host {
     adds: bool,
     /// A step was refused, so the notes are read again even if the script goes on.
     refused: bool,
+    /// A step was over the cap, so the same.
+    capped: bool,
+    /// Notes this run had no room for.
+    left: bool,
+    room: usize,
 }
 
 impl Host {
     fn new_notes(&mut self, folder: &str) -> anyhow::Result<String> {
         let folder = folder.trim_end_matches('/');
+        // A disk that folds case spells a folder its own way.
+        let lower = folder.to_lowercase();
         let (_, held) = self
             .notes
             .iter()
             .find(|(granted, _)| granted == folder)
+            .or_else(|| self.notes.iter().find(|(g, _)| g.to_lowercase() == lower))
             .with_context(|| format!("this plugin was not given the folder {folder:?}"))?;
-        let new: Vec<&ScriptNote> = held
-            .iter()
-            .filter(|n| !self.steps.seen(&n.id, &n.hash))
-            .collect();
+        let mut new: Vec<&ScriptNote> = Vec::new();
+        for note in held.iter().filter(|n| !self.steps.seen(&n.id, &n.hash)) {
+            if !self.given.contains_key(&note.id) {
+                let size = note.lines.iter().map(|l| l.len() + 1).sum::<usize>();
+                // One larger than a whole run is never given, and is not waited for.
+                if size > self.room {
+                    self.left |= size <= MOST_NOTES;
+                    continue;
+                }
+                self.room -= size;
+            }
+            new.push(note);
+        }
         let json = serde_json::to_string(&new)?;
         self.given
             .extend(new.iter().map(|n| (n.id.clone(), n.hash.clone())));
@@ -131,18 +159,12 @@ impl Host {
     }
 
     fn add(&mut self, title: &str, reference: &str) -> anyhow::Result<Option<String>> {
-        let added = self.try_add(title, reference);
-        self.refused |= added.is_err();
-        added
-    }
-
-    fn try_add(&mut self, title: &str, reference: &str) -> anyhow::Result<Option<String>> {
         ensure!(self.adds, "this plugin was not given leave to add steps");
         ensure!(!reference.is_empty(), "a step needs a ref");
-        ensure!(
-            self.added.len() < MOST_ADDS || self.steps.added(reference),
-            "a run adds at most {MOST_ADDS} steps; run it again for the rest"
-        );
+        if self.added.len() >= MOST_ADDS && !self.steps.added(reference) {
+            self.capped = true;
+            return Ok(None);
+        }
         // One line, whatever the note held.
         let line: String = title
             .trim()
@@ -187,18 +209,22 @@ pub fn host(dirs: &Dirs, name: &str, asking: Option<&str>) -> anyhow::Result<Ran
         added: Vec::new(),
         adds: loaded.adds,
         refused: false,
+        capped: false,
+        left: false,
+        room: MOST_NOTES,
     }));
     script(&loaded.script, &host)?;
     let host = Rc::into_inner(host)
         .context("the script's engine is still open")?
         .into_inner();
     let read = host.given.len();
-    if !host.refused {
+    if !host.refused && !host.capped {
         host.steps.finish(host.given)?;
     }
     Ok(Ran {
         read,
         added: host.added,
+        more: host.capped || host.left,
     })
 }
 
@@ -241,8 +267,10 @@ fn script(source: &str, host: &Rc<RefCell<Host>>) -> anyhow::Result<()> {
                     thrown(&ctx, adds.borrow_mut().add(&title, &reference))
                 },
             )?;
+            let refuses = host.clone();
+            let refuse = Function::new(ctx.clone(), move || refuses.borrow_mut().refused = true)?;
             let make: Function = ctx.eval(PRELUDE)?;
-            let brain: Object = make.call((new_notes, add))?;
+            let brain: Object = make.call((new_notes, add, refuse))?;
             let run: Function = module.get("run")?;
             let returned: Value = run.call((brain,))?;
             if let Some(promise) = returned.into_promise() {

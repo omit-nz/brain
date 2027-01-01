@@ -13,6 +13,7 @@ use brain_platform::dirs::Dirs;
 use brain_platform::fs::{Privacy, write_atomic};
 use brain_work::{Work, verbs};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 const STATE: &str = "state.json";
@@ -28,6 +29,15 @@ struct State {
     seen: BTreeMap<String, String>,
     /// The id of the step each ref added.
     refs: BTreeMap<String, String>,
+}
+
+/// A ref as the state file keeps it: a script makes one from a note's words, and no copy of
+/// those is left behind here.
+fn kept(reference: &str) -> String {
+    Sha256::digest(reference)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 pub struct Steps {
@@ -78,7 +88,7 @@ impl Steps {
     }
 
     pub fn added(&self, reference: &str) -> bool {
-        self.state.refs.contains_key(reference)
+        self.state.refs.contains_key(&kept(reference))
     }
 
     /// Adds the step `title` under `reference`: its id, or none where that ref has added one. The
@@ -100,7 +110,7 @@ impl Steps {
             Err(WriteError::Stale { .. }) => false,
             Err(e) => return Err(e.into()),
         };
-        self.state.refs.insert(reference.to_string(), id.clone());
+        self.state.refs.insert(kept(reference), id.clone());
         self.save()?;
         Ok(new.then_some(id))
     }

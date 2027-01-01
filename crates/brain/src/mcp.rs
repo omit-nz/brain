@@ -580,6 +580,29 @@ fn open_reply(owner: Option<&str>, open: &OpenList, decisions: &[Vec<String>]) -
     out
 }
 
+/// `plugin_run`'s reply. A step's title can be a note's own words, so it is fenced as `work`'s are,
+/// and as many are listed as fit.
+fn ran_reply(ran: &script::host::Ran) -> String {
+    let all = ran.added.len();
+    let mut out = format!("new notes read: {}, steps added: {all}.", ran.read);
+    if ran.more {
+        out.push_str(" More are waiting: run it again.");
+    }
+    let mut shown = 0;
+    for title in &ran.added {
+        let node = format!("\n<node>{}</node>", short(title));
+        if out.len() + node.len() > REPLY_BYTES - MORE_BYTES {
+            break;
+        }
+        out.push_str(&node);
+        shown += 1;
+    }
+    if shown < all {
+        out.push_str(&format!("\n{} more not shown.", all - shown));
+    }
+    out
+}
+
 /// `work show`'s reply: the node, then its edges and what it is part of, as many as fit.
 fn show_reply(view: &NodeView, closed: &[String]) -> String {
     let n = &view.node;
@@ -2116,7 +2139,7 @@ impl Server {
     async fn plugin_run(&self, Parameters(a): Parameters<PluginArgs>) -> Result<String, String> {
         self.blocking("plugin_run", a, |s, a| {
             let ran = script::host::run(&a.name, s.caller.as_deref())?;
-            Ok(serde_json::to_string(&ran)?)
+            Ok(ran_reply(&ran))
         })
         .await
     }

@@ -1,8 +1,11 @@
 //! The one door a script reads notes through: what the index shows the asker, and of that only
 //! what `brain show` would read out to a model.
 
+use std::path::Path;
+
 use brain_index::Index;
-use brain_note::{Split, Vault};
+use brain_note::sharing::named_private;
+use brain_note::{Split, Vault, under};
 use brain_platform::dirs::Dirs;
 use sha2::{Digest, Sha256};
 
@@ -33,8 +36,14 @@ pub fn notes(
     let idx = Index::open(&dirs.data)?;
     idx.check(&config.vault)?;
     callers::resolve(&dirs.data, asking, false).apply(&idx)?;
+    let save = super::save_folder(dirs, vault)?;
     let mut notes = Vec::new();
     for (id, path, title) in idx.under_folder(folder)? {
+        // A folder grant does not reach what is private inside it.
+        let rel = Path::new(&path);
+        if named_private(rel) || under(rel, &save) {
+            continue;
+        }
         let Some(text) = read_out(vault, false, &path)? else {
             continue;
         };
@@ -58,8 +67,6 @@ pub fn notes(
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
-
     use brain_platform::clock::{Clock, SystemClock};
     use brain_platform::fs::{Privacy, create_dir_private, write_atomic};
 

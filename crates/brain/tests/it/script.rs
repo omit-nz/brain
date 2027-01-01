@@ -73,7 +73,7 @@ fn a_yes_turns_a_plugin_on() {
     leave(&h);
     until("the yes kept", || !yes(&h).is_empty(), || d.stderr());
     assert!(yes(&h).ends_with(&format!(" {}", hash())), "{}", yes(&h));
-    assert!(meta(&h, "plugin.result").starts_with("yes"));
+    assert!(meta(&h, "plugin.result").starts_with("yes to \"follow-ups\""));
     let said = fs::read_to_string(h.home.path().join("shown")).unwrap();
     assert!(
         said.starts_with("run|Turn on the plugin \"follow-ups\"?|"),
@@ -92,7 +92,7 @@ fn a_no_leaves_it_off() {
     install(&h);
     let d = asking(&h, &window(&h, "exit 1"), &[]);
     leave(&h);
-    wait_result(&h, &d, "no");
+    wait_result(&h, &d, "no to \"follow-ups\"");
     assert_eq!(yes(&h), "");
 }
 
@@ -170,7 +170,10 @@ fn the_follow_ups_example_adds_a_step() {
     let h = granted(FOLLOW_UPS);
     let (said, err) = run(&h);
     assert!(!err, "{said}");
-    assert!(said.contains(r#""added":["I will send it"]"#), "{said}");
+    assert!(
+        said.contains("steps added: 1.\n<node>I will send it</node>"),
+        "{said}"
+    );
     assert!(open_steps(&h).contains("I will send it"));
 }
 
@@ -192,16 +195,19 @@ fn a_second_run_over_a_changed_note_adds_only_the_new_line() {
     let h = granted(FOLLOW_UPS);
     run(&h);
     let (said, _) = run(&h);
-    assert!(said.contains(r#""read":0,"added":[]"#), "{said}");
+    assert!(
+        said.contains("new notes read: 0, steps added: 0."),
+        "{said}"
+    );
     h.put("meetings/a.md", "I will send it\nI will call them\n");
     h.run(&["index"]);
     let (said, _) = run(&h);
-    assert!(said.contains(r#""added":["I will call them"]"#), "{said}");
+    assert!(said.contains("<node>I will call them</node>"), "{said}");
     // The state file lost: the ids still keep a step from being added twice.
     fs::remove_file(h.home.path().join("data/plugins/follow-ups/state.json")).unwrap();
     let (said, err) = run(&h);
     assert!(!err, "{said}");
-    assert!(said.contains(r#""added":[]"#), "{said}");
+    assert!(said.contains("steps added: 0."), "{said}");
 }
 
 #[test]
@@ -268,7 +274,14 @@ fn a_run_stops_at_its_caps() {
     );
     let (said, err) = run(&h);
     assert!(!err, "{said}");
-    assert!(said.contains(&"x".repeat(500)) && !said.contains(&"x".repeat(501)));
+    // The reply shortens a title, so the one kept is read from the store.
+    let longest: i64 = rusqlite::Connection::open(h.store_db())
+        .unwrap()
+        .query_row("SELECT max(length(title)) FROM work_nodes", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(longest, 500);
     assert!(
         said.contains("step 98") && !said.contains("step 99"),
         "{said}"
@@ -276,7 +289,7 @@ fn a_run_stops_at_its_caps() {
     // The refused steps leave the notes unread, and the next run adds the rest.
     let (said, _) = run(&h);
     assert!(
-        said.contains(r#""read":1"#) && said.contains("step 149"),
+        said.contains("read: 1,") && said.contains("step 149"),
         "{said}"
     );
 }
@@ -311,7 +324,10 @@ fn work_left_queued_is_done_before_the_notes_are_marked_read() {
     );
     let (said, err) = run(&h);
     assert!(!err, "{said}");
-    assert!(said.contains(r#""added":["first","second"]"#), "{said}");
+    assert!(
+        said.contains("<node>first</node>\n<node>second</node>"),
+        "{said}"
+    );
 }
 
 #[test]
@@ -341,7 +357,7 @@ fn a_failure_the_script_catches_does_not_fail_the_run() {
 "#,
     );
     let (said, err) = run(&h);
-    assert!(!err && said.contains(r#""read":1"#), "{said}");
+    assert!(!err && said.contains("read: 1,"), "{said}");
 }
 
 #[test]
@@ -354,7 +370,7 @@ fn a_note_asked_for_twice_is_counted_once() {
 "#,
     );
     let (said, err) = run(&h);
-    assert!(!err && said.contains(r#""read":1,"#), "{said}");
+    assert!(!err && said.contains("read: 1,"), "{said}");
 }
 
 #[test]
@@ -397,10 +413,13 @@ fn the_example_works_end_to_end_over_mcp() {
     until("the yes kept", || !yes(&h).is_empty(), || d.stderr());
     let (said, _) = m.text("plugins", json!({}));
     assert!(said.contains("follow-ups: on"), "{said}");
-    assert!(said.contains("The last window: yes"), "{said}");
+    assert!(
+        said.contains("The last window: yes to \"follow-ups\""),
+        "{said}"
+    );
     let (said, err) = m.text("plugin_run", name.clone());
     assert!(
-        !err && said.contains(r#""added":["I will send it"]"#),
+        !err && said.contains("steps added: 1.\n<node>I will send it</node>"),
         "{said}"
     );
     let (said, err) = m.text("plugin_remove", name.clone());
@@ -425,4 +444,190 @@ fn a_plugin_that_cannot_load_says_why_in_the_list() {
         !err && said.contains("follow-ups: cannot be used") && said.contains("ask"),
         "{said}"
     );
+}
+
+#[test]
+fn a_runs_reply_is_fenced_and_fits_a_reply() {
+    let h = granted(FOLLOW_UPS);
+    let lines: String = (0..100)
+        .map(|n| format!("I will {n} {}\n", "é".repeat(480)))
+        .collect();
+    h.put("meetings/a.md", &lines);
+    h.run(&["index"]);
+    let (said, err) = run(&h);
+    assert!(!err && said.len() <= 32_000, "{}", said.len());
+    assert!(said.contains("steps added: 100."), "{said}");
+    assert!(said.contains("<node>I will 0 "), "{said}");
+    assert!(said.contains("more not shown"), "{said}");
+}
+
+#[test]
+fn a_large_folder_is_read_over_several_runs() {
+    let h = granted(
+        r#"export async function run(brain) { await brain.newNotes("meetings"); }
+"#,
+    );
+    let large = "word word word\n".repeat(100_000);
+    for name in ["b", "c", "d"] {
+        h.put(&format!("meetings/{name}.md"), &format!("{name}\n{large}"));
+    }
+    // Over what a run hands over at all: never given, and it holds nothing else back.
+    h.put("meetings/e.md", &large.repeat(4));
+    h.run(&["index"]);
+    let (said, err) = run(&h);
+    assert!(
+        !err && said.contains("read: 3,") && said.contains("run it again"),
+        "{said}"
+    );
+    let (said, _) = run(&h);
+    assert!(
+        said.contains("read: 1,") && !said.contains("run it again"),
+        "{said}"
+    );
+    let (said, _) = run(&h);
+    assert!(said.contains("read: 0,"), "{said}");
+}
+
+#[test]
+fn a_step_refused_before_it_reaches_brain_leaves_the_notes_unread() {
+    let h = granted(
+        r#"export async function run(brain) {
+  await brain.newNotes("meetings");
+  try { await brain.work.add(undefined); } catch (e) {}
+}
+"#,
+    );
+    for _ in 0..2 {
+        let (said, err) = run(&h);
+        assert!(!err && said.contains("read: 1,"), "{said}");
+    }
+}
+
+#[test]
+fn a_title_cut_inside_a_character_is_still_added() {
+    let h = granted(
+        r#"export async function run(brain) {
+  await brain.work.add({ title: "half " + "\u{1F600}".slice(0, 1), ref: "one" });
+}
+"#,
+    );
+    let (said, err) = run(&h);
+    assert!(
+        !err && said.contains("<node>half \u{FFFD}</node>"),
+        "{said}"
+    );
+}
+
+#[test]
+fn the_state_file_holds_no_words_of_a_note() {
+    let h = granted(FOLLOW_UPS);
+    run(&h);
+    let state =
+        fs::read_to_string(h.home.path().join("data/plugins/follow-ups/state.json")).unwrap();
+    assert!(!state.contains("I will send it"), "{state}");
+}
+
+/// A step is the person's once added, as one they typed is: keeping the note from AI later does
+/// not take it back.
+#[test]
+fn a_step_stays_when_its_note_is_later_kept_from_ai() {
+    let h = granted(FOLLOW_UPS);
+    run(&h);
+    h.put("meetings/a.md", "#no-ai\nI will send it\n");
+    h.run(&["index"]);
+    let (said, _) = run(&h);
+    assert!(said.contains("read: 0,"), "{said}");
+    assert!(open_steps(&h).contains("I will send it"));
+}
+
+#[test]
+fn past_the_cap_a_run_says_more_are_waiting() {
+    let h = granted(FOLLOW_UPS);
+    let lines: String = (0..150).map(|n| format!("I will {n}.\n")).collect();
+    h.put("meetings/a.md", &lines);
+    h.run(&["index"]);
+    let (said, err) = run(&h);
+    assert!(!err, "{said}");
+    assert!(
+        said.contains("steps added: 100.") && said.contains("run it again"),
+        "{said}"
+    );
+    let (said, _) = run(&h);
+    assert!(
+        said.contains("steps added: 50.") && !said.contains("run it again"),
+        "{said}"
+    );
+}
+
+#[test]
+fn a_folder_is_found_however_the_script_spells_its_case() {
+    let h = granted(
+        r#"export async function run(brain) { await brain.newNotes("Meetings"); }
+"#,
+    );
+    let (said, err) = run(&h);
+    assert!(!err && said.contains("read: 1,"), "{said}");
+}
+
+#[test]
+fn a_request_still_waiting_is_said_to_be() {
+    let h = granted(FOLLOW_UPS);
+    leave(&h);
+    let (said, err) = Mcp::start(&h).text("plugins", json!({}));
+    assert!(!err && said.contains("waiting for their answer"), "{said}");
+}
+
+/// macOS only: asking opens a window.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_second_ask_while_one_waits_is_refused() {
+    let h = two();
+    install(&h);
+    let (gate, stub) = held_window(&h);
+    let d = asking(&h, &stub, &[]);
+    let mut m = Mcp::start(&h);
+    let name = json!({"name": "follow-ups"});
+    let (said, err) = m.text("plugin_turn_on", name.clone());
+    assert!(!err, "{said}");
+    until(
+        "the window open",
+        || h.home.path().join("shown").exists(),
+        || d.stderr(),
+    );
+    let (said, err) = m.text("plugin_turn_on", name);
+    assert!(err && said.contains("already asking"), "{said}");
+    fs::write(gate, "").unwrap();
+}
+
+/// Neither the window nor the person's grant of a folder reaches what is private inside it.
+#[test]
+fn a_private_folder_inside_a_granted_one_is_left_out() {
+    let h = granted(
+        r#"export async function run(brain) { await brain.newNotes("meetings"); }
+"#,
+    );
+    h.put("meetings/private/b.md", "kept back\n");
+    h.put("meetings/saved/c.md", "what an AI wrote\n");
+    h.run(&["index"]);
+    rusqlite::Connection::open(h.store_db())
+        .unwrap()
+        .execute("UPDATE vaults SET save_folder = 'meetings/saved'", [])
+        .unwrap();
+    let (said, err) = run(&h);
+    assert!(!err && said.contains("read: 1,"), "{said}");
+}
+
+/// Opening a named pipe waits for a writer, and the daemon reads these files on its loop.
+#[test]
+fn a_file_that_is_not_a_file_is_refused() {
+    let h = granted(FOLLOW_UPS);
+    let script = h.home.path().join("data/plugins/follow-ups/main.js");
+    fs::remove_file(&script).unwrap();
+    let made = std::process::Command::new("mkfifo")
+        .arg(&script)
+        .status()
+        .unwrap();
+    assert!(made.success());
+    let (said, err) = Mcp::start(&h).text("plugins", json!({}));
+    assert!(!err && said.contains("is not a file"), "{said}");
 }

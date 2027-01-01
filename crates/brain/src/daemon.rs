@@ -3,6 +3,7 @@
 //! the vault and brings the index up to date after any change that can matter, so a saved note is
 //! searchable seconds later. `brain index` and `brain import` defer to it.
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
@@ -245,7 +246,7 @@ fn share_turn(
 }
 
 /// Keeps what came of a request for the person to be told, with no window waiting any more.
-fn keep(dirs: &Dirs, queue: &Queue, outcome: anyhow::Result<&str>, now: jiff::Timestamp) {
+fn keep(dirs: &Dirs, queue: &Queue, outcome: anyhow::Result<Cow<str>>, now: jiff::Timestamp) {
     let held = outcome
         .as_ref()
         .map_or_else(share::failed, |o| o.to_string());
@@ -409,11 +410,16 @@ fn answered(
     about: &About,
     answer: Answer,
     now: jiff::Timestamp,
-) -> anyhow::Result<Option<&'static str>> {
+) -> anyhow::Result<Option<Cow<'static, str>>> {
+    // A plugin's answer names it: there can be several.
+    let said_of = |answer: &'static str| match about {
+        About::Share { .. } => Cow::Borrowed(answer),
+        About::Plugin { name, .. } => format!("{answer} to {name:?}").into(),
+    };
     if answer == Answer::No {
-        return Ok(Some("no"));
+        return Ok(Some(said_of("no")));
     }
-    let result = share::result("yes", now);
+    let result = share::result(&said_of("yes"), now);
     let closed = about.queue().closed(&result);
     let said = match about {
         About::Share {
@@ -422,7 +428,7 @@ fn answered(
             offs,
         } => {
             if !Store::open(&dirs.data)?.grant_share(id, folder, *offs, &closed)? {
-                return Ok(Some("no"));
+                return Ok(Some(said_of("no")));
             }
             format!("share: sharing {folder:?}, as the window was answered")
         }
@@ -2544,7 +2550,7 @@ mod tests {
                  BEGIN SELECT RAISE(ABORT, 'stopped'); END",
         )
         .unwrap();
-        keep(&dirs, &share::SHARE, Ok("no"), SystemClock.now());
+        keep(&dirs, &share::SHARE, Ok("no".into()), SystemClock.now());
         assert_eq!(store.meta(share::SHARE.result).unwrap(), None);
         assert_eq!(
             store.meta(share::SHARE.open).unwrap().as_deref(),

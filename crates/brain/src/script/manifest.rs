@@ -16,6 +16,8 @@ pub const MANIFEST: &str = "plugin.toml";
 pub const SCRIPT: &str = "main.js";
 /// No plugin a person can read over needs more.
 const LARGEST: u64 = 256 * 1024;
+/// As many as the window can show.
+const MOST_FOLDERS: usize = 10;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -67,8 +69,17 @@ pub fn load(vault: &Vault, save: &Path, folder: &Path) -> anyhow::Result<Loaded>
         "the plugin names itself {:?}, which is not its folder's name",
         read.name
     );
+    ensure!(
+        read.reads.len() <= MOST_FOLDERS,
+        "a plugin reads at most {MOST_FOLDERS} folders"
+    );
     let mut reads = Vec::new();
     for typed in &read.reads {
+        // A full path could be re-pointed after the yes, by a link outside the notes.
+        ensure!(
+            !Path::new(typed).has_root(),
+            "a plugin names its folders from the top of the notes folder, not {typed:?}"
+        );
         let held = share::resolve(vault, save, typed)?;
         ensure!(
             !held.is_empty(),
@@ -94,6 +105,12 @@ fn text(path: &Path) -> anyhow::Result<String> {
     if brain_platform::fs::is_link(path) {
         bail!("{} is a link, which brain never follows", path.display());
     }
+    // Opening a named pipe would wait for a writer.
+    ensure!(
+        std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file()),
+        "{} is not a file",
+        path.display()
+    );
     let mut held = String::new();
     File::open(path)
         .and_then(|file| file.take(LARGEST + 1).read_to_string(&mut held))
@@ -219,5 +236,25 @@ mod tests {
         let m = made(ASKS);
         write(&m.folder, SCRIPT, &"/".repeat(LARGEST as usize + 1));
         assert!(m.load().is_err());
+    }
+
+    /// A full path can be re-pointed by a link outside the notes after the yes.
+    #[test]
+    fn a_folder_typed_as_a_full_path_is_refused() {
+        let m = made(ASKS);
+        let full = m.vault.root.join("meetings");
+        write(
+            &m.folder,
+            MANIFEST,
+            &ASKS.replace("\"meetings/\"", &format!("'{}'", full.display())),
+        );
+        assert!(m.load().is_err());
+    }
+
+    /// A long list would run off the window, hiding what the yes is for.
+    #[test]
+    fn more_folders_than_a_window_shows_are_refused() {
+        let many = ["\"meetings\""; 11].join(",");
+        assert!(made(&ASKS.replace("\"meetings/\"", &many)).load().is_err());
     }
 }
