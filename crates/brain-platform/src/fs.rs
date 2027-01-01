@@ -761,7 +761,11 @@ impl Lock {
                 Ok(()) => return Ok(true),
                 Err(fs::TryLockError::Error(e)) => return Err(e),
                 Err(fs::TryLockError::WouldBlock) => {
-                    let probe = fs::File::open(path)?;
+                    let probe = match fs::File::open(path) {
+                        // Its holder is an uninstall, which deleted it and holds it still.
+                        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(false),
+                        probe => probe?,
+                    };
                     if probe.try_lock_shared().is_err() || std::time::Instant::now() > deadline {
                         return Ok(false);
                     }
@@ -1275,6 +1279,19 @@ mod acl {
 mod tests {
     use super::*;
     use std::cell::Cell;
+
+    /// An uninstall deletes the lock's file between an update's try and its probe. Windows deletes
+    /// no such file.
+    #[cfg(unix)]
+    #[test]
+    fn a_held_lock_whose_file_is_gone_is_not_free() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("update.lock");
+        let _held = Lock::acquire(&path).unwrap();
+        let file = lock_file(&path).unwrap();
+        remove(&path).unwrap();
+        assert!(!Lock::try_lock(&file, &path).unwrap());
+    }
 
     #[test]
     fn entries_but_files_keeps_folders_and_every_link() {
