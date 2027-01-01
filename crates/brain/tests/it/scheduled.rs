@@ -1014,6 +1014,31 @@ fn cancelling_after_it_was_posted_says_so() {
     assert_eq!(held(&h), Vec::<String>::new());
 }
 
+/// With no held file to say when it was due, a post is looked for from a day before its id was made:
+/// none is older than the id it carries. An id that says no time is looked for in every post.
+#[test]
+fn a_post_with_no_held_file_is_looked_for_from_a_day_before_its_id() {
+    let h = home();
+    let id = hold(&h, "the pelicans are fed", T1, &[]);
+    fs::remove_file(data(&h).join("room-scheduled").join(format!("{id}.json"))).unwrap();
+    let squads = vault(&h).join("rooms/squads");
+    fs::create_dir_all(&squads).unwrap();
+    let post = |at: &str, id: &str| {
+        let text = format!("---\nauthor: ana\nscheduled_id: {id}\n---\nthe pelicans are fed\n");
+        fs::write(squads.join(format!("{at}-p.md")), text).unwrap();
+    };
+    // The id was made at `T`.
+    post("20261125T075959Z", &id);
+    let said = cancel_refused(&h, &id);
+    assert!(said.contains("none was posted"), "{said}");
+    post("20261125T080000Z", &id);
+    let said = cancel_refused(&h, &id);
+    assert!(said.contains("already posted"), "{said}");
+    post("20200101T000000Z", "kept-by-hand");
+    let said = cancel_refused(&h, "kept-by-hand");
+    assert!(said.contains("already posted"), "{said}");
+}
+
 #[test]
 fn cancelling_an_unknown_id_is_an_error() {
     let h = home();
