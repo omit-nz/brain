@@ -3104,7 +3104,7 @@ const FETCH_MODELS: &str = r#"scripts/fetch-models.sh "$LL_MODELS_DIR""#;
 
 /// A job that runs the tests stages bge-small after the cache is restored and before the first test runs, in a
 /// step that cannot be passed over. A restored cache is no proof it is there: one saved without it
-/// hits on every run, and then each test home downloads its own, where one reset fails the test.
+/// hits on every run, and then no test home has the model and each test that needs it fails.
 fn stages_the_model_before_the_tests(workflow: &str, job: &str) -> Result<(), String> {
     let docs = YamlLoader::load_from_str(workflow).map_err(|e| e.to_string())?;
     let steps = docs[0]["jobs"][job]["steps"].as_vec().ok_or("no steps")?;

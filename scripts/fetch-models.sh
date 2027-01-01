@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Stage bge-small, the embedding model the tests run, where ll-core looks for it. ll-core fetches a
-# missing file itself with one curl and no retry, and each test home that misses it fetches its own,
-# so CI fetches it here once, with retries, before any test runs.
+# missing file itself with one curl and no retry, and the tests give brain no way to: a test home that
+# misses it searches by words only. So it is fetched here once, before any test runs.
 #
 # The revision and the SHA-256s are ll-core's (src/models/bge_small.rs). A file already there with
 # the right bytes is kept.

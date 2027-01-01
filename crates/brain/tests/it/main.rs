@@ -119,8 +119,9 @@ pub(crate) fn built() -> PathBuf {
 /// `program` as every test starts brain: `user` as its home folder, brain's folders under it and
 /// no launchd, so no run reads or changes anything of whoever runs the tests. Windows finds no
 /// data folder under a made-up profile, so `BRAIN_HOME` is always set. Nothing is downloaded: ll-core
-/// is given a runtime folder that cannot be made, below a file, and no HTTPS request gets past a
-/// proxy that is not there.
+/// is given a runtime folder that cannot be made, below a file, and an HTTPS request by a client that
+/// reads its proxy from the environment goes to one that is not there. `ALL_PROXY` is taken away
+/// because ureq reads it first.
 pub(crate) fn confined(program: &Path, user: &Path) -> std::process::Command {
     let mut c = std::process::Command::new(program);
     c.env("HOME", user)
@@ -136,6 +137,8 @@ pub(crate) fn confined(program: &Path, user: &Path) -> std::process::Command {
         .env("LL_ORT_DIR", built().join("no-runtime"))
         .env("https_proxy", "http://127.0.0.1:9")
         .env("HTTPS_PROXY", "http://127.0.0.1:9")
+        .env_remove("all_proxy")
+        .env_remove("ALL_PROXY")
         .env_remove("no_proxy")
         .env_remove("NO_PROXY")
         // Codex's own folder wins over HOME, so a developer's would take the block a connect writes.
@@ -518,7 +521,7 @@ fn a_shared_models_folder_is_linked_into_a_home() {
 }
 
 /// The script CI stages the model with fetches the revision ll-core reads: with another, every home
-/// finds the wrong bytes and downloads its own.
+/// finds the wrong bytes, can fetch no others and searches by words only.
 #[test]
 fn the_staged_model_is_the_one_ll_core_reads() {
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/fetch-models.sh");
@@ -1066,9 +1069,38 @@ fn a_confined_brain_can_fetch_no_runtime() {
     assert!(fs::create_dir_all(dir).is_err(), "{dir:?} can be made");
 }
 
+/// The value `confined` gives brain for `name`: `Some(None)` is a variable it takes away, and `None`
+/// one it leaves as it finds it. Windows takes both cases of a name for one variable, and lists it as
+/// it was first set.
+fn confined_env(name: &str) -> Option<Option<std::ffi::OsString>> {
+    let user = tempfile::tempdir().unwrap();
+    let c = confined(Path::new("brain"), user.path());
+    c.get_envs()
+        .find(|(k, _)| *k == name || (cfg!(windows) && k.eq_ignore_ascii_case(name)))
+        .map(|(_, v)| v.map(Into::into))
+}
+
+/// ureq reads `ALL_PROXY` before `https_proxy`, so one set by whoever runs the tests would carry a
+/// request of its out.
+#[test]
+fn a_confined_brain_is_given_no_proxy_for_everything() {
+    for name in ["all_proxy", "ALL_PROXY"] {
+        assert_eq!(confined_env(name), Some(None), "{name} is left as it is");
+    }
+}
+
 /// A home the shared model was not put in says it has none, rather than fetch 33 MB of its own.
 #[test]
 fn a_test_home_with_no_model_downloads_none() {
+    // A machine with no network fetches none either, so the run below does not show this.
+    for name in ["https_proxy", "HTTPS_PROXY"] {
+        let proxy = confined_env(name).flatten();
+        assert_eq!(
+            proxy.as_deref(),
+            Some("http://127.0.0.1:9".as_ref()),
+            "{name}"
+        );
+    }
     let ort = std::env::var_os("ORT_DYLIB_PATH")
         .expect("set ORT_DYLIB_PATH (scripts/fetch-ort.sh); CI does");
     let h = Home::new();

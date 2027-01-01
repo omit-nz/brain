@@ -78,7 +78,7 @@ jobs:
           key: ll-core-models-0.2.3-bge-small-${{ hashFiles('scripts/fetch-models.sh', 'crates/brain-index/build.rs') }}
           # Until main has saved under this key, the last one's copy, which holds the reranker.
           restore-keys: ll-core-models-0.2.3-bge-small
-      # Once and with retries, whatever the cache held: a test that finds no model fetches its own.
+      # Once and with retries, whatever the cache held: a test home with no model searches by words only.
       - name: Models
         run: scripts/fetch-models.sh "$LL_MODELS_DIR"
       # On Windows build-ort.sh builds the library, which takes long, so the build is kept, under a
