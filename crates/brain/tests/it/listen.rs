@@ -634,7 +634,8 @@ fn hears(l: &Listener, want: &str, times: usize, until: Instant) -> bool {
             None => return false,
         }
     }
-    true
+    // A line already queued is taken with no time left, so one taken late is told apart here.
+    Instant::now() <= until
 }
 
 /// How long the leave tests hold the follows file unwatched each time the watch is set.
