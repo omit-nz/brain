@@ -148,9 +148,9 @@ private struct Nothing: Transcriber, Diariser {
     let folder = folders.env.work.appendingPathComponent("broken")
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
     try Data("{".utf8).write(to: folder.appendingPathComponent("session.json"))
-    expire(in: folders.env.work, now: Date() + 6 * 86400)
+    expire(in: folders.env.work, now: Date() + 6 * 86400, terminal: FakeTerminal())
     #expect(folders.sessions == ["broken"])
-    expire(in: folders.env.work, now: Date() + 8 * 86400)
+    expire(in: folders.env.work, now: Date() + 8 * 86400, terminal: FakeTerminal())
     #expect(folders.sessions.isEmpty)
 }
 

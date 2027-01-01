@@ -80,6 +80,8 @@ final class FakeCapture: Capture, @unchecked Sendable {
     private(set) var atStart: Session?
     private(set) var atStop: Session?
     private(set) var folder: URL?
+    /// Whether the work folder was already out of backups when the first audio was about to be written.
+    private(set) var excludedAtStart = false
 
     struct NoDevice: LocalizedError {
         var errorDescription: String? { "no microphone here" }
@@ -88,10 +90,12 @@ final class FakeCapture: Capture, @unchecked Sendable {
     func start(you: URL, them: URL, events send: @escaping @Sendable (CaptureEvent) -> Void) async throws {
         let folder = you.deletingLastPathComponent()
         let before = try? Session.read(folder)
+        let excluded = outOfBackups(folder.deletingLastPathComponent())
         lock.withLock {
             starts += 1
             self.folder = folder
             atStart = before
+            excludedAtStart = excluded
         }
         if fails { throw NoDevice() }
         try Data("synthetic".utf8).write(to: you)
@@ -118,6 +122,8 @@ final class FakeCapture: Capture, @unchecked Sendable {
 final class FakeFinisher: Finisher, @unchecked Sendable {
     private let lock = NSLock()
     var fails = false
+    /// Run once the note is written, with the session's folder.
+    var afterNote: (@Sendable (URL) throws -> Void)?
     private(set) var finished: [Session] = []
 
     struct Failed: LocalizedError {
@@ -129,8 +135,19 @@ final class FakeFinisher: Finisher, @unchecked Sendable {
         if fails { throw Failed() }
         let note = URL(fileURLWithPath: session.notes).appendingPathComponent("note.md")
         try Data("note".utf8).write(to: note)
+        try afterNote?(folder)
         return note
     }
+}
+
+/// The sticky mark Time Machine reads, looked for on the folder itself.
+func outOfBackups(_ folder: URL) -> Bool {
+    getxattr(folder.path, "com.apple.metadata:com_apple_backup_excludeItem", nil, 0, 0, 0) > 0
+}
+
+/// Takes away, or gives back, the right to change what is in a folder.
+func setWritable(_ folder: URL, _ writable: Bool) throws {
+    try FileManager.default.setAttributes([.posixPermissions: writable ? 0o700 : 0o500], ofItemAtPath: folder.path)
 }
 
 /// Temporary notes and work folders, as brain gives them.

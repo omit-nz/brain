@@ -59,11 +59,12 @@ public func record(
     env: Env, terminal: Terminal, capture: Capture, finisher: Finisher,
     now: @escaping @Sendable () -> Date, tick: Duration = .seconds(1)
 ) async -> Int32 {
+    expire(in: env.work, now: now(), terminal: terminal)
     guard terminal.interactive else {
         terminal.say("brain meet asks for consent, so run it in a terminal.")
         return 1
     }
-    expire(in: env.work, now: now())
+    guard keepOutOfBackups(env.work, terminal: terminal) else { return 1 }
     for folder in unfinished(in: env.work) {
         if yes(terminal.ask("A recording from \(when(folder)) was never written up. Transcribe it now? [y/N] ")) {
             _ = await writeUp(folder, terminal: terminal, finisher: finisher)
@@ -183,6 +184,7 @@ public func record(
 
 /// `brain meet retry`: writes up whatever was never written up, then asks about each call that was.
 public func retry(env: Env, terminal: Terminal, finisher: Finisher) async -> Int32 {
+    guard keepOutOfBackups(env.work, terminal: terminal) else { return 1 }
     let left = unfinished(in: env.work)
     let written = recordings(in: env.work).filter { !left.contains($0) }
     if left.isEmpty && written.isEmpty { terminal.say("Nothing to write up.") }
@@ -243,12 +245,32 @@ private func finish(_ folder: URL, _ session: Session, terminal: Terminal, finis
         terminal.say("brain meet could not write it up: \(error.localizedDescription). The audio is kept; brain meet retry tries again.")
         return 1
     }
-    var written = session
-    written.writtenUp = true
-    try? written.save(folder)
     terminal.say("Saved. Open it with: brain meetings open")
     terminal.say(soundKept)
+    var written = session
+    written.writtenUp = true
+    do {
+        try written.save(folder)
+    } catch {
+        terminal.say("The note is saved, but brain meet could not mark the call as written up: \(error.localizedDescription). A later run may offer it as never written up, and writing it up again makes a second note.")
+        return 1
+    }
     return 0
+}
+
+/// The words said about the sound hold only while no backup takes a copy of it. The mark is on the
+/// folder, so what is written in it later is covered too.
+private func keepOutOfBackups(_ work: URL, terminal: Terminal) -> Bool {
+    var folder = work
+    var values = URLResourceValues()
+    values.isExcludedFromBackup = true
+    do {
+        try folder.setResourceValues(values)
+        return true
+    } catch {
+        terminal.say("brain meet could not keep recordings out of backups: \(error.localizedDescription)")
+        return false
+    }
 }
 
 private let soundKept =

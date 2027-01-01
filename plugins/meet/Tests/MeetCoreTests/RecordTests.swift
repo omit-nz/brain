@@ -88,7 +88,69 @@ func noAnswerRecordsNothing(_ answers: [String]) async throws {
         #expect(FileManager.default.fileExists(atPath: folder.appendingPathComponent(file).path))
     }
     #expect(terminal.said.contains("Saved. Open it with: brain meetings open"))
-    #expect(terminal.said.contains { $0.hasPrefix("The sound is kept") })
+    #expect(terminal.said.contains("The sound is kept on this computer so you can check the note. brain meet retry writes the note again. brain meet drop deletes the sound. After seven days, the next brain meet run deletes it. Until you run brain meet again, it stays."))
+}
+
+/// "On this computer" and the seven days hold only if no backup takes a copy.
+@Test func theWorkFolderIsOutOfBackupsBeforeAnyAudio() async throws {
+    let folders = try Folders()
+    #expect(!outOfBackups(folders.env.work))
+    let capture = FakeCapture()
+    _ = await run(folders, FakeTerminal(["y", ""]), capture, FakeFinisher())
+    #expect(capture.excludedAtStart)
+}
+
+/// A recording left by an earlier version is kept once retry writes it up.
+@Test func retryKeepsTheWorkFolderOutOfBackups() async throws {
+    let folders = try Folders()
+    try folders.left("old", started: Date())
+    _ = await retry(env: folders.env, terminal: FakeTerminal(), finisher: FakeFinisher())
+    #expect(outOfBackups(folders.env.work))
+}
+
+@Test func nothingIsRecordedWhenBackupsCannotBeToldToLeaveIt() async throws {
+    let folders = try Folders()
+    let env = Env(notes: folders.env.notes, work: folders.root.appendingPathComponent("missing"), me: "riley")
+    let capture = FakeCapture()
+    let terminal = FakeTerminal(["y", ""])
+    let code = await record(env: env, terminal: terminal, capture: capture, finisher: FakeFinisher(), now: Clock().now, tick: .milliseconds(5))
+    #expect(code == 1)
+    #expect(capture.starts == 0)
+    #expect(terminal.said.contains { $0.hasPrefix("brain meet could not keep recordings out of backups") })
+}
+
+@Test func aCallThatCannotBeMarkedWrittenUpIsSaid() async throws {
+    let folders = try Folders()
+    let finisher = FakeFinisher()
+    finisher.afterNote = { try setWritable($0, false) }
+    let terminal = FakeTerminal(["y", ""])
+    let code = await run(folders, terminal, FakeCapture(), finisher)
+    try setWritable(folders.env.work.appendingPathComponent(try #require(folders.sessions.first)), true)
+    #expect(code == 1)
+    #expect(terminal.said.contains("Saved. Open it with: brain meetings open"))
+    #expect(terminal.said.contains { $0.hasPrefix("The note is saved, but brain meet could not mark the call as written up: ") })
+}
+
+@Test func aRecordingThatCannotBeExpiredIsSaid() async throws {
+    let folders = try Folders()
+    let clock = Clock()
+    let folder = try folders.left("old", started: clock.now() - 8 * 86400)
+    // The lock file has to exist before the folder stops taking new files.
+    _ = FileLock(folder)
+    try setWritable(folder, false)
+    defer { try? setWritable(folder, true) }
+    let terminal = FakeTerminal(["n", "n"])
+    _ = await run(folders, terminal, FakeCapture(), FakeFinisher(), clock: clock)
+    #expect(terminal.said.filter { $0.hasPrefix("brain meet could not delete a recording older than seven days: ") }.count == 1)
+}
+
+/// A run with no terminal records nothing, and still deletes what is past its seven days.
+@Test func aRunWithNoTerminalStillExpires() async throws {
+    let folders = try Folders()
+    let clock = Clock()
+    try folders.left("old", started: clock.now() - 8 * 86400)
+    _ = await run(folders, FakeTerminal(interactive: false), FakeCapture(), FakeFinisher(), clock: clock)
+    #expect(folders.sessions.isEmpty)
 }
 
 @Test func aWrittenUpCallIsNotOfferedAsNeverWrittenUp() async throws {
@@ -121,10 +183,10 @@ func retryWritesAWrittenUpCallAgainOnlyOnAYes(_ answer: String, _ writes: Int) a
     let clock = Clock()
     _ = await run(folders, FakeTerminal(["y", ""]), FakeCapture(), FakeFinisher(), clock: clock)
     clock.advance(6 * 86400)
-    expire(in: folders.env.work, now: clock.now())
+    expire(in: folders.env.work, now: clock.now(), terminal: FakeTerminal())
     #expect(folders.sessions.count == 1)
     clock.advance(2 * 86400)
-    expire(in: folders.env.work, now: clock.now())
+    expire(in: folders.env.work, now: clock.now(), terminal: FakeTerminal())
     #expect(folders.sessions.isEmpty)
 }
 
@@ -152,7 +214,7 @@ func retryWritesAWrittenUpCallAgainOnlyOnAYes(_ answer: String, _ writes: Int) a
     let clock = Clock()
     try folders.left("old", started: clock.now() - 8 * 86400)
     try folders.left("recent", started: clock.now() - 6 * 86400)
-    expire(in: folders.env.work, now: clock.now())
+    expire(in: folders.env.work, now: clock.now(), terminal: FakeTerminal())
     #expect(folders.sessions == ["recent"])
 }
 
@@ -383,7 +445,7 @@ private func switchToAirPods(after events: [CaptureEvent]) async throws -> (earl
     let folder = try folders.left("live", started: clock.now() - 9 * 86400)
     let held = try #require(FileLock(folder))
     #expect(unfinished(in: folders.env.work).isEmpty)
-    expire(in: folders.env.work, now: clock.now())
+    expire(in: folders.env.work, now: clock.now(), terminal: FakeTerminal())
     #expect(await drop(env: folders.env, terminal: FakeTerminal()) == 0)
     #expect(folders.sessions == ["live"])
     _ = held

@@ -87,13 +87,17 @@ public func recordings(in work: URL) -> [URL] {
 }
 
 /// Removes the audio of a call once it is seven days old.
-public func expire(in work: URL, now: Date) {
+public func expire(in work: URL, now: Date, terminal: Terminal) {
     for folder in recordings(in: work) {
         // A session that cannot be read still ages, by its folder.
         let started = (try? Session.read(folder))?.started
             ?? (try? FileManager.default.attributesOfItem(atPath: folder.path))?[.creationDate] as? Date
         if let started, now.timeIntervalSince(started) > 7 * 86400 {
-            try? FileManager.default.removeItem(at: folder)
+            do {
+                try FileManager.default.removeItem(at: folder)
+            } catch {
+                terminal.say("brain meet could not delete a recording older than seven days: \(error.localizedDescription)")
+            }
         }
     }
 }
