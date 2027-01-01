@@ -46,6 +46,15 @@ impl share::Dated for Request {
     fn at(&self) -> Timestamp {
         self.at
     }
+
+    fn subject(&self) -> Option<String> {
+        Some(named_as(&self.name))
+    }
+}
+
+/// How a plugin is named where its request fails.
+pub fn named_as(name: &str) -> String {
+    format!("the plugin {name:?}")
 }
 
 /// The plugin installed as `name`, as its files are now.

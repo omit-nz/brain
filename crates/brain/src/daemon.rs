@@ -251,7 +251,7 @@ fn share_turn(
 
 /// A plugin's failure names it, as its answers do.
 fn of_plugin(name: &str, e: anyhow::Error) -> anyhow::Error {
-    e.context(format!("the plugin {name:?}"))
+    e.context(script::named_as(name))
 }
 
 /// Keeps what came of a request for the person to be told, with no window waiting any more.
@@ -277,12 +277,15 @@ fn say_unanswered(dirs: &Dirs, now: jiff::Timestamp) {
             continue;
         }
         match Store::open(&dirs.data).and_then(|s| s.meta(queue.open)) {
-            Ok(Some(open)) if !open.is_empty() => keep(
-                dirs,
-                queue,
-                Err(anyhow::anyhow!("it was left unanswered; ask again")),
-                now,
-            ),
+            Ok(Some(open)) if !open.is_empty() => {
+                let left = anyhow::anyhow!("it was left unanswered; ask again");
+                // A plugin's record of its window is its name.
+                let left = match queue.request == share::PLUGIN.request {
+                    true => of_plugin(&open, left),
+                    false => left,
+                };
+                keep(dirs, queue, Err(left), now);
+            }
             Ok(_) => {}
             Err(e) => eprintln!("{}", terminal(&format!("{}: {e:#}", queue.label))),
         }
@@ -404,7 +407,7 @@ fn plugin_on_record(
         "the plugin changed after it was asked about; ask again"
     );
     let window = script::window(&loaded);
-    store.set_meta(share::PLUGIN.open, "yes")?;
+    store.set_meta(share::PLUGIN.open, &loaded.name)?;
     Ok(Opened {
         about: About::Plugin {
             vault: id,

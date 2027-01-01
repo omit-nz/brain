@@ -5,7 +5,7 @@ use brain_platform::fs::is_folder;
 use std::path::{Component, Path, PathBuf};
 use std::{fs, io};
 
-use anyhow::{Context, bail, ensure};
+use anyhow::{Context, anyhow, bail, ensure};
 use brain_index::store::Store;
 use brain_note::sharing::named_private;
 use brain_note::{Vault, under};
@@ -63,6 +63,10 @@ impl Queue {
 /// A request says when it was asked.
 pub trait Dated {
     fn at(&self) -> Timestamp;
+    /// What it asks about, said ahead of why it was dropped.
+    fn subject(&self) -> Option<String> {
+        None
+    }
 }
 
 impl Dated for Request {
@@ -219,9 +223,17 @@ pub fn take<T: Dated + DeserializeOwned>(
     let taking = folder.join(queue.taking);
     let label = queue.label;
     // Only the daemon takes, one at a time, so one found here is from a daemon that stopped.
-    if fs::symlink_metadata(&taking).is_ok() {
+    if let Ok(held) = fs::symlink_metadata(&taking) {
+        // Only a file is read: anything else could hold the daemon.
+        let subject = held
+            .is_file()
+            .then(|| fs::read(&taking).ok())
+            .flatten()
+            .and_then(|read| serde_json::from_slice::<T>(&read).ok())
+            .and_then(|request| request.subject());
         remove_any(&taking)?;
-        bail!("a {label} request was lost when brain stopped; ask again");
+        let lost = anyhow!("a {label} request was lost when brain stopped; ask again");
+        return Err(of_subject(subject, lost));
     }
     match rename_within(&folder, Path::new(queue.request), Path::new(queue.taking)) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -233,14 +245,18 @@ pub fn take<T: Dated + DeserializeOwned>(
         let request: T = serde_json::from_slice(&read)
             .with_context(|| format!("a {label} request could not be read"))?;
         let at = request.at();
-        ensure!(
-            at <= now,
-            "a {label} request from the future ({at}) was dropped"
-        );
-        ensure!(
-            now.duration_since(at) <= STALE,
-            "a {label} request from {at} was too old to ask about"
-        );
+        let dated = || {
+            ensure!(
+                at <= now,
+                "a {label} request from the future ({at}) was dropped"
+            );
+            ensure!(
+                now.duration_since(at) <= STALE,
+                "a {label} request from {at} was too old to ask about"
+            );
+            Ok(())
+        };
+        dated().map_err(|e| of_subject(request.subject(), e))?;
         Ok(request)
     });
     // Why it was dropped is what the person is told, even when clearing it away fails too.
@@ -248,6 +264,13 @@ pub fn take<T: Dated + DeserializeOwned>(
         let _ = remove(&taking);
     }
     request.map(Some)
+}
+
+fn of_subject(subject: Option<String>, e: anyhow::Error) -> anyhow::Error {
+    match subject {
+        Some(subject) => e.context(subject),
+        None => e,
+    }
 }
 
 /// What a queue's `result` keeps of a window that came to `outcome` at `now`.

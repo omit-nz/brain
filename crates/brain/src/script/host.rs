@@ -3,7 +3,7 @@
 //! there: QuickJS with two calls into brain and nothing else.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -42,7 +42,11 @@ pub const SCRIPT_FAILED: &str = "the plugin's script failed: ";
 /// The script is handed these two and builds nothing else: strings in, strings out.
 const PRELUDE: &str = "(notes, add, refuse) => {
   const kept = (call) => {
-    try { return call(); } catch (e) { refuse(String(e?.message ?? e)); throw e; }
+    try { return call(); } catch (e) {
+      let why = 'a call failed';
+      try { why = String(e?.message ?? e).toWellFormed(); } finally { refuse(why); }
+      throw e;
+    }
   };
   return {
     newNotes: async (folder) => kept(() => JSON.parse(notes(String(folder)))),
@@ -64,6 +68,8 @@ pub struct Ran {
     pub more: bool,
     /// Why brain refused a call the script went on from: its notes are read again.
     pub refused: Option<String>,
+    /// Notes larger than a whole run, which are never given.
+    pub too_large: usize,
 }
 
 /// Runs the plugin `name` for the tool `asking`, in a process of its own.
@@ -134,6 +140,8 @@ struct Host {
     capped: bool,
     /// Notes this run had no room for.
     left: bool,
+    /// Notes no run has room for.
+    over: BTreeSet<String>,
     room: usize,
 }
 
@@ -155,8 +163,12 @@ impl Host {
                 let handed = serde_json::to_string(note)?.len();
                 let size = handed.max(note.lines.len() * LEAST_LINE);
                 // One larger than a whole run is never given, and is not waited for.
+                if size > MOST_NOTES {
+                    self.over.insert(note.id.clone());
+                    continue;
+                }
                 if size > self.room {
-                    self.left |= size <= MOST_NOTES;
+                    self.left = true;
                     continue;
                 }
                 self.room -= size;
@@ -222,6 +234,7 @@ pub fn host(dirs: &Dirs, name: &str, asking: Option<&str>) -> anyhow::Result<Ran
         refused: None,
         capped: false,
         left: false,
+        over: BTreeSet::new(),
         room: MOST_NOTES,
     }));
     script(&loaded.script, &host)?;
@@ -238,6 +251,7 @@ pub fn host(dirs: &Dirs, name: &str, asking: Option<&str>) -> anyhow::Result<Ran
         // Notes that stay unread would be handed over again, and those after them never.
         more: host.capped || (host.left && host.refused.is_none()),
         refused: host.refused,
+        too_large: host.over.len(),
     })
 }
 

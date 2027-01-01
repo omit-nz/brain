@@ -556,6 +556,67 @@ fn what_a_script_throws_is_fenced() {
     );
 }
 
+/// The refusal is recorded whatever was thrown, text or not.
+#[test]
+fn a_refusal_that_cannot_be_put_into_words_still_counts() {
+    for thrown in [
+        "Object.create(null)",
+        r#"new Error("\u{1F600}".slice(0, 1))"#,
+    ] {
+        let h = granted(&format!(
+            r#"export async function run(brain) {{
+  await brain.newNotes("meetings");
+  try {{ await brain.work.add({{ get title() {{ throw {thrown}; }} }}); }} catch (e) {{}}
+}}
+"#
+        ));
+        for _ in 0..2 {
+            let (said, err) = run(&h);
+            assert!(!err && said.contains("read: 1,"), "{said}");
+            assert!(said.contains("was refused"), "{said}");
+        }
+    }
+}
+
+#[test]
+fn a_note_never_given_is_said() {
+    let h = granted(
+        r#"export async function run(brain) { await brain.newNotes("meetings"); }
+"#,
+    );
+    h.put("meetings/b.md", &"x\n".repeat(300_000));
+    h.run(&["index"]);
+    let (said, err) = run(&h);
+    assert!(!err && said.contains("too large to be read: 1."), "{said}");
+}
+
+/// Quotes double on the way in, so a note is more to hold than its words.
+#[test]
+fn a_note_is_charged_as_it_is_written_out() {
+    let h = granted(
+        r#"export async function run(brain) { await brain.newNotes("meetings"); }
+"#,
+    );
+    for name in ["b", "c"] {
+        let quotes = format!("{}\n", "\"".repeat(20)).repeat(60_000);
+        h.put(&format!("meetings/{name}.md"), &quotes);
+    }
+    h.run(&["index"]);
+    let (said, err) = run(&h);
+    assert!(!err && said.contains("run it again"), "{said}");
+}
+
+/// Where a script failed is at the end of what it threw.
+#[test]
+fn a_long_error_keeps_its_end() {
+    let h = granted(
+        r#"export function run() { throw new Error("a".repeat(500) + " the end"); }
+"#,
+    );
+    let (said, err) = run(&h);
+    assert!(err && said.contains("the end"), "{said}");
+}
+
 /// A window is a shell stub here, and a named pipe is Unix's.
 #[cfg(unix)]
 mod unix {
@@ -587,6 +648,40 @@ mod unix {
 
     fn yes(h: &Home) -> String {
         meta(h, "plugin.approved.follow-ups")
+    }
+
+    /// `plugins` shows only the last failure, so it says whose it is.
+    #[test]
+    fn a_request_dropped_or_left_unanswered_names_its_plugin() {
+        let h = two();
+        install(&h);
+        let old = SystemClock.now() - jiff::SignedDuration::from_hours(24);
+        let vault = h.vault.path().canonicalize().unwrap();
+        let request = json!({"vault": vault, "name": "follow-ups", "hash": hash(), "at": old});
+        let requests = h.home.path().join("data/requests");
+        fs::create_dir_all(&requests).unwrap();
+        let named = "failed: the plugin \"follow-ups\": ";
+        for file in ["plugin.json", "plugin.taking"] {
+            fs::write(requests.join(file), request.to_string()).unwrap();
+            let d = asking(&h, &window(&h, "exit 0"), &[]);
+            wait_result(&h, &d, named);
+            drop(d);
+            Store::open(&h.home.path().join("data"))
+                .unwrap()
+                .set_meta("plugin.result", "")
+                .unwrap();
+        }
+        let (_gate, stub) = held_window(&h);
+        let d = asking(&h, &stub, &[]);
+        leave(&h);
+        until(
+            "the window open",
+            || h.home.path().join("shown").exists(),
+            || d.stderr(),
+        );
+        drop(d);
+        let d = asking(&h, &window(&h, "exit 0"), &[]);
+        wait_result(&h, &d, &format!("{named}it was left unanswered"));
     }
 
     #[test]

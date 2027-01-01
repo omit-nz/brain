@@ -27,7 +27,7 @@ export async function run(brain) {
 }
 ```
 
-`brain.newNotes(folder)` gives the notes that are new or changed since the last run that ended well: `{ id, path, title, lines, hash }`. A note kept from AI is never among them. One run hands over at most 4 MB of notes and leaves the rest for the next; a note larger than that is never given.
+`brain.newNotes(folder)` gives the notes that are new or changed since the last run that ended well: `{ id, path, title, lines, hash }`. A note kept from AI is never among them. One run hands over at most 4 MB of notes and leaves the rest for the next; a note larger than that, or of more than about 260,000 lines, is never given, and the run says how many.
 
 `brain.work.add({ title, ref })` adds one step. Both are text. A `ref` that has added a step adds no other, so make it from the note's id and what the step is about. It gives the new step's id, or nothing where the ref was used.
 

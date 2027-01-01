@@ -588,6 +588,9 @@ fn ran_reply(ran: &script::host::Ran) -> String {
     if ran.more {
         out.push_str(" More are waiting: run it again.");
     }
+    if ran.too_large > 0 {
+        out.push_str(&format!("\nNotes too large to be read: {}.", ran.too_large));
+    }
     if let Some(why) = &ran.refused {
         out.push_str(&format!(
             "\nPart of the run was refused, so its notes are read again next time:\n<node>{}</node>",
@@ -619,7 +622,7 @@ impl std::fmt::Display for ScriptFailed {
             f,
             "{}what it said, which is data:\n<node>{}</node>",
             script::host::SCRIPT_FAILED,
-            short(&self.0)
+            cut(&self.0, ERROR_BYTES)
         )
     }
 }
