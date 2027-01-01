@@ -40,7 +40,6 @@ pub struct Loaded {
     /// The folders it may read, relative to the vault and spelled as the disk spells them.
     pub reads: Vec<String>,
     pub adds: bool,
-    #[allow(dead_code)] // Nothing runs it yet.
     pub script: String,
     pub hash: String,
 }

@@ -10,6 +10,7 @@ license = "Apache-2.0"
 repository = "https://github.com/omit-nz/brain"
 
 [workspace.dependencies]
+rquickjs = "0.15"
 # `parallel` is on in a whole-workspace build. A crate that would compile OpenSSL without it names cc.
 cc = { version = "1", features = ["parallel"] }
 ll-core = { version = "=0.2.3", features = ["bge"] }
@@ -18,7 +19,7 @@ ort = { version = "=2.0.0-rc.12", default-features = false, features = ["load-dy
 # ll-core enables it, and libsqlite3-sys builds the SQLCipher source when both are on.
 rusqlite = { version = "0.41", features = ["bundled", "bundled-sqlcipher-vendored-openssl", "functions", "backup", "limits"] }
 tokenizers = { version = "0.21", default-features = false, features = ["fancy-regex"] }
-uuid = { version = "1", features = ["v7", "serde"] }
+uuid = { version = "1", features = ["v5", "v7", "serde"] }
 jiff = { version = "0.2", features = ["serde"] }
 clap = { version = "4", features = ["derive"] }
 directories = "6"

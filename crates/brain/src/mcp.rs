@@ -70,6 +70,7 @@ use crate::plugin;
 use crate::post_write::{capped, quoted};
 use crate::room::{self, Post};
 use crate::scheduled;
+use crate::script;
 use crate::share;
 use crate::slips;
 use crate::tutorial;
@@ -1181,6 +1182,12 @@ struct ShareArgs {
 struct ShareOffArgs {}
 
 #[derive(Serialize, Deserialize, JsonSchema)]
+struct PluginArgs {
+    /// The plugin's name: its folder under `plugins/` in brain's data folder.
+    name: String,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
 struct TurnUpdatingOnArgs {
     /// Whether they said yes in chat.
     agreed: bool,
@@ -2050,6 +2057,17 @@ impl Server {
             Config::load(&s.dirs)?;
             share::off(&s.dirs)?;
             Ok(share::OFF.to_string())
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Run a script plugin the person has turned on: it reads the new notes in the folders they allowed and adds steps to their work list."
+    )]
+    async fn plugin_run(&self, Parameters(a): Parameters<PluginArgs>) -> Result<String, String> {
+        self.blocking("plugin_run", a, |s, a| {
+            let ran = script::host::run(&a.name, s.caller.as_deref())?;
+            Ok(serde_json::to_string(&ran)?)
         })
         .await
     }

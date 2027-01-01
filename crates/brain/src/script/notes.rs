@@ -10,7 +10,7 @@ use crate::callers;
 use crate::cli::read_out;
 use crate::config::Config;
 
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize)]
 pub struct ScriptNote {
     pub id: String,
     pub path: String,

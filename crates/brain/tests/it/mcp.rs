@@ -290,6 +290,7 @@ fn the_server_lists_the_twenty_two_tools() {
             "correct",
             "due",
             "hours",
+            "plugin_run",
             "report_miss",
             "report_slip",
             "room_join",
@@ -2521,6 +2522,7 @@ fn no_tool_can_flood_a_session() {
         ("room_leave", json!({"as": huge})),
         ("share", json!({"folder": huge})),
         ("share_off", json!({})),
+        ("plugin_run", json!({"name": huge})),
         ("turn_updating_on", json!({"agreed": false})),
         (
             "clients",

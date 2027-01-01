@@ -62,6 +62,7 @@ schemars.workspace = true
 serde.workspace = true
 self_update.workspace = true
 serde_json.workspace = true
+rquickjs.workspace = true
 sha2.workspace = true
 socket2 = { version = "0.6", features = ["all"], optional = true }
 # net, signal, sync and time: the remote connector's listener, its stop on Ctrl-C and its time limits.

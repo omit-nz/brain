@@ -15,10 +15,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::{daemon, extension, share};
 
+pub mod host;
 mod manifest;
-// Nothing calls it until the run is in.
-#[allow(dead_code)]
 mod notes;
+mod steps;
 
 pub use manifest::Loaded;
 
@@ -60,7 +60,6 @@ pub fn yes(vault_id: &str, hash: &str) -> String {
 }
 
 /// Whether the person said yes to this plugin as it is, over this notes folder.
-#[allow(dead_code)] // Nothing runs a plugin yet.
 pub fn approved(dirs: &Dirs, vault: &Vault, loaded: &Loaded) -> anyhow::Result<bool> {
     let store = Store::open(&dirs.data)?;
     let Some(id) = store.vault_id(&vault.root)? else {

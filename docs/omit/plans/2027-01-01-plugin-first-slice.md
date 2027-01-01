@@ -141,15 +141,16 @@ none
 
 **Interfaces:**
 - Consumes: `load`, `approved`, `notes`.
-- Produces: `pub fn run(dirs: &Dirs, name: &str) -> anyhow::Result<Ran>` where `pub struct Ran { pub read: usize, pub added: Vec<String> }`; it spawns `brain plugin-host <name>` (hidden), reads its one JSON line and kills it after 10 s.
+- Produces: the MCP tool `plugin_run` (moved here from Task 5, so the run is tested through a real door).
+- Produces: `pub fn run(name: &str, asking: Option<&str>) -> anyhow::Result<Ran>` where `pub struct Ran { pub read: usize, pub added: Vec<String> }`; it spawns `brain plugin-host <name>` (hidden), reads its one JSON line and kills it after 10 s.
 - Produces: `brain_work::verbs::add_as(conn, writer, now_ms, id: &str, title: &str) -> Result<Outcome, WriteError>`; `add` calls it with a new id.
 - Produces: `script::steps::add(work, plugin, reference, title) -> anyhow::Result<Option<String>>`, `None` when the ref is already there.
 
-- [ ] **Step 1:** Write failing tests: `the_follow_ups_example_adds_a_step`, `a_run_adds_to_brain_db_and_makes_no_work_db`, `a_second_run_over_a_changed_note_adds_only_the_new_line`, `a_run_that_fails_reads_its_notes_again`, `a_run_without_a_yes_does_nothing`, `a_script_stuck_in_a_built_in_call_is_killed` (`const a=[]; a.length=2**28; a.join('')` with a short test deadline), `a_broken_state_file_stops_the_run`, `a_run_stops_at_its_caps`, `a_second_run_at_once_is_refused`, `a_folder_not_granted_cannot_be_read`.
-- [ ] **Step 2:** Run them; expect FAIL.
-- [ ] **Step 3:** Implement. `plugin-host` loads and checks the yes itself, then runs the bytes it hashed: 64 MB memory, 512 KB stack, no module loader, host calls `newNotes(folder)` and `work.add({title, ref})` only. State is `plugins/<name>/state.json`, `{"version":1,"seen":{<id>:<hash>},"refs":{<ref>:<node id>}}`, written atomically: refs after each add, `seen` only after the run ends well. The node id is a UUID version 5 of plugin name and ref, so a crash between the write and the state file cannot add a step twice. The writer is `Writer::Bridge("plugin.<name>")`. A `plugins/<name>/run.lock` refuses a second run.
-- [ ] **Step 4:** Run `scripts/test.sh`; expect PASS.
-- [ ] **Step 5:** Commit `feat(plugins): run a script plugin under its limits`.
+- [x] **Step 1:** Write failing tests: `the_follow_ups_example_adds_a_step`, `a_run_adds_to_brain_db_and_makes_no_work_db`, `a_second_run_over_a_changed_note_adds_only_the_new_line`, `a_run_that_fails_reads_its_notes_again`, `a_run_without_a_yes_does_nothing`, `a_script_stuck_in_a_built_in_call_is_killed` (`const a=[]; a.length=2**28; a.join('')` with a short test deadline), `a_broken_state_file_stops_the_run`, `a_run_stops_at_its_caps`, `a_second_run_at_once_is_refused`, `a_folder_not_granted_cannot_be_read`.
+- [x] **Step 2:** Run them; expect FAIL.
+- [x] **Step 3:** Implement. `plugin-host` loads and checks the yes itself, then runs the bytes it hashed: 64 MB memory, 512 KB stack, no module loader, host calls `newNotes(folder)` and `work.add({title, ref})` only. State is `plugins/<name>/state.json`, `{"version":1,"seen":{<id>:<hash>},"refs":{<ref>:<node id>}}`, written atomically: refs after each add, `seen` only after the run ends well. The node id is a UUID version 5 of plugin name and ref, so a crash between the write and the state file cannot add a step twice. The writer is `Writer::Bridge("plugin.<name>")`. A `plugins/<name>/run.lock` refuses a second run.
+- [x] **Step 4:** Run `scripts/test.sh`; expect PASS.
+- [x] **Step 5:** Commit `feat(plugins): run a script plugin under its limits`.
 
 ### Task 5: The agent tools, the example and the guide
 

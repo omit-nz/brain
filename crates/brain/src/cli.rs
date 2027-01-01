@@ -219,6 +219,9 @@ enum Command {
         #[arg(long)]
         installer: bool,
     },
+    /// One run of a script plugin, in the process its caller can kill.
+    #[command(hide = true)]
+    PluginHost { name: String },
     /// Serve brain to an AI tool over MCP on stdin and stdout.
     Mcp {
         /// The AI tool this server answers, as its counts name it.
@@ -1004,6 +1007,11 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
     let asking = asking.as_deref();
     match cli.command {
         Command::Init { me, vault } => init(dirs, me, vault),
+        Command::PluginHost { name } => {
+            let ran = crate::script::host::host(dirs, &name, asking)?;
+            println!("{}", serde_json::to_string(&ran)?);
+            Ok(())
+        }
         Command::SetupWindow { installer } => {
             if installer {
                 crate::setup_window::run_installer(dirs)

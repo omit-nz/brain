@@ -64,6 +64,42 @@ pub fn add(
     due: Option<i64>,
     claim: Claim,
 ) -> Result<Outcome, WriteError> {
+    let id = Uuid::now_v7().to_string();
+    insert(conn, writer, now_ms, &id, title, tier, due, claim)
+}
+
+/// `add` of a bare node under an id the caller chose, so that adding it again is `Stale` and not a
+/// second node.
+pub fn add_as(
+    conn: &mut Connection,
+    writer: Writer,
+    now_ms: i64,
+    id: &str,
+    title: &str,
+) -> Result<Outcome, WriteError> {
+    insert(
+        conn,
+        writer,
+        now_ms,
+        id,
+        title,
+        None,
+        None,
+        Claim::default(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn insert(
+    conn: &mut Connection,
+    writer: Writer,
+    now_ms: i64,
+    id: &str,
+    title: &str,
+    tier: Option<&str>,
+    due: Option<i64>,
+    claim: Claim,
+) -> Result<Outcome, WriteError> {
     let title = title.trim();
     if title.is_empty() {
         return Err(WriteError::Refused("a node has a title".into()));
@@ -81,9 +117,8 @@ pub fn add(
     });
     move_to(&mut node, "queued");
     claim.put(&mut node);
-    let id = Uuid::now_v7().to_string();
     write(conn, writer, "add", at(now_ms), |_| {
-        Ok(vec![change("add", &id, None, &node)])
+        Ok(vec![change("add", id, None, &node)])
     })
 }
 
