@@ -66,84 +66,10 @@ pub fn ready_with(
     extra_cache: &[ExtraFold<'_>],
 ) -> anyhow::Result<Option<Upgraded>> {
     let at = |name: &str| data.join(name);
-    let legacy: Vec<fold::Legacy> = [fold::STORE, fold::TRANSCRIPTS, fold::ACTIVITY]
-        .into_iter()
-        .chain(extra_brain.iter().filter_map(|e| e.legacy))
-        .collect();
-    // Before anything is cleared, set aside or made.
-    let faults = look::faults(data, &legacy)?;
-    if !faults.is_empty() {
-        return Err(look::Refused(faults).into());
-    }
-    let brain: Vec<&db::Migrations> = [
-        store::MIGRATIONS,
-        sessions::BRAIN_SESSIONS_MIGRATIONS,
-        activity::BRAIN_ACTIVITY_MIGRATIONS,
-    ]
-    .into_iter()
-    .chain(extra_brain.iter().map(|e| e.migrations))
-    .collect();
     // One a 0.6.0 reader made again holds no notes, and is no release to upgrade from.
     let old = old_notes(data);
     let mut up = None::<Upgraded>;
-    // Owner-only before anything reads them, as their opens make them: one this user may not
-    // read would otherwise refuse every start. SQLite makes a log in its file's mode, so a look
-    // at a read-only file would leave one no later start could write.
-    for name in [files::BRAIN, files::CACHE].into_iter().chain(fold::NAMES) {
-        for end in ["", "-wal", "-shm", "-journal"] {
-            let path = at(&format!("{name}{end}"));
-            tighten_private_file(&path)
-                .with_context(|| format!("making {} owner-only", path.display()))?;
-        }
-    }
-    // U0. A store cut to nothing holds nothing, so it is lost and U1 restores it.
-    if fs::metadata(at(files::BRAIN)).is_ok_and(|m| m.len() == 0) {
-        db::clear(&at(files::BRAIN))?;
-    }
-    // An unreadable store is set aside here, and is lost like any other.
-    store::move_unreadable_aside(data, now)?;
-    // U1. A store this folder shows it had, by its marker or its copies, with no old index to
-    // migrate from.
-    let had = look::had_brain(data);
-    // One that reads but holds no record of the notes is no store: it is kept, set aside whole.
-    if had && lacks_store(&at(files::BRAIN))? {
-        copies::move_aside_existing(data, files::BRAIN, now)?;
-    }
-    if !at(files::BRAIN).is_file() && had && !old {
-        let today = now.to_zoned(TimeZone::system()).date();
-        match store::restore_with(data, today, &brain)? {
-            store::Restored::FromCopy(day) => {
-                eprintln!("brain restored its record of your notes from its copy of {day}");
-            }
-            // U2 walks the vault, so each note keeps the id its file holds.
-            store::Restored::Fresh => {
-                eprintln!("brain could not read its record of your notes and started a fresh one")
-            }
-        }
-    }
-    // U2. With no store of an earlier release to fold, one is made from the vault, and from an
-    // older index when there is one.
-    if !at(files::BRAIN).is_file() && !fold::holds_records(&at(files::STORE))? {
-        let (records, ids_kept) = build_store(data, vault, old, had, now, &brain)?;
-        let u = up.get_or_insert_with(Upgraded::default);
-        (u.records, u.ids_kept) = (records, ids_kept);
-    }
-    // What an earlier release recorded goes into `brain.db`, and its names are left refusing
-    // that release.
-    let held = fold::truth(data, now, &brain, &legacy)?;
-    if !fold::retire(data, held, now)? {
-        bail!(
-            "brain has not finished upgrading its record: a file an earlier release wrote could \
-             not be taken yet. Nothing is lost, and the next start tries again."
-        );
-    }
-    // A store from an earlier release is migrated here, the one place a writer starts, so no
-    // reader or writer finds it behind. Only now may the doors write.
-    for migrations in &brain {
-        drop(db::open(&at(files::BRAIN), migrations, Durability::Full)?);
-    }
-    made(data)?;
-    store::ensure_due_indexes(&store::Store::open(data)?.conn);
+    record(data, Some(vault), old, now, extra_brain, &mut up)?;
     // What the old caches held goes into `cache.db`, once. A start cut after the store was made
     // has no other word of its upgrade, but keeps these.
     let kept = fold::cache(data, vault, now, extra_cache)?;
@@ -200,6 +126,110 @@ pub fn ready_with(
         }
     }
     Ok(up.filter(|_| old))
+}
+
+/// The first part of `ready_with`, for a command that asks the person about a folder before it
+/// takes it: what an earlier release recorded is taken up with no notes folder read or named.
+/// `false` when no record of the notes is there to take, so only `ready_with` can make one. The
+/// same holder calls it, and the same folders are refused.
+pub fn record_with(
+    data: &Path,
+    now: Timestamp,
+    extra_brain: &[ExtraFold<'_>],
+) -> anyhow::Result<bool> {
+    record(data, None, old_notes(data), now, extra_brain, &mut None)
+}
+
+/// Makes `brain.db` and brings it up to date, and says the doors may write. `false`, with that
+/// left undone, when it can only be made from the notes and no `vault` is given.
+fn record(
+    data: &Path,
+    vault: Option<&Vault>,
+    old: bool,
+    now: Timestamp,
+    extra_brain: &[ExtraFold<'_>],
+    up: &mut Option<Upgraded>,
+) -> anyhow::Result<bool> {
+    let at = |name: &str| data.join(name);
+    let legacy: Vec<fold::Legacy> = [fold::STORE, fold::TRANSCRIPTS, fold::ACTIVITY]
+        .into_iter()
+        .chain(extra_brain.iter().filter_map(|e| e.legacy))
+        .collect();
+    // Before anything is cleared, set aside or made.
+    let faults = look::faults(data, &legacy)?;
+    if !faults.is_empty() {
+        return Err(look::Refused(faults).into());
+    }
+    let brain: Vec<&db::Migrations> = [
+        store::MIGRATIONS,
+        sessions::BRAIN_SESSIONS_MIGRATIONS,
+        activity::BRAIN_ACTIVITY_MIGRATIONS,
+    ]
+    .into_iter()
+    .chain(extra_brain.iter().map(|e| e.migrations))
+    .collect();
+    // Owner-only before anything reads them, as their opens make them: one this user may not
+    // read would otherwise refuse every start. SQLite makes a log in its file's mode, so a look
+    // at a read-only file would leave one no later start could write.
+    for name in [files::BRAIN, files::CACHE].into_iter().chain(fold::NAMES) {
+        for end in ["", "-wal", "-shm", "-journal"] {
+            let path = at(&format!("{name}{end}"));
+            tighten_private_file(&path)
+                .with_context(|| format!("making {} owner-only", path.display()))?;
+        }
+    }
+    // U0. A store cut to nothing holds nothing, so it is lost and U1 restores it.
+    if fs::metadata(at(files::BRAIN)).is_ok_and(|m| m.len() == 0) {
+        db::clear(&at(files::BRAIN))?;
+    }
+    // An unreadable store is set aside here, and is lost like any other.
+    store::move_unreadable_aside(data, now)?;
+    // U1. A store this folder shows it had, by its marker or its copies, with no old index to
+    // migrate from.
+    let had = look::had_brain(data);
+    // One that reads but holds no record of the notes is no store: it is kept, set aside whole.
+    if had && lacks_store(&at(files::BRAIN))? {
+        copies::move_aside_existing(data, files::BRAIN, now)?;
+    }
+    if !at(files::BRAIN).is_file() && had && !old {
+        let today = now.to_zoned(TimeZone::system()).date();
+        match store::restore_with(data, today, &brain)? {
+            store::Restored::FromCopy(day) => {
+                eprintln!("brain restored its record of your notes from its copy of {day}");
+            }
+            // U2 walks the vault, so each note keeps the id its file holds.
+            store::Restored::Fresh => {
+                eprintln!("brain could not read its record of your notes and started a fresh one")
+            }
+        }
+    }
+    // U2. With no store of an earlier release to fold, one is made from the vault, and from an
+    // older index when there is one.
+    if !at(files::BRAIN).is_file() && !fold::holds_records(&at(files::STORE))? {
+        let Some(vault) = vault else {
+            return Ok(false);
+        };
+        let (records, ids_kept) = build_store(data, vault, old, had, now, &brain)?;
+        let u = up.get_or_insert_with(Upgraded::default);
+        (u.records, u.ids_kept) = (records, ids_kept);
+    }
+    // What an earlier release recorded goes into `brain.db`, and its names are left refusing
+    // that release.
+    let held = fold::truth(data, now, &brain, &legacy)?;
+    if !fold::retire(data, held, now)? {
+        bail!(
+            "brain has not finished upgrading its record: a file an earlier release wrote could \
+             not be taken yet. Nothing is lost, and the next start tries again."
+        );
+    }
+    // A store from an earlier release is migrated here, the one place a writer starts, so no
+    // reader or writer finds it behind. Only now may the doors write.
+    for migrations in &brain {
+        drop(db::open(&at(files::BRAIN), migrations, Durability::Full)?);
+    }
+    made(data)?;
+    store::ensure_due_indexes(&store::Store::open(data)?.conn);
+    Ok(true)
 }
 
 /// Whether the database at `path` names the steps run in it, but none of the store's. One that

@@ -680,6 +680,136 @@ fn setup_in_the_new_place_keeps_the_record() {
     assert_eq!(vault_rows(&h).len(), 1);
 }
 
+/// Puts the home's record back into the files of 0.14.1: `store.db` holds it and nothing of
+/// `brain.db` or `cache.db` is left.
+fn as_0_14_1(h: &Home) {
+    let data = h.home.path().join("data");
+    // What this release leaves under the old names to refuse that one.
+    for name in files::TRUTH {
+        let _ = fs::remove_file(data.join(name));
+    }
+    let old = Connection::open(data.join(files::STORE)).unwrap();
+    let store = brain_index::fold::STORE;
+    for (_, step) in store.steps.steps {
+        old.execute_batch(step).unwrap();
+    }
+    old.execute("ATTACH ?1 AS new", [h.store_db().to_str().unwrap()])
+        .unwrap();
+    for (_, table) in store.tables.iter().filter(|(_, old)| *old != "meta") {
+        let columns: Vec<String> = old
+            .prepare("SELECT name FROM pragma_table_info(?1)")
+            .unwrap()
+            .query_map([table], |r| r.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        let columns = columns.join(", ");
+        old.execute_batch(&format!(
+            "DELETE FROM main.{table};
+             INSERT INTO main.{table}({columns}) SELECT {columns} FROM new.{table};"
+        ))
+        .unwrap();
+    }
+    let count = store.steps.steps.len();
+    old.execute_batch(&format!(
+        "DETACH new;
+         INSERT OR REPLACE INTO meta(key, value) VALUES ('schema_version', '{count}')"
+    ))
+    .unwrap();
+    drop(old);
+    for name in [files::BRAIN, files::CACHE] {
+        for end in ["", "-wal", "-shm"] {
+            let _ = fs::remove_file(data.join(format!("{name}{end}")));
+        }
+    }
+    fs::remove_file(data.join(files::BRAIN_MADE)).unwrap();
+    let _ = fs::remove_dir_all(data.join(files::BRAIN_COPIES));
+}
+
+/// The record is read once it is taken up, so a folder moved before the update is asked about as
+/// any other, by setup and by init.
+#[test]
+fn a_folder_moved_before_the_upgrade_is_asked_about() {
+    for command in ["setup", "init"] {
+        let h = Home::new();
+        let root = init_over_old(&h);
+        let ids = record_ids(&h);
+        let copy = root.join("copy");
+        fs::create_dir(&copy).unwrap();
+        for word in ["alpha", "beta", "gamma"] {
+            let name = format!("{word}.md");
+            fs::copy(root.join("old").join(&name), copy.join(&name)).unwrap();
+        }
+        fs::remove_dir_all(root.join("old")).unwrap();
+        as_0_14_1(&h);
+        let before = config_text(&h);
+        let take = |stdin: &str| match command {
+            "setup" => {
+                crate::setup::setup(&h, &["--auto", "--vault", copy.to_str().unwrap()], stdin)
+            }
+            _ => init_in(&h, &copy, stdin),
+        };
+
+        let out = take("");
+
+        let said = String::from_utf8_lossy(&out.stdout);
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{command}: {said}{err}");
+        let asks = "Is this your notes folder, moved?";
+        assert!(said.contains(asks), "{command}: {said}{err}");
+        assert_eq!(config_text(&h), before, "{command}");
+        assert_eq!(fs::read_dir(&copy).unwrap().count(), 3, "nothing is made");
+
+        // The answer is taken on the run that takes the record up, too.
+        as_0_14_1(&h);
+        let out = take("yes\n");
+        let said = String::from_utf8_lossy(&out.stdout);
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{command}: {said}{err}");
+        assert!(
+            said.contains("kept your record of these notes"),
+            "{command}: {said}"
+        );
+        assert!(config_text(&h).contains("copy"), "{command}");
+        let rows = vault_rows(&h);
+        assert_eq!(rows.len(), 1, "{command}: {rows:?}");
+        assert!(rows[0].ends_with("copy"), "{command}: {rows:?}");
+        assert_eq!(record_ids(&h), ids, "{command}");
+    }
+}
+
+/// A folder that carries its mark is known for the one that moved with nothing asked, and one
+/// that is not brain's is refused with nothing made in it or recorded of it.
+#[test]
+fn a_folder_named_before_the_upgrade_is_told_from_one_brain_never_had() {
+    let h = Home::new();
+    let root = init_over_old(&h);
+    let ids = record_ids(&h);
+    let (new, other) = (root.join("new"), root.join("other"));
+    fs::rename(root.join("old"), &new).unwrap();
+    fs::create_dir(&other).unwrap();
+    fs::write(other.join("zeta.md"), "zeta words\n").unwrap();
+    as_0_14_1(&h);
+
+    let out = crate::setup::setup(&h, &["--auto", "--vault", other.to_str().unwrap()], "");
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{err}");
+    assert!(err.contains("notes you already keep"), "{err}");
+    assert_eq!(fs::read_dir(&other).unwrap().count(), 1, "nothing is made");
+    let rows = vault_rows(&h);
+    assert!(rows.len() == 1 && rows[0].ends_with("old"), "{rows:?}");
+
+    as_0_14_1(&h);
+    let out = crate::setup::setup(&h, &["--auto", "--vault", new.to_str().unwrap()], "");
+    let said = String::from_utf8_lossy(&out.stdout);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{said}{err}");
+    assert!(said.contains("kept your record of these notes"), "{said}");
+    let rows = vault_rows(&h);
+    assert!(rows.len() == 1 && rows[0].ends_with("new"), "{rows:?}");
+    assert_eq!(record_ids(&h), ids);
+}
+
 #[test]
 fn a_rebind_keeps_traces_and_the_ledger_records() {
     let h = Home::new();
