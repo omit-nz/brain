@@ -60,7 +60,7 @@ type Plant = fn(&Fixture);
 
 #[test]
 fn a_folder_with_a_fault_is_refused_by_name_and_left_as_it_was() {
-    let cases: [(&str, &str, Plant); 20] = [
+    let cases: [(&str, &str, Plant); 21] = [
         ("junk", "not-a-database in store.db", |f| {
             put(f, files::STORE, &b"not a database ".repeat(400));
         }),
@@ -70,6 +70,15 @@ fn a_folder_with_a_fault_is_refused_by_name_and_left_as_it_was() {
                 f,
                 files::STORE,
                 "UPDATE meta SET value = '4' WHERE key = 'schema_version'",
+            );
+        }),
+        ("a step unknown", "steps-newer in store.db", |f| {
+            released(f, &fold::STORE);
+            sql(
+                f,
+                files::STORE,
+                "UPDATE schema_migrations SET id = '0000_later'
+                 WHERE id = (SELECT min(id) FROM schema_migrations)",
             );
         }),
         ("table", "table-missing in activity.db", |f| {
@@ -210,6 +219,24 @@ fn a_folder_with_a_fault_is_refused_by_name_and_left_as_it_was() {
         let said = format!("{err:#}");
         assert!(said.contains(fault), "{what}: {said}");
         assert_eq!(snapshot(f.data.path()), before, "{what}");
+    }
+}
+
+/// The old release restores a record from its daily copies, so with none it is not promised to.
+#[test]
+fn the_old_release_is_named_only_where_it_has_a_copy_to_restore() {
+    let promise = "it restores the record";
+    for (copy, promised) in [(false, false), (true, true)] {
+        let f = Fixture::new();
+        put(&f, files::MADE, b"");
+        if copy {
+            put(&f, "store-copies/1.2026-12-01.db", b"");
+        }
+        let err = ready(f.data.path(), &f.vault(), now()).unwrap_err();
+        let said = format!("{err:#}");
+        assert!(said.contains("record-gone in store.db"), "{said}");
+        assert_eq!(said.contains(promise), promised, "{said}");
+        assert_eq!(said.contains("no daily copy"), !promised, "{said}");
     }
 }
 

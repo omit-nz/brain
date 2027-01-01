@@ -27,6 +27,9 @@ const MOVE_IT_OUT: &str =
 const RUN_THE_OLD_RELEASE: &str =
     "install brain 0.14.1 again over this folder and let it start once: it restores the record";
 
+const NO_COPY: &str = "there is no daily copy to restore it from; your notes and these files are \
+                       left as they are";
+
 /// One thing that keeps a folder from being upgraded. Its evidence is counts and states, never
 /// what a record holds.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -151,6 +154,14 @@ fn of_record(data: &Path, record: &Legacy<'_>) -> anyhow::Result<Option<Fault>> 
         let evidence = format!("{steps} steps, the newest release shipped {shipped}");
         return Ok(Some(Fault::new("steps-newer", file, evidence)));
     }
+    // A step put in below the newest leaves the count within what shipped.
+    if let Err(e) = db::check_known(&conn, record.steps) {
+        if !e.is::<db::Newer>() {
+            return Err(e.context(could_not_look(file)));
+        }
+        let evidence = format!("{steps} steps, one of them unknown to this release");
+        return Ok(Some(Fault::new("steps-newer", file, evidence)));
+    }
     let made = db::open_memory()?;
     for (_, sql) in &record.steps.steps[..steps] {
         made.execute_batch(sql)?;
@@ -187,7 +198,10 @@ fn gone(data: &Path, record: &Legacy<'_>) -> anyhow::Result<Option<Fault>> {
         record.file,
         format!("no record, {marker}, {copies} daily copies"),
     );
-    fault.remedy = RUN_THE_OLD_RELEASE;
+    fault.remedy = match copies {
+        0 => NO_COPY,
+        _ => RUN_THE_OLD_RELEASE,
+    };
     Ok(Some(fault))
 }
 
@@ -211,10 +225,7 @@ fn of_work(data: &Path) -> anyhow::Result<Vec<Fault>> {
                 let name = format!("{WORK_COPIES}/{copy}");
                 match read_any(data, &name)? {
                     Held::Records { conn, .. } => in_copies += nodes(&conn, &name)?,
-                    Held::Faulty(fault) => found.push(Fault {
-                        file: name,
-                        ..fault
-                    }),
+                    Held::Faulty(fault) => found.push(fault),
                     Held::Nothing | Held::Stub => {}
                 }
             }
@@ -272,10 +283,11 @@ fn read_any(data: &Path, file: &str) -> anyhow::Result<Held> {
     if size == 0 {
         return Ok(Held::Nothing);
     }
-    let held = match whole(&path) {
+    let held = match whole(&path, file) {
         // SQLite says so of a journal only when no process is writing.
         Err(e) if to_roll_back(&e, &path) => {
-            whole(&rolled_back(data, &path).with_context(|| could_not_look(file))?)
+            let copy = rolled_back(data, &path).with_context(|| could_not_look(file))?;
+            whole(&copy, file)
         }
         held => held,
     };
@@ -323,8 +335,9 @@ fn rolled_back(data: &Path, path: &Path) -> anyhow::Result<PathBuf> {
     Ok(copy)
 }
 
-/// `None` when the file is gone or holds no table.
-fn whole(path: &Path) -> anyhow::Result<Option<Held>> {
+/// What the database at `path` holds, a fault of it named as `file`'s. `None` when the file is gone
+/// or holds no table.
+fn whole(path: &Path, file: &str) -> anyhow::Result<Option<Held>> {
     let Some(conn) = db::open_to_look(path)? else {
         return Ok(None);
     };
@@ -333,11 +346,10 @@ fn whole(path: &Path) -> anyhow::Result<Option<Held>> {
         .query_map([], |r| r.get(0))?
         .collect::<Result<_, _>>()?;
     if said != ["ok"] {
-        let name = path.file_name().unwrap_or_default().to_string_lossy();
         let evidence = format!("{} integrity check messages", said.len());
         return Ok(Some(Held::Faulty(Fault::new(
             "file-damaged",
-            &name,
+            file,
             evidence,
         ))));
     }
