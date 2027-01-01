@@ -594,7 +594,7 @@ fn record_namespaces() -> [ExtraFold<'static>; 3] {
 
 /// The record alone, for the holder of `writer.lock` before the person has said which folder is
 /// theirs: what an earlier release recorded, taken up with no notes folder read.
-pub fn writer_record(dirs: &Dirs, now: jiff::Timestamp) -> anyhow::Result<bool> {
+pub fn writer_record(dirs: &Dirs, now: jiff::Timestamp) -> anyhow::Result<()> {
     brain_index::upgrade::record_with(&dirs.data, now, &record_namespaces())
 }
 

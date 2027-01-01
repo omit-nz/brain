@@ -168,6 +168,58 @@ pub(crate) fn writes_nothing_where_refused(make: impl Fn() -> Home, args: &[&str
     }
 }
 
+/// The names in the data folder, logs with them, less the lock a run takes.
+fn names(data: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(data)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| !name.ends_with(".lock"))
+        .collect();
+    names.sort();
+    names
+}
+
+/// The index of a release before the store is opened only once the folder is taken: a look at a
+/// file in WAL mode makes logs beside it.
+#[test]
+fn a_refused_folder_gets_no_log_beside_its_old_index() {
+    // `init` takes up the record alone first, `index` starts a writer over the notes.
+    for args in [&["init", "--me", "riley"][..], &["index"]] {
+        let h = configured();
+        let data = data(&h);
+        fs::remove_dir_all(&data).unwrap();
+        brain_platform::fs::create_dir_private(&data).unwrap();
+        junk(&data, files::HOURS);
+        let old = data.join(files::OLD_INDEX);
+        Connection::open(&old)
+            .unwrap()
+            .execute_batch(
+                "PRAGMA journal_mode = WAL;
+                 CREATE TABLE notes(id, path, note_uuid);
+                 INSERT INTO notes VALUES (1, 'a.md', NULL);",
+            )
+            .unwrap();
+        let before = names(&data);
+        assert_eq!(before, [files::HOURS, files::OLD_INDEX]);
+        // Bytes 18 and 19 of the header say the file is in WAL mode.
+        assert_eq!(fs::read(&old).unwrap()[18..20], [2, 2]);
+
+        let mut brain = h.brain();
+        brain.args(args);
+        if args[0] == "init" {
+            brain.arg("--vault").arg(h.vault.path());
+        }
+        let out = brain.output().unwrap();
+
+        let why = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            why.contains("not-a-database in hours.db"),
+            "{args:?}: {why}"
+        );
+        assert_eq!(names(&data), before, "{args:?}");
+    }
+}
+
 fn configured() -> Home {
     let h = Home::new();
     h.init();

@@ -66,10 +66,8 @@ pub fn ready_with(
     extra_cache: &[ExtraFold<'_>],
 ) -> anyhow::Result<Option<Upgraded>> {
     let at = |name: &str| data.join(name);
-    // One a 0.6.0 reader made again holds no notes, and is no release to upgrade from.
-    let old = old_notes(data);
     let mut up = None::<Upgraded>;
-    record(data, Some(vault), old, now, extra_brain, &mut up)?;
+    let old = record(data, Some(vault), now, extra_brain, &mut up)?;
     // What the old caches held goes into `cache.db`, once. A start cut after the store was made
     // has no other word of its upgrade, but keeps these.
     let kept = fold::cache(data, vault, now, extra_cache)?;
@@ -130,22 +128,22 @@ pub fn ready_with(
 
 /// The first part of `ready_with`, for a command that asks the person about a folder before it
 /// takes it: what an earlier release recorded is taken up with no notes folder read or named.
-/// `false` when no record of the notes is there to take, so only `ready_with` can make one. The
-/// same holder calls it, and the same folders are refused.
+/// Where no record of the notes is there to take, only `ready_with` can make one, and none is
+/// made. The same holder calls it, and the same folders are refused.
 pub fn record_with(
     data: &Path,
     now: Timestamp,
     extra_brain: &[ExtraFold<'_>],
-) -> anyhow::Result<bool> {
-    record(data, None, old_notes(data), now, extra_brain, &mut None)
+) -> anyhow::Result<()> {
+    record(data, None, now, extra_brain, &mut None).map(drop)
 }
 
-/// Makes `brain.db` and brings it up to date, and says the doors may write. `false`, with that
-/// left undone, when it can only be made from the notes and no `vault` is given.
+/// Makes `brain.db` and brings it up to date, and says the doors may write. That is left undone
+/// when it can only be made from the notes and no `vault` is given. Returns whether an older
+/// release's index holds notes.
 fn record(
     data: &Path,
     vault: Option<&Vault>,
-    old: bool,
     now: Timestamp,
     extra_brain: &[ExtraFold<'_>],
     up: &mut Option<Upgraded>,
@@ -160,6 +158,9 @@ fn record(
     if !faults.is_empty() {
         return Err(look::Refused(faults).into());
     }
+    // Opened only now: SQLite can make logs beside it, and a refused folder gets none. One a
+    // 0.6.0 reader made again holds no notes, and is no release to upgrade from.
+    let old = old_notes(data);
     let brain: Vec<&db::Migrations> = [
         store::MIGRATIONS,
         sessions::BRAIN_SESSIONS_MIGRATIONS,
@@ -207,7 +208,7 @@ fn record(
     // older index when there is one.
     if !at(files::BRAIN).is_file() && !fold::holds_records(&at(files::STORE))? {
         let Some(vault) = vault else {
-            return Ok(false);
+            return Ok(old);
         };
         let (records, ids_kept) = build_store(data, vault, old, had, now, &brain)?;
         let u = up.get_or_insert_with(Upgraded::default);
@@ -229,7 +230,7 @@ fn record(
     }
     made(data)?;
     store::ensure_due_indexes(&store::Store::open(data)?.conn);
-    Ok(true)
+    Ok(old)
 }
 
 /// Whether the database at `path` names the steps run in it, but none of the store's. One that
