@@ -662,6 +662,19 @@ fn a_decision_closed_after_the_unblock_reads_not_answered_by_you() {
     assert!(shown.contains(said), "{shown}");
 }
 
+/// A change to the blocked node is logged with the decision it still waits for.
+#[test]
+fn a_decision_asked_of_a_node_written_again_while_it_waited_is_said_once() {
+    let h = home();
+    let (node, decision) = waiting_on_decision(&h, "ana");
+    let paper = step(&h, "order paper", "sam");
+    change(&h, "link", &node, &["--serves", &paper]);
+    change(&h, "done", &decision, &[]);
+    let shown = work(&h, &["show", &node]);
+    let said = format!("{decision}: closed by an agent, not answered by you");
+    assert_eq!(shown.lines().filter(|l| *l == said).count(), 1, "{shown}");
+}
+
 #[test]
 fn a_dependency_is_not_a_decision_for_a_later_decision_on_the_same_step() {
     let h = home();
