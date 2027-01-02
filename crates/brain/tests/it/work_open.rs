@@ -815,15 +815,41 @@ fn an_answer_cancels_the_nudge_of_the_step_it_releases() {
     assert_eq!(g.state(&id), "active");
 }
 
+/// The reminder went out as it was meant to, so there is nothing left to take back.
+#[test]
+fn an_answer_after_the_nudge_fired_logs_no_failure() {
+    let h = home();
+    let mut g = graph_of(&h);
+    let decision = g.waiting("choose the cover");
+    let id = nudged_on(&h, &mut g, "owner_decision", &decision);
+    let d = Daemon::start_at(&h, DAEMON, &[EVERY]);
+    let room = h.vault.path().join("rooms").join(ROOM);
+    let held = data(&h).join("room-scheduled");
+    until(
+        "the nudge posted",
+        || room.exists() && fs::read_dir(&held).unwrap().next().is_none(),
+        || d.stderr(),
+    );
+    answer_in(&h, ROOM, &decision);
+    wait_done(&mut g, &decision, &d);
+    witness(&h, &mut g, &d);
+    assert_eq!(g.state(&id), "active");
+    assert_eq!(said(&d, "is not cancelled"), 0, "{}", d.stderr());
+}
+
 /// Blocks a step of Sam's from the command line, to ask again in `ROOM` before the daemon's time;
 /// the step.
 fn nudged(h: &Home, g: &mut Graph) -> String {
+    nudged_on(h, g, "tooling_ci", "red")
+}
+
+fn nudged_on(h: &Home, g: &mut Graph, class: &str, by: &str) -> String {
     let id = step(&mut g.work, "sam", "print the menu");
     let at = version(g.conn(), &id);
     verbs::start(&mut g.work, me(), NOW, &id, at, Claim::default()).unwrap();
     let at = version(g.conn(), &id).to_string();
     let mut args = vec!["--now", POSTED, "work", "block", &id, "--version", &at];
-    args.extend(["--class", "tooling_ci", "--by", "red"]);
+    args.extend(["--class", class, "--by", by]);
     args.extend(["--follow-up", "2026-01-05T08:00:30Z"]);
     args.extend(["--follow-up-room", ROOM]);
     h.run(&args);

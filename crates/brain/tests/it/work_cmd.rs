@@ -768,6 +768,21 @@ fn an_undo_with_no_room_kept_names_the_node() {
     assert_eq!(held(&h), 0);
 }
 
+/// A node blocked with its room kept and no vault is asked about again in this one.
+#[test]
+fn an_undo_asks_again_where_no_vault_was_kept() {
+    let h = home();
+    let (node, _) = blocked(&h, "print the menu", "sam", SOON);
+    let forget = "UPDATE work_nodes SET follow_up_vault = '' WHERE id = ?1";
+    db(&h).execute(forget, [&node]).unwrap();
+    let unblocked = change(&h, "unblock", &node, &[]);
+    assert_eq!(held(&h), 0);
+    let out = run_at(&h, ME, NOW, &["undo", &unblocked.batch]);
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(String::from_utf8_lossy(&out.stderr), "");
+    assert_eq!(held(&h), 1);
+}
+
 /// The write is in, and nothing read after it is of a node the undo did not block again.
 #[test]
 fn an_undo_stands_beside_a_node_that_cannot_be_read() {
@@ -814,6 +829,22 @@ fn a_cancel_before_there_is_a_graph_says_nothing_of_it() {
     let out = h.brain().args(cancel).output().unwrap();
     assert!(out.status.success(), "{out:?}");
     assert_eq!(String::from_utf8_lossy(&out.stderr), "");
+    assert_eq!(held(&h), 0);
+}
+
+/// The graph of a release before this one may hold the post, and cannot be told yet.
+#[test]
+fn a_cancel_before_the_old_graph_is_taken_up_says_so() {
+    let h = home();
+    let post = ["room", "post", "--room", "review", "--as", "sam", "--at"];
+    h.run(&[&["--now", NOW], &post[..], &[SOON, "order paper"]].concat());
+    fs::remove_file(data(&h).join(files::BRAIN_MADE)).unwrap();
+    fs::write(data(&h).join(files::WORK), "").unwrap();
+    let cancel = ["room", "cancel", &held_id(&h)];
+    let out = h.brain().args(cancel).output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(said.contains("still says"), "{said}");
     assert_eq!(held(&h), 0);
 }
 

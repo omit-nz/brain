@@ -2007,7 +2007,10 @@ fn close_answered(
             Ok(done) => {
                 refused.remove(&node);
                 for post in done.cancel_follow_ups {
-                    if let Err(e) = scheduled::cancel(&dirs.data, root, &post) {
+                    // The reminder came before the answer did, as it was meant to.
+                    if let Err(e) = scheduled::cancel(&dirs.data, root, &post)
+                        && !e.is::<scheduled::AlreadyPosted>()
+                    {
                         let said = format!("answers: the follow-up {post} is not cancelled: {e:#}");
                         eprintln!("{}", terminal(&said));
                     }
