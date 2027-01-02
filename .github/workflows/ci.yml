@@ -129,8 +129,9 @@ jobs:
       - name: Perl for OpenSSL
         if: matrix.os == 'windows-2025'
         run: echo "OPENSSL_SRC_PERL=C:/Strawberry/perl/bin/perl.exe" >>"$GITHUB_ENV"
-      # The Mac's tests mostly wait, so it runs six at once, more than it has cores: both passes took
-      # about 21 minutes in place of 32 (2 Jan 2027, run 53249909208).
+      # The Mac's tests mostly wait, so it runs six at once, more than its three cores. Six was measured
+      # in run 53249909208 (2 Jan 2027): both passes together took 22.5 minutes in one job and 19.7 in
+      # another, in place of 32, the mean of six earlier merge queue runs at the default 3.
       - name: Six tests at once
         if: matrix.os == 'macos-15'
         run: echo "NEXTEST_TEST_THREADS=6" >>"$GITHUB_ENV"
