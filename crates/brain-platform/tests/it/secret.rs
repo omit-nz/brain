@@ -2,6 +2,7 @@
 //! binary on a Mac, a Linux machine with no Secret Service), a debug build's files stand in for it,
 //! in a process of its own so the variable that asks for them is no other test's.
 
+use std::ffi::OsStr;
 use std::io;
 use std::path::Path;
 use std::process::Command;
@@ -60,11 +61,76 @@ fn two_services_in_files() {
     two_services();
 }
 
+/// What a test of the Mac's login keychain prints in place of running, or nothing where it runs.
+/// That keychain is a person's own, and a call to it can stop at a window nobody sees and hold up
+/// the whole Mac. A runner GitHub hosts is made for one job and thrown away. Off a Mac the store a
+/// test reaches is not this one.
+fn skip_line(test: &str, mac: bool, runner: Option<&OsStr>) -> Option<String> {
+    (mac && runner != Some(OsStr::new("github-hosted"))).then(|| {
+        format!(
+            "SKIPPED {test}: it uses the login keychain, and runs only on a runner GitHub hosts"
+        )
+    })
+}
+
+/// Runs the body of a test that reaches the Mac's login keychain, where `skip_line` lets it.
+#[cfg(any(target_os = "macos", windows))]
+fn where_the_keychain_is_thrown_away(test: &str, body: fn()) {
+    let runner = std::env::var_os("RUNNER_ENVIRONMENT");
+    match skip_line(test, cfg!(target_os = "macos"), runner.as_deref()) {
+        Some(line) => eprintln!("{line}"),
+        None => body(),
+    }
+}
+
+#[test]
+fn only_a_hosted_runner_reaches_the_login_keychain() {
+    let on_a_mac = |runner: Option<&str>| skip_line("a_test", true, runner.map(OsStr::new));
+    for runner in [None, Some(""), Some("self-hosted"), Some("true")] {
+        assert_eq!(
+            on_a_mac(runner).as_deref(),
+            Some(
+                "SKIPPED a_test: it uses the login keychain, and runs only on a runner GitHub hosts"
+            ),
+            "{runner:?}"
+        );
+    }
+    assert_eq!(on_a_mac(Some("github-hosted")), None);
+    assert_eq!(skip_line("a_test", false, None), None);
+}
+
+/// Read from the source: running an unguarded one to find out is the harm.
+#[test]
+fn every_login_keychain_test_asks_first() {
+    let source = include_str!("secret.rs").replace("\r\n", "\n");
+    for name in [
+        "the_mac_keychain_keeps_and_forgets_a_feed_key",
+        "keys_a_released_brain_kept_are_found",
+    ] {
+        let opening = format!("\nfn {name}() {{\n");
+        let (_, body) = source.split_once(&opening).expect(name);
+        let (body, _) = body.split_once("\n}\n").expect(name);
+        assert!(
+            body.trim_start()
+                .starts_with("where_the_keychain_is_thrown_away("),
+            "{name} reaches the login keychain of whoever runs it"
+        );
+    }
+}
+
 /// The test binary is not signed with a provisioning profile, as brain is not: Apple's protected
 /// store refuses both with -34018, the login keychain takes them.
 #[cfg(target_os = "macos")]
 #[test]
 fn the_mac_keychain_keeps_and_forgets_a_feed_key() {
+    where_the_keychain_is_thrown_away(
+        "the_mac_keychain_keeps_and_forgets_a_feed_key",
+        a_feed_key_is_kept_and_forgotten,
+    );
+}
+
+#[cfg(target_os = "macos")]
+fn a_feed_key_is_kept_and_forgotten() {
     let home = tempfile::tempdir().unwrap();
     let dirs = Dirs::from_home(home.path());
     let name = "round-trip-test";
@@ -147,7 +213,10 @@ pub fn released_keys_are_found() {
 #[cfg(any(target_os = "macos", windows))]
 #[test]
 fn keys_a_released_brain_kept_are_found() {
-    released_keys_are_found();
+    where_the_keychain_is_thrown_away(
+        "keys_a_released_brain_kept_are_found",
+        released_keys_are_found,
+    );
 }
 
 /// A scratch data folder whose items are forgotten on the way out, a failed test's included: on
