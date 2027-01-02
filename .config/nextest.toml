@@ -39,6 +39,12 @@ success-output = "final"
 filter = 'test(=loop_work::no_turn_of_the_loop_grows_at_full_size)'
 slow-timeout = { period = "60s", terminate-after = 20 }
 
+# Its limit is 30 seconds of wall clock, and nine tests at once took it to 34.7, so nothing runs
+# beside it.
+[[profile.default.overrides]]
+filter = 'package(=brain-names) & test(=find::tests::a_post_near_the_cap_is_quick_against_many_lists)'
+threads-required = "num-test-threads"
+
 # The tests of the Windows secret store run one at a time: they share the user's one store, and some
 # reach it other than through brain's calls. A new test that does so belongs in this group.
 [test-groups]

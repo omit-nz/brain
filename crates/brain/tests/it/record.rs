@@ -449,6 +449,12 @@ fn a_pass_with_a_bad_mark_still_indexes_and_says_so() {
         || d.stderr(),
     );
     assert_eq!(fs::read_to_string(mark_path(&h)).unwrap(), two_ids());
+    // The pass saves the index, and the daemon says the mark is bad only once the pass is over.
+    until(
+        "the bad mark said",
+        || d.stderr().contains("brain cannot read .brain"),
+        || d.stderr(),
+    );
     assert_eq!(
         d.stderr().matches("brain cannot read .brain").count(),
         1,

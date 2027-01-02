@@ -382,6 +382,7 @@ runner.os == 'Windows' && steps.queue.outputs.proved == 'true' && steps.ort.outp
 runner.os == 'Windows' && steps.ort.outputs.cache-hit != 'true' => uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
 matrix.os == 'windows-2025' => name: Temporary files on D
 matrix.os == 'windows-2025' => name: Perl for OpenSSL
+matrix.os == 'macos-15' => name: Six tests at once
 steps.queue.outputs.proved == 'true' && steps.rust.outputs.cache-hit != 'true' && matrix.os != 'ubuntu-24.04' => name: What the compile cache lacks
 steps.queue.outputs.proved == 'true' && steps.rust.outputs.cache-hit != 'true' && matrix.os != 'ubuntu-24.04' => cargo nextest run --workspace --locked --no-run
 steps.queue.outputs.proved == 'true' && steps.rust.outputs.cache-hit != 'true' && matrix.os != 'ubuntu-24.04' => cargo nextest run -p brain --locked --features team-sync --no-run
