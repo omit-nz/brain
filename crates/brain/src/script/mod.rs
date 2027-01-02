@@ -1,5 +1,11 @@
-//! Script plugins: one script run inside brain, which reaches notes and the work list only by
-//! what brain hands it. Programs a person installs are `extension`.
+//! Script plugins: one script run inside brain. Programs a person installs are `extension`.
+//!
+//! A plugin is `plugin.toml` and `main.js` in `plugins/<name>/`. It reaches notes and the work list
+//! only by the two calls brain hands it, and reads nothing a model is held from. The yes is over the
+//! notes folder and a hash of both files, written by the daemon alone after its window. A run is
+//! `brain plugin-host`, its own process, which the caller kills at a deadline. `steps` alone writes
+//! steps and the run's state, which holds hashes of refs, never a note's words. Notes count as read
+//! only after a run with nothing failed, refused or over the cap. A step is the person's once added.
 
 use std::fmt::Write as _;
 use std::fs;
