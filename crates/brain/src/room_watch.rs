@@ -564,6 +564,7 @@ pub(crate) fn hear(
         }
         if let Some(at) = also_in {
             let _ = w.unwatch(at);
+            brain_platform::fs::wait_at_gate("BRAIN_TEST_REARM_GATE");
             watch_if_there(w, at, RecursiveMode::NonRecursive, &told);
         }
     };
@@ -641,6 +642,15 @@ pub(crate) fn hear(
     // The posts a peek has given, which no seen set on disk records.
     let mut peeked: std::collections::HashSet<PathBuf> = Default::default();
     loop {
+        // The watch is set before the follows are read: a change to them while it is being set has
+        // no event, and this read takes it in.
+        if rearm {
+            std::thread::sleep(rearm_wait(armed, Instant::now(), errored));
+            arm(&mut watcher);
+            armed = Instant::now();
+            errored = false;
+            rearm = false;
+        }
         if reload {
             current = load(&mut said)?;
             by_room = index_follows(&current);
@@ -652,13 +662,6 @@ pub(crate) fn hear(
             dir_due.retain(|room, _| by_room.contains_key(room));
             unsettled_rooms.retain(|room| by_room.contains_key(room));
             reload = false;
-        }
-        if rearm {
-            std::thread::sleep(rearm_wait(armed, Instant::now(), errored));
-            arm(&mut watcher);
-            armed = Instant::now();
-            errored = false;
-            rearm = false;
         }
         let mut indices = to_read(
             std::mem::replace(&mut pending, Pending::Rooms(BTreeSet::new())),
