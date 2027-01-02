@@ -26,6 +26,14 @@ test(=daemon::a_delete_under_way_is_not_given_the_mark_back)
 '''
 threads-required = "num-test-threads"
 
+# Off a hosted runner these two skip on a Mac, and say so only if their output is shown.
+[[profile.default.overrides]]
+filter = '''
+test(=secret::the_mac_keychain_keeps_and_forgets_a_feed_key)
+| test(=secret::keys_a_released_brain_kept_are_found)
+'''
+success-output = "final"
+
 # The check of the daemon's loop at 80,000 notes, run by hand, takes minutes to make its notes.
 [[profile.default.overrides]]
 filter = 'test(=loop_work::no_turn_of_the_loop_grows_at_full_size)'
