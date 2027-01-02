@@ -152,7 +152,11 @@ pub fn due(
             let shown = seen_shown || unread;
             let kind = if !shown {
                 UNSHOWN
-            } else if seen_shown && now.duration_since(*at) >= UNANSWERED_AFTER && !replied(None) {
+            } else if seen_shown
+                && !m.only_tells
+                && now.duration_since(*at) >= UNANSWERED_AFTER
+                && !replied(None)
+            {
                 UNANSWERED
             } else {
                 continue;

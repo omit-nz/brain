@@ -1810,15 +1810,9 @@ fn undoing_the_add_of_a_node_told_late_removes_it() {
 #[test]
 fn undoing_a_done_takes_back_the_wake_it_owed() {
     let mut g = graph();
-    let (step, decision, _) = blocked_on_a_decision(&mut g);
+    let (_, decision, _) = blocked_on_a_decision(&mut g);
     let done = g.done(&decision).unwrap();
-    g.conn()
-        .execute(
-            "INSERT INTO work_wakes(id, node, blocker, kind, room, vault, at, batch)
-             VALUES ('w', ?1, ?2, 'done', 'shop', 'v1', 1, ?3)",
-            [&step, &decision, &done.batch.0],
-        )
-        .unwrap();
+    assert_eq!(g.count("work_wakes"), 1);
     g.undo(&done).unwrap();
     assert_eq!(g.count("work_wakes"), 0);
 }

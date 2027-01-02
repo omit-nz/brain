@@ -37,6 +37,7 @@ use brain_platform::process;
 use brain_report::Event;
 use brain_work::clears::{RoomPost, RoomPosts, sweep};
 use brain_work::open::show;
+use brain_work::{Work, set_wake_posted, wakes};
 use ll_core::embed::EmbeddingProvider;
 use notify::event::ModifyKind;
 use notify::{EventKind, EventKindMask, RecursiveMode};
@@ -1191,8 +1192,7 @@ fn serve(
     // late by at most one look once the machine wakes.
     let scheduled_every = test_ms("BRAIN_TEST_SCHEDULED_EVERY_MS").unwrap_or(SCHEDULED_EVERY);
     let mut next_scheduled = Instant::now();
-    let mut posting: Option<JoinHandle<Option<String>>> = None;
-    let mut sweeping: Option<JoinHandle<Said>> = None;
+    let mut looking: Option<JoinHandle<Said>> = None;
     let mut next = Instant::now();
     let mut last_request: Option<Instant> = None;
     let mut asking = None;
@@ -1514,17 +1514,12 @@ fn serve(
         }
         // While the vault is away too: a post due then is held with why.
         if Instant::now() >= next_scheduled {
-            if posting.as_ref().is_none_or(JoinHandle::is_finished) {
-                let said = posting.take().and_then(|p| p.join().ok());
+            if looking.as_ref().is_none_or(JoinHandle::is_finished) {
+                let said = looking.take().and_then(|l| l.join().ok());
                 let said = said.unwrap_or_default();
-                posting = Some(post_scheduled(dirs, &vault.root, clock.clone(), said));
+                looking = Some(look_in_rooms(dirs, &vault.root, clock.clone(), said));
             }
             next_scheduled = Instant::now() + scheduled_every;
-            if !away && sweeping.as_ref().is_none_or(JoinHandle::is_finished) {
-                let said = sweeping.take().and_then(|s| s.join().ok());
-                let said = said.unwrap_or_default();
-                sweeping = Some(sweep_answers(dirs, &vault.root, clock.clone(), said));
-            }
         }
         if last_slips.is_none_or(|t: Instant| t.elapsed() >= slips_every)
             && slipping.as_ref().is_none_or(JoinHandle::is_finished)
@@ -1916,56 +1911,47 @@ fn recheck(
     })
 }
 
-/// One look for held room posts that are due, beside the daemon's loop: under a room guard it
-/// reads the client records, which no save should wait on. What failed as a whole is said once and
-/// returned; a post that fails is said by `scheduled::fire` itself.
-fn post_scheduled(
-    dirs: &Dirs,
-    root: &Path,
-    clock: Arc<dyn Clock>,
-    said: Option<String>,
-) -> JoinHandle<Option<String>> {
-    let (dirs, root) = (dirs.clone(), root.to_path_buf());
-    std::thread::spawn(move || {
-        brain_platform::fs::wait_at_gate("BRAIN_TEST_POSTING_GATE");
-        let fired = Config::load(&dirs).and_then(|config| {
-            scheduled::fire(
-                &dirs.data,
-                &root,
-                &config,
-                clock.now(),
-                &jiff::tz::TimeZone::system(),
-            )
-        });
-        match fired {
-            Ok(0) => None,
-            Ok(n) => {
-                eprintln!("scheduled posts: {n} posted");
-                None
-            }
-            Err(e) => {
-                let why = Some(format!("scheduled posts: {e:#}"));
-                if why != said {
-                    eprintln!("{}", terminal(why.as_deref().unwrap_or_default()));
-                }
-                why
-            }
+/// One look for held room posts that are due. What failed as a whole is returned, to be said once;
+/// a post that fails is said by `scheduled::fire` itself.
+fn post_scheduled(dirs: &Dirs, root: &Path, clock: &dyn Clock) -> Option<String> {
+    brain_platform::fs::wait_at_gate("BRAIN_TEST_POSTING_GATE");
+    let fired = Config::load(dirs).and_then(|config| {
+        scheduled::fire(
+            &dirs.data,
+            root,
+            &config,
+            clock.now(),
+            &jiff::tz::TimeZone::system(),
+        )
+    });
+    match fired {
+        Ok(0) => None,
+        Ok(n) => {
+            eprintln!("scheduled posts: {n} posted");
+            None
         }
-    })
+        Err(e) => Some(format!("scheduled posts: {e:#}")),
+    }
 }
 
-/// What the sweeps for answers have said, so what stays wrong is said once.
+/// What the looks in rooms have said, so what stays wrong is said once.
 #[derive(Default)]
 struct Said {
     /// Each node whose close was refused, and the state it was then in.
     refused: HashMap<String, String>,
     /// What the last sweep could not read.
     unread: HashSet<String>,
+    /// Why the held posts could not be looked at.
+    unposted: Option<String>,
+    /// Each wake that could not be posted, or written down, and why.
+    owed: HashMap<String, String>,
 }
 
-/// Closes each node whose answer is posted, beside the daemon's loop: it reads every room a node
-/// waits in, which no save should wait on.
-fn sweep_answers(
+/// Closes each node whose answer is posted, then posts the held posts that are due, then what each
+/// owner is owed, beside the daemon's loop: it reads every room a node waits in, and under a room
+/// guard the client records, which no save should wait on. In that order, so nothing is asked again
+/// that was answered while no daemon ran.
+fn look_in_rooms(
     dirs: &Dirs,
     root: &Path,
     clock: Arc<dyn Clock>,
@@ -1973,18 +1959,93 @@ fn sweep_answers(
 ) -> JoinHandle<Said> {
     let (dirs, root) = (dirs.clone(), root.to_path_buf());
     std::thread::spawn(move || {
-        let unread = match close_answered(&dirs, &root, &*clock, &mut said.refused) {
-            Ok(unread) => unread,
-            // A folder that is away is waited for, and said once, by the loop.
-            Err(_) if !is_folder(&root) => return said,
-            Err(e) => [format!("{e:#}")].into(),
-        };
-        for why in unread.difference(&said.unread) {
-            eprintln!("{}", terminal(&format!("answers: {why}")));
+        let swept =
+            is_folder(&root).then(|| close_answered(&dirs, &root, &*clock, &mut said.refused));
+        // A folder that is away, or went meanwhile, is waited for, and said once, by the loop.
+        if let Some(swept) = swept
+            && is_folder(&root)
+        {
+            let unread = swept.unwrap_or_else(|e| [format!("{e:#}")].into());
+            for why in unread.difference(&said.unread) {
+                eprintln!("{}", terminal(&format!("answers: {why}")));
+            }
+            said.unread = unread;
         }
-        said.unread = unread;
+        let unposted = post_scheduled(&dirs, &root, &*clock);
+        if let Some(why) = &unposted
+            && unposted != said.unposted
+        {
+            eprintln!("{}", terminal(why));
+        }
+        said.unposted = unposted;
+        // Of a graph that cannot be opened the sweep has said why.
+        if is_folder(&root)
+            && let Ok(work) = work_cmd::graph_of(&dirs, Some(&root))
+        {
+            let owed = post_wakes(&dirs, &root, &*clock, &work)
+                .unwrap_or_else(|e| [(String::new(), format!("{e:#}"))].into());
+            for (wake, why) in &owed {
+                if said.owed.get(wake) != Some(why) {
+                    eprintln!("{}", terminal(&format!("wakes: {why}")));
+                }
+            }
+            said.owed = owed;
+        }
         said
     })
+}
+
+/// Tells each node's owner what became of its blocker, one post for each wake owed; gives each
+/// that could not be posted, with why. That one stays owed and stops no other. This is the one
+/// place a wake is posted, so one written with no daemon running waits here, and one posted by a
+/// daemon that died before it said so is found in its room and not posted again.
+fn post_wakes(
+    dirs: &Dirs,
+    root: &Path,
+    clock: &dyn Clock,
+    work: &Work,
+) -> anyhow::Result<HashMap<String, String>> {
+    let now = clock.now();
+    let mut failed: HashMap<_, _> = wakes::look(work, now.as_millisecond())?
+        .into_iter()
+        .map(|(node, why)| {
+            let said = format!("the owner of {node} is not told of its blocker: {why}");
+            (node, said)
+        })
+        .collect();
+    let mut config = None;
+    let mut after = String::new();
+    while let Some(wake) = wakes::next(work, &after)? {
+        after.clone_from(&wake.id);
+        // To the second, as a post's time is, or its room would seem not to hold it.
+        let at = jiff::Timestamp::from_second(wake.at_ms.div_euclid(1000))?;
+        // A clock set back: a post made now would be dated before it was owed, and not found.
+        if at > now {
+            continue;
+        }
+        // No try can post it, so it is said of its node and left.
+        if wake.room.is_empty() {
+            let said = format!(
+                "the owner of {} is not told of its blocker: it was blocked by an earlier release, \
+                 which kept no room, or its room holds a listed name",
+                wake.node
+            );
+            failed.insert(wake.id, said);
+            continue;
+        }
+        let config = match &mut config {
+            Some(config) => config,
+            none => none.insert(Config::load(dirs)?),
+        };
+        match scheduled::post_owed(&dirs.data, root, config, now, &wake, at) {
+            Ok(()) => set_wake_posted(work.conn(), &wake.id, now.as_millisecond())?,
+            Err(why) => {
+                let said = format!("{} is not posted, and is tried again: {why}", wake.id);
+                failed.insert(wake.id, said);
+            }
+        }
+    }
+    Ok(failed)
 }
 
 /// One sweep; gives each room and post that could not be read, with why.

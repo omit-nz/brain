@@ -110,7 +110,8 @@ impl Work {
         &self.vault
     }
 
-    /// To read from, and to note or let go of a held follow-up's post. No verb takes it.
+    /// To read from, to note or let go of a held follow-up's post, and to note a wake's. No verb
+    /// takes it.
     pub fn conn(&self) -> &Connection {
         &self.conn
     }

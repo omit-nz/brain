@@ -1,7 +1,7 @@
 the daemon stays up when its start on an older folder fails
 brain doctor
 port from 0.14: brain uninstall
-port from 0.14: the work graph's posts to an owner when a blocker ends or a date passes
+port from 0.14: the work graph's posts to an owner when a date passes
 port from 0.14: a room post says how it was written, and an agent's closes a node as an agent does
 port from 0.14: a room_leave heard while the watch is set again
 a mend to how the new copy is made

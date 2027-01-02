@@ -815,6 +815,47 @@ fn an_answer_cancels_the_nudge_of_the_step_it_releases() {
     assert_eq!(g.state(&id), "active");
 }
 
+/// The answer came and the nudge fell due while no daemon ran. The first look settles the node before
+/// it posts anything, so nothing already answered is asked again.
+#[test]
+fn an_answer_found_at_start_takes_back_a_nudge_already_due() {
+    let h = home();
+    let mut g = graph_of(&h);
+    let id = step(&mut g.work, "sam", "print the menu");
+    let v = version(g.conn(), &id);
+    verbs::start(&mut g.work, me(), NOW, &id, v, Claim::default()).unwrap();
+    let decision = g.waiting("choose the cover");
+    let v = version(g.conn(), &id).to_string();
+    // Due half a minute before the daemon starts.
+    let mut args = vec!["--now", POSTED, "work", "block", &id, "--version", &v];
+    args.extend(["--class", "owner_decision", "--by", &decision]);
+    args.extend([
+        "--follow-up",
+        "2026-01-05T08:00:30Z",
+        "--follow-up-room",
+        ROOM,
+    ]);
+    h.run(&args);
+    let held = || {
+        fs::read_dir(data(&h).join("room-scheduled"))
+            .unwrap()
+            .count()
+    };
+    assert_eq!(held(), 1);
+    answer_in(&h, ROOM, &decision);
+    let d = Daemon::start_at(&h, DAEMON, &[EVERY]);
+    wait_done(&mut g, &decision, &d);
+    until("the nudge taken back", || held() == 0, || d.stderr());
+    witness(&h, &mut g, &d);
+    assert_eq!(g.state(&id), "active");
+    let posts = fs::read_dir(h.vault.path().join("rooms").join(ROOM)).unwrap();
+    let asked = posts
+        .map(|p| fs::read_to_string(p.unwrap().path()).unwrap())
+        .filter(|p| p.contains("ask again about"))
+        .count();
+    assert_eq!(asked, 0, "{}", d.stderr());
+}
+
 /// Blocks a step of Sam's from the command line, to ask again in `ROOM` before the daemon's time;
 /// the step.
 fn nudged(h: &Home, g: &mut Graph) -> String {

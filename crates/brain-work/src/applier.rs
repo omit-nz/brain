@@ -6,7 +6,8 @@ use rusqlite::{Connection, ErrorCode, OptionalExtension, Transaction, params};
 use serde_json::Value;
 use uuid::Uuid;
 
-use crate::store::Names;
+use crate::store::{Names, Work};
+use crate::wakes;
 
 /// The `record_kind` of a node.
 pub(crate) const KIND: &str = "work";
@@ -415,6 +416,30 @@ impl Applier for WorkApplier<'_> {
                 ],
             )?;
         }
+        // Only a node its blocker's `done` sets free: whoever unblocks one by hand knows it is.
+        if batch.undoes.is_none()
+            && change.verb == "done"
+            && before["state"] == "blocked"
+            && after["state"] == "active"
+        {
+            let room = before["follow_up_room"].as_str().unwrap_or_default();
+            // One listed since the block is not written again. The node is free all the same, and a
+            // wake with no room is said and not posted.
+            let room = self.names.refuse(&[room]).map_or("", |()| room);
+            tx.execute(
+                "INSERT INTO work_wakes(id, node, blocker, kind, room, vault, at, batch)
+                 VALUES (?1, ?2, ?3, 'done', ?4, ?5, ?6, ?7)",
+                params![
+                    Uuid::now_v7().to_string(),
+                    id,
+                    before["blocker_ref"].as_str(),
+                    room,
+                    before["follow_up_vault"].as_str().unwrap_or_default(),
+                    self.now_ms,
+                    batch.id.0,
+                ],
+            )?;
+        }
         self.left
             .push((id.clone(), change.after.is_some().then_some(version)));
         Ok(())
@@ -531,6 +556,49 @@ pub fn set_follow_up_post(
             current: read(conn, id)?,
         });
     }
+    Ok(())
+}
+
+/// Writes down each wake `wakes` finds owed at `now_ms`, and lets go of each owed one that no
+/// longer holds. Neither is a change to a node. Gives each node whose wake may not be written, as
+/// its room holds a listed name, with why. It takes no write lock when there is nothing to write.
+/// One written as its node moves on no longer holds, so it is not posted and goes at the next look.
+pub(crate) fn owe(work: &Work, now_ms: i64) -> rusqlite::Result<Vec<(String, String)>> {
+    let conn = &work.conn;
+    let mut refused = Vec::new();
+    for owed in wakes::unwritten(conn)? {
+        if let Err(why) = work.names.refuse(&[&owed.room]) {
+            refused.push((owed.node, format!("{why:#}")));
+            continue;
+        }
+        conn.execute(
+            "INSERT INTO work_wakes(id, node, blocker, kind, room, vault, at, passed)
+             VALUES (?1, ?2, ?3, 'dropped', ?4, ?5, ?6, ?7) ON CONFLICT DO NOTHING",
+            params![
+                Uuid::now_v7().to_string(),
+                owed.node,
+                owed.blocker,
+                owed.room,
+                owed.vault,
+                now_ms,
+                owed.passed,
+            ],
+        )?;
+    }
+    let stale = wakes::stale_sql();
+    if conn.prepare(&stale)?.exists([])? {
+        // Judged again as it is deleted: an undo may have made it hold meanwhile.
+        conn.execute(&format!("DELETE FROM work_wakes WHERE id IN ({stale})"), [])?;
+    }
+    Ok(refused)
+}
+
+/// Records that the post of the wake `id` is made.
+pub fn set_wake_posted(conn: &Connection, id: &str, now_ms: i64) -> rusqlite::Result<()> {
+    conn.execute(
+        "UPDATE work_wakes SET posted_at = ?2 WHERE id = ?1",
+        params![id, now_ms],
+    )?;
     Ok(())
 }
 

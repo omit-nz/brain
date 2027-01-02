@@ -98,6 +98,7 @@ mod tests {
                 slip_of: None,
                 kind,
                 scheduled_id: None,
+                only_tells: false,
                 supersedes: None,
             }),
         }

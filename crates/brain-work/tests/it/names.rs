@@ -5,7 +5,7 @@
 use brain_index::records::{WriteError, Writer};
 use brain_work::clears::{RoomPost, RoomPosts, sweep};
 use brain_work::verbs::{self, Blocker, Claim, FollowUp, Outcome};
-use brain_work::{Names, Work};
+use brain_work::{Names, Work, wakes};
 use tempfile::TempDir;
 
 const NOW: i64 = 1_800_000_000_000;
@@ -63,6 +63,7 @@ fn active(work: &mut Work) -> String {
 fn rows(work: &Work) -> i64 {
     let sql = "SELECT (SELECT count(*) FROM work_nodes) + (SELECT count(*) FROM work_edges)
                     + (SELECT count(*) FROM work_moves) + (SELECT count(*) FROM work_clears)
+                    + (SELECT count(*) FROM work_wakes)
                     + (SELECT count(*) FROM batches) + (SELECT count(*) FROM changes)
                     + (SELECT total(version) FROM work_nodes)";
     work.conn()
@@ -332,6 +333,40 @@ fn a_listed_name_is_not_put_back_or_moved_to_another_field() {
     };
     let changed = verbs::lock(&mut work, me(), NOW, &blocker, v + 1, clean, "the samples").unwrap();
     refuses(&mut work, |w| verbs::undo(w, me(), NOW, &changed.batch));
+}
+
+/// A step blocked on a node, to ask again in a room listed since.
+fn waiting_in_a_room_listed_since() -> (TempDir, Work, String, String) {
+    let data = crate::data();
+    let mut before = crate::open(data.path()).unwrap();
+    let (step, by) = (active(&mut before), active(&mut before));
+    block(&mut before, &step, "dependency", &by, LISTED).unwrap();
+    let work = Work::open_in(data.path(), Box::new(List)).unwrap();
+    (data, work, step, by)
+}
+
+#[test]
+fn a_done_blocker_frees_its_node_and_does_not_write_a_room_listed_since() {
+    let (_data, mut work, step, by) = waiting_in_a_room_listed_since();
+    let v = at(&work, &by).1;
+    verbs::done(&mut work, me(), NOW, &by, v, "hand:s1").unwrap();
+    let sql = "SELECT n.state, w.room FROM work_wakes w JOIN work_nodes n ON n.id = w.node
+                WHERE n.id = ?1";
+    let owed: (String, String) = (work.conn())
+        .query_row(sql, [&step], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap();
+    assert_eq!(owed, ("active".into(), String::new()));
+}
+
+#[test]
+fn a_wake_of_a_dropped_blocker_is_not_written_to_a_listed_room() {
+    let (_data, mut work, step, by) = waiting_in_a_room_listed_since();
+    let v = at(&work, &by).1;
+    verbs::drop_node(&mut work, me(), NOW, &by, v).unwrap();
+    let before = rows(&work);
+    let refused = wakes::look(&work, NOW + 2).unwrap();
+    assert_eq!(refused, [(step, WHY.to_string())]);
+    assert_eq!(rows(&work), before);
 }
 
 /// Even a verb that sets no word: the list is asked of every write.

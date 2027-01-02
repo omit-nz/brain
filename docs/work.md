@@ -69,6 +69,18 @@ An `undo` that blocks a node again holds its post again, in the room it was bloc
 when it cannot: the time to ask is past, the node was blocked in another vault, or no room was kept.
 When `open` says the follow-up is not scheduled, `unblock` and `block` again to be asked.
 
+When the blocking node is finished, by `done` or by an answer, the owner of yours gets one post in
+the follow-up room: `For sam: work:<yours> is free because work:<the blocker> is done.` The follow-up
+is taken back. When the blocker is dropped, the owner gets one post that says so, and yours stays
+blocked with its follow-up. These posts ask nothing, so they are never listed as unanswered.
+
+The daemon makes these posts, within about 30 seconds. With none running, each is kept and posted
+when one next starts. One that cannot be posted, such as in a room that cannot be written, is said
+once in the daemon's log and tried again at each look. So is one that holds a listed name. A post
+that is no longer true when the daemon looks, because of an `undo` or because your node has moved
+on, is not made. A post waits for the vault its room is in, as a held post does. A node blocked
+before rooms were kept has none to post in, and the log says so once.
+
 A `blocked` node is unblocked before `done`. `done` is refused while an open node leads into the
 node: finish or drop each of those, `unblock` a blocker's edge, or undo the change that added the
 edge.

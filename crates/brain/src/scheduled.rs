@@ -10,6 +10,7 @@ use anyhow::Context;
 use brain_note::{COPY_OF, SUPERSEDES, Vault, mark};
 use brain_platform::fs::{Lock, Privacy, create_dir_private, create_new, is_folder, write_atomic};
 use brain_work::Names;
+use brain_work::wakes::Wake;
 use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
@@ -34,6 +35,8 @@ pub(crate) const LATE_AFTER: SignedDuration = SignedDuration::from_mins(5);
 pub(crate) const SCHEDULED_FOR: &str = "scheduled_for";
 pub(crate) const SCHEDULED_ID: &str = "scheduled_id";
 pub(crate) const LATE: &str = "late";
+/// On a post that only tells, so nobody owes it an answer: "no".
+pub(crate) const NEEDS_ANSWER: &str = "needs_answer";
 
 /// A held post, as its file holds it.
 #[derive(Serialize, Deserialize)]
@@ -328,9 +331,9 @@ pub(crate) fn fire(
         if held.at > now {
             continue;
         }
-        match post_one(data, vault_root, config, now, tz, &held) {
-            Ok(true) => posted += 1,
-            Ok(false) => {}
+        match post_one(data, vault_root, config, now, tz, &held, Why::Held) {
+            Ok(Look::Posted) => posted += 1,
+            Ok(Look::Made | Look::Waits(_)) => {}
             Err(why) if held.error.as_deref() != Some(why.as_str()) => {
                 eprintln!(
                     "{}",
@@ -370,8 +373,25 @@ fn made_in(vault: &Vault, room: &str, held: &Held, copy: bool) -> anyhow::Result
         }))
 }
 
-/// Posts one due post: its copies first, then the original. True when it was posted now; false
-/// when it waits for another vault, or was already posted and only its file was left.
+/// What a due post is made for.
+#[derive(Clone, Copy, PartialEq)]
+enum Why {
+    /// It was held for its time.
+    Held,
+    /// The work graph tells of something, and asks nothing.
+    Tells,
+}
+
+/// What came of a due post.
+enum Look {
+    Posted,
+    /// It was made before, and at most its file was left.
+    Made,
+    /// The vault it is for is this one, and not the one served.
+    Waits(Uuid),
+}
+
+/// Posts one due post: its copies first, then the original.
 fn post_one(
     data: &Path,
     vault_root: &Path,
@@ -379,14 +399,15 @@ fn post_one(
     now: Timestamp,
     tz: &TimeZone,
     held: &Held,
-) -> Result<bool, String> {
+    why: Why,
+) -> Result<Look, String> {
     // Before anything is written under it: a folder moved away must stay away.
     if !is_folder(vault_root) {
         return Err("the vault is missing".to_string());
     }
     match mark::read(vault_root) {
         Ok(Some(m)) if m.id == held.vault => {}
-        Ok(Some(_)) => return Ok(false),
+        Ok(Some(_)) => return Ok(Look::Waits(held.vault)),
         Ok(None) => return Err(format!("the vault has no .brain; {RESTART}")),
         Err(e) => return Err(format!("the vault's .brain cannot be read: {e}")),
     }
@@ -398,16 +419,22 @@ fn post_one(
     if made_in(&vault, &held.room, held, false).map_err(|e| format!("{e:#}"))? {
         // A kill or a failed remove after the post was made: it is not made again.
         brain_platform::fs::remove(&file).map_err(|e| format!("removing its file: {e}"))?;
-        return Ok(false);
+        return Ok(Look::Made);
     }
-    if held.author == work_cmd::AUTHOR && !work_cmd::still_asks(data, &held.id.to_string()) {
+    if why == Why::Held
+        && held.author == work_cmd::AUTHOR
+        && !work_cmd::still_asks(data, &held.id.to_string())
+    {
         return Err("no blocked node waits for it".to_string());
     }
     let title = held.title.as_deref();
     refuse_listed(&config.guard, &held.room, &held.author, &held.text, title)
         .map_err(|e| format!("{e:#}"))?;
     let late = now.duration_since(held.at) > LATE_AFTER;
-    let (text, keys) = draft(held, late, tz);
+    let (text, mut keys) = draft(held, late, tz);
+    if why == Why::Tells {
+        keys.push((NEEDS_ANSWER, "no".to_string()));
+    }
     let author = format!("{}{SUFFIX}", held.author);
     let id = held.id.to_string();
     let own: Vec<(&str, &str)> = keys.iter().map(|(k, v)| (*k, v.as_str())).collect();
@@ -500,7 +527,51 @@ fn post_one(
         let said = format!("scheduled post {}: {}", held.id, missed.join("; "));
         eprintln!("{}", terminal(&said));
     }
-    Ok(true)
+    Ok(Look::Posted)
+}
+
+/// Posts `wake` now, as a held post due at `at` is posted, with every check and copy of one, but no
+/// file: that it is owed is the caller's to keep, who calls again until this is no error. Its id
+/// is the post's, so one already made is not made again, and is no error.
+pub(crate) fn post_owed(
+    data: &Path,
+    vault_root: &Path,
+    config: &Config,
+    now: Timestamp,
+    wake: &Wake,
+    at: Timestamp,
+) -> Result<(), String> {
+    let vault = match wake.vault.as_str() {
+        // Not known when it was owed: the one served.
+        "" => match mark::read(vault_root) {
+            Ok(Some(m)) => m.id,
+            Ok(None) => return Err(format!("the vault has no .brain; {RESTART}")),
+            Err(e) => return Err(format!("the vault's .brain cannot be read: {e}")),
+        },
+        id => id.parse().map_err(|e| format!("its vault is no id: {e}"))?,
+    };
+    let held = Held {
+        id: (wake.id.parse()).map_err(|e| format!("its id is no post's: {e}"))?,
+        room: wake.room.clone(),
+        author: work_cmd::AUTHOR.to_string(),
+        title: None,
+        text: wake.text.clone(),
+        kind: None,
+        replaces: None,
+        at,
+        session: None,
+        vault,
+        // Not known, so a room that is not there is made, as any post makes one.
+        room_existed: false,
+        error: None,
+    };
+    let _look =
+        Lock::acquire(&data.join(LOCK)).map_err(|e| format!("taking the held posts' lock: {e}"))?;
+    let tz = TimeZone::system();
+    match post_one(data, vault_root, config, now, &tz, &held, Why::Tells)? {
+        Look::Posted | Look::Made => Ok(()),
+        Look::Waits(vault) => Err(format!("it waits for vault {vault}")),
+    }
 }
 
 /// Takes back the held post `id` before it is posted. `id` is a held file's name, with or without

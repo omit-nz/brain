@@ -9,7 +9,7 @@ use brain_index::records::{BatchId, Writer};
 use brain_index::upgrade::{ExtraFold, ready_with};
 use brain_note::Vault;
 use brain_work::verbs::{self, Claim};
-use brain_work::{BRAIN_WORK_MIGRATIONS, LEGACY};
+use brain_work::{BRAIN_WORK_MIGRATIONS, LEGACY, wakes};
 use rusqlite::Connection;
 use tempfile::TempDir;
 
@@ -513,4 +513,20 @@ fn a_date_0_14_1_told_is_not_told_again() {
         .unwrap();
     let never_told = "0194f000-0000-7000-8000-000000000002".to_string();
     assert_eq!(untold, [(never_told, 1_800_000_000_000)]);
+}
+
+/// The graph holds a wake 0.14.1 posted, and one of a passed date it had yet to post.
+#[test]
+fn a_wake_0_14_1_wrote_is_neither_told_nor_let_go() {
+    let f = Folder::new();
+    drop(f.released());
+    f.start().unwrap();
+    let held = rows(&f.open(files::BRAIN), "work_wakes");
+    assert_eq!(held.len(), 2);
+
+    let work = crate::open(f.data.path()).unwrap();
+    assert_eq!(wakes::look(&work, i64::MAX).unwrap(), []);
+    assert_eq!(wakes::next(&work, "").unwrap(), None);
+
+    assert_eq!(rows(work.conn(), "work_wakes"), held);
 }
