@@ -1681,7 +1681,7 @@ const RELEASED: &[(&str, &[&str])] = &[
     ("verdicts", &[]),
 ];
 
-/// The steps of the files brain 0.9.0 kept apart, which `LEGACY_*` constants keep to bring such a
+/// The steps of the files an earlier brain kept apart, which `LEGACY_*` constants keep to bring such a
 /// file up to date before it is folded: exactly these, never more.
 const LEGACY_RELEASED: &[(&str, &[&str])] = &[
     (
@@ -1697,6 +1697,17 @@ const LEGACY_RELEASED: &[(&str, &[&str])] = &[
     ("sessions", &["0001_sessions", "0002_typed"]),
     ("hours", &["0001_hours"]),
     ("verdicts", &["0001_verdicts"]),
+    (
+        "work",
+        &[
+            "0001_meta",
+            "0002_batches",
+            "0003_work",
+            "0004_wakes",
+            "0005_late",
+            "0006_waits",
+        ],
+    ),
 ];
 
 /// A `Migrations { namespace: "..", steps }` written out in a source.
@@ -2157,6 +2168,7 @@ fn the_migration_scan_catches_a_renamed_moved_or_mismatched_step() {
         ("crates/brain-index/src/sessions.rs", "SESSIONS", "sessions"),
         ("crates/brain-hours/src/store.rs", "HOURS", "hours"),
         ("crates/brain-reflex/src/store.rs", "VERDICTS", "verdicts"),
+        ("crates/brain-work/src/store.rs", "WORK", "work"),
     ] {
         let mut all = repo_sources();
         let file = all.iter_mut().find(|s| s.path == path).unwrap();

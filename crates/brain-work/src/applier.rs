@@ -36,6 +36,7 @@ pub(crate) fn read(conn: &Connection, id: &str) -> rusqlite::Result<Option<Recor
                     'done_check', n.done_check, 'waits_on_text', n.waits_on,
                     'blocker_class', n.blocker_class,
                     'blocker_ref', n.blocker_ref, 'follow_up_at', n.follow_up_at,
+                    'follow_up_room', n.follow_up_room, 'follow_up_vault', n.follow_up_vault,
                     'created_at', n.created_at,
                     'waits_on', json((SELECT json_object('room', c.room, 'author', c.author,
                                                          'since', c.since)
@@ -69,6 +70,8 @@ pub(crate) fn move_to(node: &mut Value, state: &str) {
         node["blocker_class"] = Value::Null;
         node["blocker_ref"] = "".into();
         node["follow_up_at"] = Value::Null;
+        node["follow_up_room"] = "".into();
+        node["follow_up_vault"] = "".into();
     }
     if state != "locked" {
         node["waits_on_text"] = "".into();
@@ -235,7 +238,14 @@ impl Applier for WorkApplier {
                 [edge["id"].as_str()],
             )?;
         }
+        if change.after.is_none() {
+            tx.execute("DELETE FROM work_late WHERE node = ?1", [id])?;
+        }
         if let Some(BatchId(undone)) = &batch.undoes {
+            tx.execute(
+                "DELETE FROM work_wakes WHERE node = ?1 AND batch = ?2",
+                [id, undone],
+            )?;
             tx.execute(
                 "DELETE FROM work_moves WHERE node = ?1 AND batch = ?2",
                 [id, undone],
@@ -266,6 +276,8 @@ impl Applier for WorkApplier {
                         blocker_class = ?3 ->> 'blocker_class',
                         blocker_ref = ?3 ->> 'blocker_ref',
                         follow_up_at = ?3 ->> 'follow_up_at',
+                        follow_up_room = coalesce(?3 ->> 'follow_up_room', ''),
+                        follow_up_vault = coalesce(?3 ->> 'follow_up_vault', ''),
                         follow_up_post = iif(state = 'blocked' AND ?3 ->> 'state' = 'blocked',
                                              follow_up_post, ''),
                         version = version + 1

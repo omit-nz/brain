@@ -214,7 +214,10 @@ fn of(file: &str) -> Legacy<'static> {
 }
 
 fn run_at(data: &Path) -> anyhow::Result<Held> {
-    fold::truth(data, now(), &brain(), &legacy())
+    // With the work graph, as the binary folds it: a folder with no `work.db` reads the same.
+    let brain = [&brain()[..], &[BRAIN_WORK]].concat();
+    let legacy = [&legacy()[..], &[WORK]].concat();
+    fold::truth(data, now(), &brain, &legacy)
 }
 
 /// A run, and the day it wrote, the clock read once as `Fixture::pass_on` reads it.
@@ -302,11 +305,12 @@ fn folded(f: &Fixture) -> Vec<String> {
     )
 }
 
-const ALL_FOLDED: [&str; 4] = [
+const ALL_FOLDED: [&str; 5] = [
     "folded:activity.db",
     "folded:hours.db",
     "folded:store.db",
     "folded:transcripts.db",
+    "folded:work.db",
 ];
 
 /// The names in `dir`, logs aside, in order.
@@ -2455,9 +2459,10 @@ fn a_stub_read_before_the_upgrade_finished_is_a_lost_brain_db() {
 // The stubs: what a release before `brain.db` finds under its names once they are folded.
 
 /// Every name such a release kept a database under.
-const NAMES: [&str; 6] = [
+const NAMES: [&str; 7] = [
     "store.db",
     "hours.db",
+    "work.db",
     "transcripts.db",
     "activity.db",
     "verdicts.db",
@@ -2471,6 +2476,72 @@ const LEGACY_VERDICTS: &db::Migrations = &db::Migrations {
         "0001_verdicts",
         include_str!("../../../brain-reflex/migrations/0001_verdicts.sql"),
     )],
+};
+// Nor on brain-work.
+const LEGACY_WORK: &db::Migrations = &db::Migrations {
+    namespace: "work",
+    steps: &[
+        (
+            "0001_meta",
+            include_str!("../../../brain-work/migrations/0001_meta.sql"),
+        ),
+        (
+            "0002_batches",
+            include_str!("../../../brain-work/migrations/0002_batches.sql"),
+        ),
+        (
+            "0003_work",
+            include_str!("../../../brain-work/migrations/0003_work.sql"),
+        ),
+        (
+            "0004_wakes",
+            include_str!("../../../brain-work/migrations/0004_wakes.sql"),
+        ),
+        (
+            "0005_late",
+            include_str!("../../../brain-work/migrations/0005_late.sql"),
+        ),
+        (
+            "0006_waits",
+            include_str!("../../../brain-work/migrations/0006_waits.sql"),
+        ),
+    ],
+};
+const BRAIN_WORK: &db::Migrations = &db::Migrations {
+    namespace: "work",
+    steps: &[
+        (
+            "0001_work",
+            include_str!("../../../brain-work/migrations/brain_work/0001_work.sql"),
+        ),
+        (
+            "0002_waits",
+            include_str!("../../../brain-work/migrations/brain_work/0002_waits.sql"),
+        ),
+        (
+            "0003_wakes_late",
+            include_str!("../../../brain-work/migrations/brain_work/0003_wakes_late.sql"),
+        ),
+    ],
+};
+const WORK: Legacy<'static> = Legacy {
+    file: files::WORK,
+    steps: LEGACY_WORK,
+    copies: Some(files::WORK_COPIES),
+    made: None,
+    tables: &[
+        ("meta", "meta"),
+        ("batches", "batches"),
+        ("changes", "changes"),
+        ("work_pools", "work_pools"),
+        ("work_nodes", "work_nodes"),
+        ("work_edges", "work_edges"),
+        ("work_moves", "work_moves"),
+        ("work_clears", "work_clears"),
+        ("work_wakes", "work_wakes"),
+        ("work_late_posts", "work_late_posts"),
+        ("work_late", "work_late"),
+    ],
 };
 const CACHE_VERDICTS: &db::Migrations = &db::Migrations {
     namespace: "verdicts",
@@ -2612,6 +2683,15 @@ fn said(c: &Connection, uuid: &str, session: &str, cwd: &str, text: &str) {
 /// Each name's database as an old release left it, with rows in every table it has.
 fn everything_old(f: &Fixture) {
     all_old(f);
+    let work = db::open(
+        &f.data.path().join(files::WORK),
+        LEGACY_WORK,
+        db::Durability::Full,
+    )
+    .unwrap();
+    work.execute_batch("INSERT INTO work_nodes(id, title, created_at) VALUES ('w1', 'a node', 1)")
+        .unwrap();
+    drop(work);
     let transcripts = open(&f.data.path().join("transcripts.db"));
     said(&transcripts, "u1", "s1", "/work/a", "the quokka said once");
     drop(transcripts);
@@ -3375,61 +3455,71 @@ fn retire_child() {
     retired(Path::new(&data)).unwrap();
 }
 
-#[test]
-fn a_fold_cut_anywhere_leaves_each_file_original_or_stub_with_its_copy() {
+/// A fold cut at `point` leaves each file as it was, or a stub with its copy, and the next run
+/// finishes it.
+fn cut_while_stubbing(point: &str) {
     // One name has no file, so its stub is built aside.
     let setup = |f: &Fixture| {
         everything_old(f);
         remove_db(&f.data.path().join("activity.db"));
     };
-    let points = NAMES
+    let f = Fixture::new();
+    setup(&f);
+    beside(&f);
+    let was: Vec<Option<Vec<String>>> = NAMES
         .iter()
-        .flat_map(|n| [format!("stub:{n}"), format!("stubbed:{n}")])
-        .chain(["stubs-done".to_string()]);
-    for point in points {
-        let f = Fixture::new();
-        setup(&f);
-        beside(&f);
-        let was: Vec<Option<Vec<String>>> = NAMES
-            .iter()
-            .map(|n| {
-                let path = f.data.path().join(n);
-                path.exists().then(|| everything(&path))
-            })
-            .collect();
+        .map(|n| {
+            let path = f.data.path().join(n);
+            path.exists().then(|| everything(&path))
+        })
+        .collect();
 
-        cut_at(&f, "retire_child", &point);
+    cut_at(&f, "retire_child", point);
 
-        for (name, was) in NAMES.iter().zip(&was) {
-            let path = f.data.path().join(name);
-            match was {
-                None => assert!(!path.exists() || is_stub(&path), "{point}: {name}"),
-                Some(was) if is_stub(&path) => {
-                    let copy = newest_copy(&f, name).unwrap_or_else(|| panic!("{point}: {name}"));
-                    assert_eq!(&everything(&copy), was, "{point}: {name}");
-                }
-                Some(was) => assert_eq!(&everything(&path), was, "{point}: {name}"),
+    for (name, was) in NAMES.iter().zip(&was) {
+        let path = f.data.path().join(name);
+        match was {
+            None => assert!(!path.exists() || is_stub(&path), "{point}: {name}"),
+            Some(was) if is_stub(&path) => {
+                let copy = newest_copy(&f, name).unwrap_or_else(|| panic!("{point}: {name}"));
+                assert_eq!(&everything(&copy), was, "{point}: {name}");
             }
+            Some(was) => assert_eq!(&everything(&path), was, "{point}: {name}"),
         }
-        if point != "stubs-done" {
-            assert!(f.data.path().join("hours-copies").exists(), "{point}");
-        }
-
-        upgrade_all(&f);
-
-        for name in NAMES {
-            assert!(is_stub(&f.data.path().join(name)), "{point}: {name}");
-        }
-        assert_eq!(folded(&f), ALL_FOLDED, "{point}");
-        assert_eq!(
-            column(&brain_db(&f), "SELECT name FROM clients"),
-            ["Client One"],
-            "{point}"
-        );
-        assert_eq!(notice(&f, "legacy_written"), [""; 0], "{point}");
-        assert!(!f.data.path().join("hours-copies").exists(), "{point}");
-        assert!(!f.data.path().join(files::BRAIN_MADE).exists(), "{point}");
     }
+    if point != "stubs-done" {
+        assert!(f.data.path().join("hours-copies").exists(), "{point}");
+    }
+
+    upgrade_all(&f);
+
+    for name in NAMES {
+        assert!(is_stub(&f.data.path().join(name)), "{point}: {name}");
+    }
+    assert_eq!(folded(&f), ALL_FOLDED, "{point}");
+    assert_eq!(
+        column(&brain_db(&f), "SELECT name FROM clients"),
+        ["Client One"],
+        "{point}"
+    );
+    assert_eq!(notice(&f, "legacy_written"), [""; 0], "{point}");
+    assert!(!f.data.path().join("hours-copies").exists(), "{point}");
+    assert!(!f.data.path().join(files::BRAIN_MADE).exists(), "{point}");
+}
+
+#[test]
+fn a_fold_cut_before_a_stub_leaves_each_file_original_or_stub_with_its_copy() {
+    for name in NAMES {
+        cut_while_stubbing(&format!("stub:{name}"));
+    }
+}
+
+#[test]
+fn a_fold_cut_after_a_stub_leaves_each_file_original_or_stub_with_its_copy() {
+    for name in NAMES {
+        cut_while_stubbing(&format!("stubbed:{name}"));
+    }
+    cut_while_stubbing("stubs-done");
 }
 
 // Stage B: `cache.db` from the copies.
@@ -4008,6 +4098,11 @@ fn lost_with_an_archive(files: &[&str]) -> Fixture {
     f
 }
 
+/// The records brain-index and `hours_namespace` fold. `brain-work` holds its own.
+fn folded_here() -> impl Iterator<Item = &'static str> {
+    files::TRUTH.into_iter().filter(|file| *file != files::WORK)
+}
+
 /// What a writer's start gives `brain.db` beside brain-index's own.
 fn hours_namespace() -> [upgrade::ExtraFold<'static>; 1] {
     [upgrade::ExtraFold {
@@ -4021,7 +4116,7 @@ fn hours_namespace() -> [upgrade::ExtraFold<'static>; 1] {
 /// while an archive still holds its rows: a fold that fails leaves none.
 #[test]
 fn a_lost_brain_db_is_not_made_before_its_archive_is_folded() {
-    for file in files::TRUTH {
+    for file in folded_here() {
         let f = lost_with_an_archive(&[file]);
         f.put(
             "a.md",
@@ -4075,7 +4170,7 @@ fn a_lost_brain_db_is_not_made_before_its_archive_is_folded() {
 /// and the start that reads the notes goes on from it.
 #[test]
 fn a_lost_brain_db_is_brought_back_from_its_archive_with_no_notes_folder() {
-    for file in files::TRUTH {
+    for file in folded_here() {
         let f = lost_with_an_archive(&[file, "hours.db"]);
         f.put("a.md", "body\n");
 

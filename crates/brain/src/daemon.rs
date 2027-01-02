@@ -588,7 +588,7 @@ fn record_namespaces() -> [ExtraFold<'static>; 3] {
             Some(brain_hours::LEGACY),
         ),
         namespace(brain_money::BRAIN_MONEY_MIGRATIONS, None),
-        namespace(brain_work::BRAIN_WORK_MIGRATIONS, None),
+        namespace(brain_work::BRAIN_WORK_MIGRATIONS, Some(brain_work::LEGACY)),
     ]
 }
 

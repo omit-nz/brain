@@ -7,16 +7,14 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
-use brain_platform::fs::{copy_private, create_dir_private, remove_any, tighten_private_file};
+use brain_platform::fs::{
+    copy_private, create_dir_private, remove, remove_any, tighten_private_file,
+};
 use rusqlite::{Connection, ErrorCode, OptionalExtension};
 
 use crate::db::beside;
 use crate::fold::{self, Legacy};
 use crate::{copies, db, files};
-
-/// The work graph of a release before `brain.db`, which no upgrade takes yet.
-const WORK: &str = "work.db";
-const WORK_COPIES: &str = "work-copies";
 
 /// The count of steps in a file an upgrade left a stub in.
 const STUB_STEPS: usize = 999;
@@ -78,8 +76,7 @@ impl std::fmt::Display for Refused {
 
 impl std::error::Error for Refused {}
 
-/// What keeps the data folder `data` from being upgraded, by the records `legacy` names and the
-/// work graph. None in a folder with no upgrade ahead of it: one with `brain.db`, or that shows it
+/// What keeps the data folder `data` from being upgraded, by the records `legacy` names. None in a folder with no upgrade ahead of it: one with `brain.db`, or that shows it
 /// had one. An error when a file could not be looked at, which says nothing of what it holds.
 pub fn faults(data: &Path, legacy: &[Legacy<'_>]) -> anyhow::Result<Vec<Fault>> {
     if has_or_had_brain(data) {
@@ -101,7 +98,7 @@ fn of_all(data: &Path, legacy: &[Legacy<'_>]) -> anyhow::Result<Vec<Fault>> {
     for record in legacy {
         found.extend(of_record(data, record)?);
     }
-    found.extend(of_work(data)?);
+    found.extend(of_work_aside(data)?);
     Ok(found)
 }
 
@@ -122,10 +119,9 @@ pub(crate) fn awaits_upgrade(data: &Path) -> anyhow::Result<bool> {
         files::TRUTH
             .iter()
             .chain(&fold::BESIDE)
-            .chain(&[WORK, WORK_COPIES])
             .any(|known| name == known)
     });
-    Ok(named || !copies::set_aside(data, WORK).is_empty())
+    Ok(named || !copies::set_aside(data, files::WORK).is_empty())
 }
 
 /// What a file holds.
@@ -210,56 +206,40 @@ fn gone(data: &Path, record: &Legacy<'_>) -> anyhow::Result<Option<Fault>> {
     Ok(Some(fault))
 }
 
-/// The work graph holds a record once it has a node: in its file, in one set aside where that has
-/// none, or, with no graph there to read, in a daily copy. A copy or a file set aside that cannot
-/// be read may hold one.
-fn of_work(data: &Path) -> anyhow::Result<Vec<Fault>> {
+/// A work graph set aside may hold what the one in its place does not. With no node there to fold,
+/// one that holds a node, or cannot be read, refuses the folder.
+fn of_work_aside(data: &Path) -> anyhow::Result<Vec<Fault>> {
     let mut found = Vec::new();
-    let mut in_copies = 0;
-    match read_any(data, WORK)? {
-        Held::Faulty(fault) => return Ok(vec![fault]),
-        Held::Stub => return Ok(found),
-        Held::Records { conn, .. } => {
-            let rows = nodes(&conn, WORK)?;
-            if rows > 0 {
-                return Ok(vec![not_folded(WORK, rows)]);
-            }
-        }
-        Held::Nothing => {
-            for copy in daily(&data.join(WORK_COPIES))? {
-                let name = format!("{WORK_COPIES}/{copy}");
-                match read_any(data, &name)? {
-                    Held::Records { conn, .. } => in_copies += nodes(&conn, &name)?,
-                    Held::Faulty(fault) => found.push(fault),
-                    Held::Nothing | Held::Stub => {}
-                }
-            }
-        }
+    let aside = copies::set_aside(data, files::WORK);
+    if aside.is_empty() {
+        return Ok(found);
     }
-    if in_copies > 0 {
-        found.push(not_folded(WORK_COPIES, in_copies));
+    match read_any(data, files::WORK)? {
+        // Its own record names what is wrong with it, or it was folded.
+        Held::Faulty(_) | Held::Stub => return Ok(found),
+        Held::Records { conn, .. } if nodes(&conn, files::WORK)? > 0 => return Ok(found),
+        Held::Records { .. } | Held::Nothing => {}
     }
-    for name in copies::set_aside(data, WORK) {
-        let mut fault = match read_any(data, &name)? {
+    for name in aside {
+        let evidence = match read_any(data, &name)? {
             Held::Records { conn, .. } => match nodes(&conn, &name)? {
                 0 => continue,
-                rows => not_folded(&name, rows),
+                rows => format!("set aside with {rows} nodes, which an upgrade does not take"),
             },
-            Held::Faulty(_) => {
-                let evidence = "set aside, and it cannot be read, so it may hold work";
-                Fault::new("work-not-folded", &name, evidence.to_string())
-            }
+            Held::Faulty(_) => "set aside, and it cannot be read, so it may hold work".to_string(),
             Held::Nothing | Held::Stub => continue,
         };
+        let mut fault = Fault::new("work-not-folded", &name, evidence);
         fault.remedy = MOVE_IT_OUT;
         found.push(fault);
     }
     Ok(found)
 }
 
-fn not_folded(place: &str, rows: i64) -> Fault {
-    let evidence = format!("{rows} nodes, which this release cannot take yet");
-    Fault::new("work-not-folded", place, evidence)
+/// Whether the work graph attached to `conn` as `schema` has a node.
+pub(crate) fn holds_nodes(conn: &Connection, schema: &str) -> rusqlite::Result<bool> {
+    let sql = format!("SELECT count(*) > 0 FROM {schema}.work_nodes");
+    conn.query_row(&sql, [], |r| r.get(0))
 }
 
 fn nodes(conn: &Connection, file: &str) -> anyhow::Result<i64> {
@@ -330,6 +310,8 @@ fn rolled_back(data: &Path, path: &Path) -> anyhow::Result<PathBuf> {
     create_dir_private(&dir)?;
     let copy = dir.join(path.file_name().context("a database path has a name")?);
     for end in ["", "-wal", "-journal"] {
+        // The look can read one file twice, and a copy is never written over.
+        remove(&beside(&copy, end))?;
         let from = beside(path, end);
         if from.exists() {
             copy_private(&from, &beside(&copy, end))?;

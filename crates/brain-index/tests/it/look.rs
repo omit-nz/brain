@@ -60,7 +60,7 @@ type Plant = fn(&Fixture);
 
 #[test]
 fn a_folder_with_a_fault_is_refused_by_name_and_left_as_it_was() {
-    let cases: [(&str, &str, Plant); 21] = [
+    let cases: [(&str, &str, Plant); 16] = [
         ("junk", "not-a-database in store.db", |f| {
             put(f, files::STORE, &b"not a database ".repeat(400));
         }),
@@ -130,50 +130,6 @@ fn a_folder_with_a_fault_is_refused_by_name_and_left_as_it_was() {
                 "CREATE TABLE meta(key, value); INSERT INTO meta VALUES ('schema_version', 9);",
             );
         }),
-        ("work", "work-not-folded in work.db", |f| {
-            sql(
-                f,
-                "work.db",
-                "CREATE TABLE work_nodes(id); INSERT INTO work_nodes VALUES (1);",
-            );
-        }),
-        ("work copies", "work-not-folded in work-copies", |f| {
-            fs::create_dir(f.data.path().join("work-copies")).unwrap();
-            sql(
-                f,
-                "work-copies/1.2026-12-01.db",
-                "CREATE TABLE work_nodes(id); INSERT INTO work_nodes VALUES (1);",
-            );
-        }),
-        (
-            "junk work copy",
-            "not-a-database in work-copies/2.2026-12-02.db",
-            |f| {
-                put(f, "work-copies/1.2026-12-01.db", b"");
-                let junk = b"not a database ".repeat(400);
-                put(f, "work-copies/2.2026-12-02.db", &junk);
-            },
-        ),
-        (
-            "damaged work copy, empty graph",
-            "file-damaged in work-copies/1.2026-12-01.db",
-            |f| {
-                put(f, "work.db", b"");
-                fs::create_dir(f.data.path().join("work-copies")).unwrap();
-                let copy = "work-copies/1.2026-12-01.db";
-                sql(f, copy, "CREATE TABLE work_nodes(id);");
-                break_a_page(&f.data.path().join(copy));
-            },
-        ),
-        (
-            "junk work copy beside a set aside graph",
-            "not-a-database in work-copies/1.2026-12-01.db",
-            |f| {
-                put(f, "work.db.unreadable-1", b"junk");
-                let junk = b"not a database ".repeat(400);
-                put(f, "work-copies/1.2026-12-01.db", &junk);
-            },
-        ),
         (
             "work aside",
             "work-not-folded in work.db.unreadable-1 (",
@@ -325,24 +281,18 @@ fn a_folder_refused_for_a_graph_set_aside_starts_once_that_file_is_moved_out() {
     }
 }
 
-/// Every file to move is named, beside the copies that refuse the folder on their own.
+/// Every file to move is named.
 #[test]
-fn each_graph_set_aside_is_named_beside_the_copies() {
+fn each_graph_set_aside_is_named() {
     let f = Fixture::new();
     let node = "CREATE TABLE work_nodes(id); INSERT INTO work_nodes VALUES (1);";
-    fs::create_dir(f.data.path().join("work-copies")).unwrap();
-    sql(&f, "work-copies/1.2026-12-01.db", node);
     put(&f, "work.db.unreadable-1", b"junk");
     sql(&f, "work.db.unreadable-2", node);
 
-    let err = ready(f.data.path(), &f.vault(), now()).expect_err("three that may hold work");
+    let err = ready(f.data.path(), &f.vault(), now()).expect_err("two that may hold work");
 
     let said = format!("{err:#}");
-    for place in [
-        "work-copies",
-        "work.db.unreadable-1",
-        "work.db.unreadable-2",
-    ] {
+    for place in ["work.db.unreadable-1", "work.db.unreadable-2"] {
         let fault = format!("work-not-folded in {place} (");
         assert!(said.contains(&fault), "{said}");
     }
@@ -494,9 +444,9 @@ fn a_file_that_cannot_be_reached_is_no_fault() {
             fs::create_dir(f.data.path().join(files::STORE)).unwrap();
             put(f, "store.db/inside", b"x");
         }),
-        ("a link to nothing", "work.db", |f| {
+        ("a link to nothing", files::ACTIVITY, |f| {
             let data = f.data.path();
-            std::os::unix::fs::symlink(data.join("none"), data.join("work.db")).unwrap();
+            std::os::unix::fs::symlink(data.join("none"), data.join(files::ACTIVITY)).unwrap();
         }),
         ("a link", files::STORE, |f| {
             released(f, &fold::STORE);
@@ -586,7 +536,7 @@ fn a_store_whose_log_may_not_be_read_is_folded() {
 
 #[test]
 fn a_healthy_folder_of_an_earlier_release_is_folded() {
-    let cases: [(&str, Plant); 10] = [
+    let cases: [(&str, Plant); 9] = [
         ("names that are no work copy's", |f| {
             released(f, &fold::STORE);
             put(f, "work-copies/old/x", b"x");
@@ -610,18 +560,14 @@ fn a_healthy_folder_of_an_earlier_release_is_folded() {
             put(f, "work.db.unreadable-1", b"");
             sql(f, "work.db.unreadable-2", "CREATE TABLE work_nodes(id)");
         }),
-        ("what is no work copy", |f| {
+        ("a set aside graph beside one with nodes", |f| {
             released(f, &fold::STORE);
-            put(f, "work-copies/1.2026-12-01.db", b"");
-            for name in [
-                ".DS_Store",
-                "2.2026-12-02.db.tmp.1",
-                "1.2026-12-01.db-wal",
-                "mine.db",
-                "2.old.db",
-            ] {
-                put(f, &format!("work-copies/{name}"), b"cut short");
-            }
+            sql(
+                f,
+                "work.db",
+                "CREATE TABLE work_nodes(id); INSERT INTO work_nodes VALUES (1);",
+            );
+            put(f, "work.db.unreadable-1", b"junk");
         }),
         ("every record", |f| {
             for record in &RECORDS {
@@ -634,14 +580,9 @@ fn a_healthy_folder_of_an_earlier_release_is_folded() {
         }),
         ("empty files", |f| {
             put(f, files::ACTIVITY, b"");
-            put(f, "work.db", b"");
         }),
         ("an empty copies folder", |f| {
             fs::create_dir(f.data.path().join(files::COPIES)).unwrap();
-        }),
-        ("a work graph with no node", |f| {
-            released(f, &fold::STORE);
-            sql(f, "work.db", "CREATE TABLE work_nodes(id)");
         }),
     ];
     for (what, plant) in cases {
@@ -664,7 +605,7 @@ fn an_upgraded_folder_that_lost_its_record_is_not_looked_at() {
     for end in ["", "-wal", "-shm"] {
         let _ = fs::remove_file(f.data.path().join(format!("{}{end}", files::BRAIN)));
     }
-    put(&f, "work.db.unreadable-1", b"junk");
+    put(&f, files::ACTIVITY, b"not a database");
     ready(f.data.path(), &f.vault(), now()).unwrap();
     assert_eq!(f.fts("alpha"), ["a.md"]);
 }

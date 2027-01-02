@@ -4636,6 +4636,9 @@ const TOLD: &[&str] = &[
     "work_edges",
     "work_moves",
     "work_clears",
+    "work_wakes",
+    "work_late_posts",
+    "work_late",
 ];
 
 /// Whether a store migration does anything but add: a statement may only create, add a column,
@@ -4949,6 +4952,9 @@ fn a_migration_that_loses_what_was_told_is_caught() {
         "work_edges",
         "work_moves",
         "work_clears",
+        "work_wakes",
+        "work_late_posts",
+        "work_late",
     ] {
         let planted = format!("UPDATE {table} SET x = 0;");
         assert!(removes_told(&planted), "{planted}");
