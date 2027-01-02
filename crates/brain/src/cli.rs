@@ -1300,6 +1300,8 @@ fn memory_cmd(dirs: &Dirs, clock: &dyn Clock, action: MemoryAction) -> anyhow::R
         MemoryAction::Follow { projects } => {
             let found = setup::followable(&projects)
                 .with_context(|| format!("{}: no such folder", projects.display()))?;
+            // Nothing is followed while what is left out cannot be read, as the pass itself holds.
+            sessions::left_out(dirs)?;
             Config::edit(dirs, |config| config.memory.on(Some(found)))?
         }
         MemoryAction::Run => Config::load(dirs)?,
@@ -1412,7 +1414,8 @@ fn init(dirs: &Dirs, me: String, vault: Option<PathBuf>) -> anyhow::Result<()> {
         None => std::env::current_dir()?,
     };
     let configured = Config::find(dirs)?.map(|config| config.vault);
-    let recorded = setup::take_folder(dirs, &root, named, configured.as_deref())?;
+    let recorded =
+        setup::take_folder(dirs, SystemClock.now(), &root, named, configured.as_deref())?;
     let vault = setup::make_vault(&root)?;
     let kept = setup::keep_record(dirs, &vault.root, &recorded)?;
     // A second init keeps everything else the person set; an unreadable config fails rather than
@@ -2949,6 +2952,7 @@ fn status(
     }
     lines.extend(floors);
     lines.extend(connect::unpinned(dirs));
+    lines.extend(connect::guarded_lines(dirs));
     lines.extend(aside_lines);
     if s.notes == 0 {
         lines.push("the index is empty; run `brain index`".into());
@@ -3137,6 +3141,10 @@ fn clear_review_dates(
             vault.root.display()
         )
     })?;
+    if a.apply {
+        // No note is written for a folder whose upgrade may be refused.
+        sessions::left_out(dirs)?;
+    }
     // Held from the records' reading to their last save, as an import holds it: a follow pass
     // saving an older copy over them would undo what this run recorded.
     let _held = Lock::acquire(&dirs.data.join(import::LOCK))?;

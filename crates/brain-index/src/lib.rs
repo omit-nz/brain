@@ -16,6 +16,7 @@ pub mod fold;
 pub mod identity;
 pub mod infer;
 mod links;
+pub mod look;
 mod matrix;
 pub mod people;
 pub mod profiles;

@@ -125,8 +125,9 @@ pub fn open(dirs: &Dirs, now: Timestamp) -> anyhow::Result<Sessions> {
     Sessions::open(&dirs.data, now, env!("CARGO_PKG_VERSION")).context("opening past sessions")
 }
 
-/// The folders left out, of sessions and auto-memory alike: none before a writer has made the
-/// record.
+/// The folders left out, of sessions and auto-memory alike: none before there is a record. An
+/// error while a record waits for a writer, whose upgrade may refuse the folder, so a command that
+/// writes notes asks this first, whether or not it leaves anything out.
 pub fn left_out(dirs: &Dirs) -> anyhow::Result<Vec<PathBuf>> {
     brain_index::sessions::skipped_in(&dirs.data).context("reading the folders left out")
 }
@@ -807,6 +808,16 @@ pub struct Choices {
     pub days: Option<u16>,
     pub leave_out: Vec<PathBuf>,
     pub agents: Option<cli::Switch>,
+}
+
+impl Choices {
+    /// Whether the person gave any.
+    pub fn any(&self) -> bool {
+        self.switch.is_some()
+            || self.days.is_some()
+            || !self.leave_out.is_empty()
+            || self.agents.is_some()
+    }
 }
 
 /// Stores what setup chose, everything before the switch, so no pass reads what was just left

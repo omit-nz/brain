@@ -47,7 +47,7 @@ runs() { printf '%s\n' "$@" | jq -s '{total_count: length, workflow_runs: .}' >"
 # jobs <macOS conclusion> <Linux conclusion>: one attempt, with every Linux job ending alike.
 jobs() {
   jq -n --arg first "$first" --arg mac "$1" --arg linux "$2" '{jobs: [{name: $first, conclusion: $mac},
-    ({name: ("lint (ubuntu-24.04)", "linux-build", "linux-shard (\(1, 2, 3))", "test (ubuntu-24.04)"),
+    ({name: ("lint (ubuntu-24.04)", "linux-build", "linux-shard (\(1, 2, 3))", "upgrade", "test (ubuntu-24.04)"),
       conclusion: $linux}), {name: "meet", conclusion: "failure"}]}
     | .jobs[] |= (.runner_name = "r" | .steps = [{name: "Set up job"}]) | .total_count = (.jobs | length)'
 }
@@ -166,7 +166,7 @@ check "the check over the two macOS tests alone" false
 # test (ubuntu-24.04) only waits: the jobs behind it say whether Linux passed.
 linux .
 check "every Linux job passed" true "test (ubuntu-24.04)"
-for job in "lint (ubuntu-24.04)" linux-build "linux-shard (1)" "linux-shard (2)" "linux-shard (3)"; do
+for job in "lint (ubuntu-24.04)" linux-build "linux-shard (1)" "linux-shard (2)" "linux-shard (3)" upgrade; do
   for conclusion in failure cancelled skipped neutral; do
     linux "map(if .name == \"$job\" then .conclusion = \"$conclusion\" else . end)"
     check "$job was $conclusion, beside a check that passed" false "test (ubuntu-24.04)"

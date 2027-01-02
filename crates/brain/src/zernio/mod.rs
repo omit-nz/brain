@@ -28,6 +28,8 @@ mod tests_key;
 #[cfg(test)]
 mod tests_list;
 #[cfg(test)]
+mod tests_marks;
+#[cfg(test)]
 mod tests_reads;
 #[cfg(test)]
 mod tests_rows;
@@ -269,6 +271,8 @@ pub(crate) fn pull_and_save(
         return Err(not_connected());
     };
     let vault = brain_note::Vault::open(&config.vault)?;
+    // No note is written for a folder whose upgrade may be refused, and nothing is asked of Zernio.
+    crate::sessions::left_out(dirs)?;
     let today = now.to_zoned(tz.clone()).date();
     let pulled = pull::pull(&pull::Ask {
         client: Client::new(from.transport, from.api, &key, from.pace),

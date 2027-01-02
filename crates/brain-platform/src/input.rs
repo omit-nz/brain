@@ -26,14 +26,19 @@ pub fn read_regular(path: &Path) -> io::Result<Vec<u8>> {
 
 /// `read_regular`, reading no more than the first `most` bytes.
 pub fn read_regular_at_most(path: &Path, most: u64) -> io::Result<Vec<u8>> {
+    let mut content = Vec::new();
+    open_regular(path)?.take(most).read_to_end(&mut content)?;
+    Ok(content)
+}
+
+/// Opens the regular file at `path`, checked on the handle, and nothing a link there names.
+pub(crate) fn open_regular(path: &Path) -> io::Result<std::fs::File> {
     let file = open_itself(path)?;
     let meta = file.metadata()?;
     if !meta.is_file() || is_reparse_point(&meta) {
         return Err(io::Error::other("not a regular file"));
     }
-    let mut content = Vec::new();
-    file.take(most).read_to_end(&mut content)?;
-    Ok(content)
+    Ok(file)
 }
 
 #[cfg(unix)]
