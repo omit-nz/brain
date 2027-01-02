@@ -266,7 +266,11 @@ fn fold(
             // Unless it holds what was folded, as a run cut before its stub leaves it, an
             // earlier release ran again.
             if meta(&tx, &read)?.as_ref() != Some(holds) {
-                say_written(&tx, l.file, *number)?;
+                if own_graph && !folded.iter().any(|f| f == l.file) {
+                    say_unmerged(&tx, &schema(i), *number)?;
+                } else {
+                    say_written(&tx, l.file, *number)?;
+                }
             }
         } else {
             take(&tx, &schema(i), l, false)?;
@@ -1430,6 +1434,24 @@ fn say_written(conn: &Connection, file: &str, number: u64) -> rusqlite::Result<(
              {}/{file}.{number}, and took only what keeps things from being read or recorded. \
              Sharing is off.",
             files::LEGACY_ARCHIVE
+        ),
+    )
+}
+
+/// Leaves the notice that the work graph in copy `number`, attached as `schema`, was not merged
+/// into the one `brain.db` already had. An empty one is not spoken of.
+fn say_unmerged(conn: &Connection, schema: &str, number: u64) -> rusqlite::Result<()> {
+    if !crate::look::holds_nodes(conn, schema)? {
+        return Ok(());
+    }
+    say(
+        conn,
+        store::LEGACY_WRITTEN,
+        &format!(
+            "brain kept the work list it already had. The one in {file} was not merged into it: \
+             brain kept it in its data folder as {}/{file}.{number}.",
+            files::LEGACY_ARCHIVE,
+            file = files::WORK
         ),
     )
 }

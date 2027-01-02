@@ -44,7 +44,7 @@ pub struct ScrubOutcome {
 pub(crate) const SESSIONS: &str = "transcripts";
 
 /// How the names brain gives the stores and copies of each record begin.
-const RECORDS: [&str; 11] = [
+const RECORDS: [&str; 13] = [
     SESSIONS,
     files::BRAIN,
     files::BRAIN_COPIES,
@@ -52,6 +52,8 @@ const RECORDS: [&str; 11] = [
     files::COPIES,
     files::HOURS,
     files::HOURS_COPIES,
+    files::WORK,
+    files::WORK_COPIES,
     files::ACTIVITY,
     files::VERDICTS,
     files::INDEX_2,

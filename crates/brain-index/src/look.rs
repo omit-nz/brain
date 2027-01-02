@@ -234,6 +234,12 @@ fn of_work_aside(data: &Path) -> anyhow::Result<Vec<Fault>> {
     Ok(found)
 }
 
+/// Whether the work graph attached to `conn` as `schema` has a node.
+pub(crate) fn holds_nodes(conn: &Connection, schema: &str) -> rusqlite::Result<bool> {
+    let sql = format!("SELECT count(*) > 0 FROM {schema}.work_nodes");
+    conn.query_row(&sql, [], |r| r.get(0))
+}
+
 fn nodes(conn: &Connection, file: &str) -> anyhow::Result<i64> {
     let there = db::has_table(conn, "work_nodes").with_context(|| could_not_look(file))?;
     if !there {

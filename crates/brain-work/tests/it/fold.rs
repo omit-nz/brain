@@ -125,6 +125,9 @@ fn the_graph_of_0_14_1_is_taken_whole_and_its_name_is_left_refusing() {
         assert!(!held.is_empty(), "{table}");
         assert_eq!(rows(&brain, table), held, "{table}");
     }
+    let rung = "SELECT count(*) FROM meta WHERE key LIKE 'late-rung:%'";
+    let rung: i64 = brain.query_row(rung, [], |r| r.get(0)).unwrap();
+    assert_eq!(rung, 1, "which late posts went to an owner");
     let left: String = f
         .open(files::WORK)
         .query_row(
@@ -202,6 +205,54 @@ fn a_graph_brain_db_already_holds_is_not_replaced() {
         .unwrap();
     assert_eq!(titles, ["Call the mill"]);
     assert!(f.at(files::LEGACY_ARCHIVE).join("work.db.1").exists());
+    let said = notices(&f);
+    assert!(said.contains("was not merged"), "{said}");
+    assert!(!said.contains("ran again"), "{said}");
+}
+
+/// The notices `brain.db` holds that name `work.db`.
+fn notices(f: &Folder) -> String {
+    f.open(files::BRAIN)
+        .query_row(
+            "SELECT coalesce(group_concat(value, ' '), '') FROM meta WHERE value LIKE '%work.db%'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+}
+
+#[test]
+fn an_empty_graph_left_unmerged_is_not_spoken_of() {
+    let f = Folder::new();
+    f.start().unwrap();
+    f.open(files::BRAIN)
+        .execute("DELETE FROM meta WHERE key = ?1", ["folded:work.db"])
+        .unwrap();
+    let mut work = Work::open_in(f.data.path()).unwrap();
+    verbs::add(
+        work.conn(),
+        Writer::Person,
+        1,
+        "Call the mill",
+        None,
+        None,
+        Claim::default(),
+    )
+    .unwrap();
+    drop(work);
+    let old = f.released();
+    old.execute_batch(
+        "PRAGMA foreign_keys = OFF;
+         DELETE FROM work_edges; DELETE FROM work_clears; DELETE FROM work_wakes;
+         DELETE FROM work_late; DELETE FROM work_late_posts; DELETE FROM work_moves;
+         DELETE FROM work_nodes;",
+    )
+    .unwrap();
+    drop(old);
+
+    f.start().unwrap();
+
+    assert_eq!(notices(&f), "");
 }
 
 #[test]
@@ -267,4 +318,26 @@ fn a_lost_brain_db_gets_the_graph_back_from_the_archive() {
     for (table, held) in TABLES.iter().zip(held) {
         assert_eq!(rows(&brain, table), held, "{table}");
     }
+}
+
+/// A run cut after the fold and before the stub leaves `work.db` as it was.
+#[test]
+fn a_run_cut_before_the_stub_takes_the_graph_once_and_says_nothing() {
+    let f = Folder::new();
+    drop(f.released());
+    let whole = fs::read(f.at(files::WORK)).unwrap();
+    f.start().unwrap();
+    let held = rows(&f.open(files::BRAIN), "work_nodes");
+    for end in ["-wal", "-shm"] {
+        let _ = fs::remove_file(f.at(&format!("{}{end}", files::WORK)));
+    }
+    fs::write(f.at(files::WORK), whole).unwrap();
+    f.open(files::BRAIN)
+        .execute("DELETE FROM meta WHERE key = ?1", ["folded:work.db"])
+        .unwrap();
+
+    f.start().unwrap();
+
+    assert_eq!(rows(&f.open(files::BRAIN), "work_nodes"), held);
+    assert_eq!(notices(&f), "");
 }

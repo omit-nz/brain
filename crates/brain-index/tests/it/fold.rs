@@ -2456,9 +2456,10 @@ fn a_stub_read_before_the_upgrade_finished_is_a_lost_brain_db() {
 // The stubs: what a release before `brain.db` finds under its names once they are folded.
 
 /// Every name such a release kept a database under.
-const NAMES: [&str; 6] = [
+const NAMES: [&str; 7] = [
     "store.db",
     "hours.db",
+    "work.db",
     "transcripts.db",
     "activity.db",
     "verdicts.db",

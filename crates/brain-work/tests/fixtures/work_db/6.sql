@@ -27,6 +27,7 @@ CREATE TABLE changes (
 INSERT INTO "changes" VALUES(1,'0194f000-0000-7000-8000-000000000008','work','0194f000-0000-7000-8000-000000000003','block',3,'{"state":"active"}','{"state":"blocked"}');
 CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
 INSERT INTO "meta" VALUES('schema_version','6');
+INSERT INTO "meta" VALUES('late-rung:0194f000-0000-7000-8000-00000000000a','');
 CREATE TABLE work_clears(
     node   TEXT PRIMARY KEY REFERENCES work_nodes(id),
     room   TEXT NOT NULL

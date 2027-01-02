@@ -31,6 +31,8 @@ pub const LEGACY: fold::Legacy<'static> = fold::Legacy {
     copies: Some(files::WORK_COPIES),
     made: None,
     tables: &[
+        // Which late posts went to an owner.
+        ("meta", "meta"),
         ("batches", "batches"),
         ("changes", "changes"),
         ("work_pools", "work_pools"),
