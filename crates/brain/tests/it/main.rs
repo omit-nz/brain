@@ -57,6 +57,7 @@ mod setup;
 mod setup_window;
 mod share;
 mod slips;
+mod status;
 #[cfg(feature = "team-sync")]
 mod sync_log;
 // launchd and `lsof`, so macOS alone.
@@ -143,6 +144,8 @@ pub(crate) fn confined(program: &Path, user: &Path) -> std::process::Command {
         .env("BRAIN_TEST_ACCOUNT_HOME", user)
         // No test opens an app of whoever runs it.
         .env("BRAIN_OPEN", user.join("no-open"))
+        // Nor their clipboard.
+        .env("BRAIN_CLIPBOARD", user.join("no-clipboard"))
         // Nor a browser.
         .env("BRAIN_BROWSER", user.join("no-browser"))
         // Nor a real window: a test that asks names its stand-in.
@@ -1031,4 +1034,112 @@ fn a_gone_note_is_not_marked_purged_while_a_copy_refuses_its_scrub() {
     std::fs::remove_file(&link).unwrap();
     home.run(&["index"]);
     assert_eq!(owed(), 0);
+}
+
+/// Posts with `post` and gives the line holding `want`, for a watch with no timed re-read to fall
+/// back on and one reader that prints. A post made while the watch is being armed has no event, so
+/// each two quiet seconds another post is made: its event reads both. Once the line is heard no
+/// more are made, and each nudge still owed has `OWED` to come, so a slow runner does not pile them
+/// up. Every nudge is heard before this returns, so none is left to break a quiet check after it.
+/// No two nudges of a run share a name, in one call or over several: a room made again can take a
+/// file name its reader has seen, and that post is never printed. A watch that hears no event gives
+/// nothing.
+fn woken(
+    next: &dyn Fn(std::time::Duration) -> Option<String>,
+    post: &dyn Fn(&str),
+    text: &str,
+    want: &str,
+) -> String {
+    /// What a loaded CI runner may take to print a nudge already made.
+    const OWED: std::time::Duration = std::time::Duration::from_secs(20);
+    static NUDGES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let mut owed = std::collections::BTreeSet::new();
+    post(text);
+    for _ in 0..10 {
+        let mut heard: Option<String> = None;
+        while heard.is_none() || !owed.is_empty() {
+            let wait = heard
+                .as_ref()
+                .map_or(std::time::Duration::from_secs(2), |_| OWED);
+            let Some(line) = next(wait) else {
+                break;
+            };
+            owed.retain(|nudge: &String| !line.contains(nudge.as_str()));
+            if heard.is_none() && line.contains(want) {
+                heard = Some(line);
+            }
+        }
+        if let Some(line) = heard {
+            assert!(owed.is_empty(), "heard {line}, but not the nudges {owed:?}");
+            return line;
+        }
+        let n = NUDGES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        post(&format!("nudge {n}"));
+        owed.insert(format!(">nudge {n}</post>"));
+    }
+    panic!("no event woke the watch for {want}: nudges not heard {owed:?}");
+}
+
+/// A nudge printed well after the post it was made for is heard before `woken` returns, and no more
+/// are made while it is on its way.
+#[test]
+fn a_slow_nudge_is_waited_for_and_not_added_to() {
+    use std::time::Duration;
+    // Each line to come, with how long after the one before it.
+    let coming = std::cell::RefCell::new(std::collections::VecDeque::new());
+    let posts = std::cell::Cell::new(0);
+    let post = |text: &str| {
+        posts.set(posts.get() + 1);
+        let own = (Duration::from_secs(5), format!("<post>{text}</post>"));
+        match posts.get() {
+            // The first post has no event.
+            1 => {}
+            // The first nudge's event prints that post, and the nudge itself five seconds later.
+            2 => coming
+                .borrow_mut()
+                .extend([(Duration::ZERO, "<post>wanted</post>".to_string()), own]),
+            _ => coming.borrow_mut().push_back(own),
+        }
+    };
+    let next = |within: Duration| {
+        let mut coming = coming.borrow_mut();
+        let (after, _) = coming.front_mut()?;
+        if *after > within {
+            *after -= within;
+            return None;
+        }
+        coming.pop_front().map(|(_, line)| line)
+    };
+    assert_eq!(
+        woken(&next, &post, "wanted", ">wanted</post>"),
+        "<post>wanted</post>"
+    );
+    assert_eq!(posts.get(), 2, "a nudge was made while one was on its way");
+    assert_eq!(*coming.borrow(), [], "lines left for the next check");
+}
+
+/// A room made again can hold a post under a file name its reader has seen, which is never
+/// printed: a nudge of a later call is not one of those.
+#[test]
+fn a_nudge_is_never_named_as_one_of_an_earlier_call() {
+    let lines = std::cell::RefCell::new(std::collections::VecDeque::new());
+    let seen = std::cell::RefCell::new(std::collections::BTreeSet::new());
+    for text in ["one", "two"] {
+        // The room is made again for each call, and what its reader has seen stays.
+        let room = std::cell::RefCell::new(Vec::new());
+        let post = |text: &str| {
+            room.borrow_mut().push(text.to_string());
+            // The first post has no event. Each later one's event prints every post not seen.
+            if room.borrow().len() > 1 {
+                for name in room.borrow().iter() {
+                    if seen.borrow_mut().insert(name.clone()) {
+                        lines.borrow_mut().push_back(format!("<post>{name}</post>"));
+                    }
+                }
+            }
+        };
+        let next = |_| lines.borrow_mut().pop_front();
+        let want = format!("<post>{text}</post>");
+        assert_eq!(woken(&next, &post, text, &want), want);
+    }
 }
