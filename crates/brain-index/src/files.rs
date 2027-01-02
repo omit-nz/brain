@@ -41,7 +41,7 @@ pub const INDEX_2: &str = "index-2.db";
 pub const TRUTH: [&str; 4] = [STORE, HOURS, TRANSCRIPTS, ACTIVITY];
 /// Held by the one process that writes the store and the index.
 pub const WRITER_LOCK: &str = "writer.lock";
-/// Held by the daemon alone, for as long as it serves.
+/// Held by the daemon alone, for as long as it runs, serving or not.
 pub const DAEMON_LOCK: &str = "daemon.lock";
 /// The process id of the last daemon that opened the store, or started to wait for setup, which
 /// `brain take-over` waits for.

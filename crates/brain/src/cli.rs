@@ -2667,6 +2667,49 @@ fn shared_line(root: &Path, folder: Option<&str>) -> String {
 const NOT_BUILT: &str =
     "search indexes not built; they build at the next `brain index` or when the daemon starts";
 
+const DAEMON_RETRYING: &str = "daemon: not started yet; it tries again, and its output says why";
+
+/// What status says with no record of the notes to count from, as while a first upgrade fails.
+fn status_with_no_record(
+    dirs: &Dirs,
+    config: &Config,
+    as_json: bool,
+    [setup, hours, stores]: [&[String]; 3],
+    lines: &[String],
+) -> anyhow::Result<()> {
+    let retrying = daemon::retrying(dirs);
+    let why = if retrying {
+        "brain has not finished updating its record of your notes".into()
+    } else {
+        crate::out::updating(dirs, crate::out::make_the_record)
+    };
+    let version = env!("CARGO_PKG_VERSION");
+    if as_json {
+        let v = json!({
+            "daemon": daemon::running(dirs) && !retrying,
+            "daemon_retrying": retrying,
+            "index": why,
+            "setup_unreadable": setup,
+            "hours_unreadable": hours,
+            "store_unreadable": stores,
+            "vault": config.vault,
+            "version": version,
+        });
+        println!("{}", serde_json::to_string_pretty(&v)?);
+        return Ok(());
+    }
+    // With none retrying, the text is the one every command says.
+    let text = if retrying {
+        let vault = config.vault.display();
+        let said = format!("brain {version}, vault {vault}\n{why}\n{DAEMON_RETRYING}");
+        [&[said][..], lines].concat().join("\n")
+    } else {
+        why
+    };
+    println!("{}", terminal(&text));
+    Ok(())
+}
+
 fn status(
     dirs: &Dirs,
     now: jiff::Timestamp,
@@ -2688,15 +2731,6 @@ fn status(
             eprintln!("{}", terminal(line));
         }
     })?;
-    let idx = index(dirs)?;
-    // Another vault's counts are not this one's.
-    let other = idx.check(&config.vault).err().map(|e| e.to_string());
-    let s = idx.stats()?;
-    let lost = idx.lost_told(now)?;
-    let mark = idx.mark_problem(&config.vault)?;
-    let folder = idx.shared_folder()?;
-    let unsaid = idx.notices(store::Door::Status)?;
-    let notices: Vec<&String> = unsaid.iter().map(|(_, text)| text).collect();
     let aside_stores = store::set_aside(&dirs.data);
     let aside_hours = brain_index::copies::set_aside(&dirs.data, brain_index::files::HOURS);
     let aside_store_lines: Vec<String> = [("notes", &aside_stores), ("hours", &aside_hours)]
@@ -2711,6 +2745,22 @@ fn status(
             )
         })
         .collect();
+    let idx = match index(dirs) {
+        Err(e) if e.chain().any(|c| c.is::<Updating>()) => {
+            let aside = [&aside[..], &aside_hours[..], &aside_stores[..]];
+            let lines = [aside_store_lines, aside_lines].concat();
+            return status_with_no_record(dirs, &config, as_json, aside, &lines);
+        }
+        idx => idx?,
+    };
+    // Another vault's counts are not this one's.
+    let other = idx.check(&config.vault).err().map(|e| e.to_string());
+    let s = idx.stats()?;
+    let lost = idx.lost_told(now)?;
+    let mark = idx.mark_problem(&config.vault)?;
+    let folder = idx.shared_folder()?;
+    let unsaid = idx.notices(store::Door::Status)?;
+    let notices: Vec<&String> = unsaid.iter().map(|(_, text)| text).collect();
     // Marked once it is printed; if that cannot be written it is only said again. Each mark
     // waits for a store another writer holds, so after one fails the rest are left to be said
     // again rather than waited for in turn.
@@ -2732,7 +2782,16 @@ fn status(
     let past = sessions::held(dirs, now);
     let version = env!("CARGO_PKG_VERSION");
     let runtime = std::env::var_os("ORT_DYLIB_PATH").map(PathBuf::from);
-    let daemon = daemon::running(dirs);
+    // Between tries of a start that fails: there, and serving nothing.
+    let retrying = daemon::retrying(dirs);
+    let daemon = !retrying && daemon::running(dirs);
+    let daemon_line = if daemon {
+        "daemon: running"
+    } else if retrying {
+        DAEMON_RETRYING
+    } else {
+        "daemon: not running"
+    };
     let models = infer::status(&dirs.data);
     // `None` for a count its records cannot say.
     let (mut behind, mut archived, mut unread) = (Some(0), Some(0), Vec::new());
@@ -2764,6 +2823,7 @@ fn status(
         if as_json {
             let v = json!({
                 "daemon": daemon,
+                "daemon_retrying": retrying,
                 "index": why,
                 "search_indexes_built": s.search_indexes_built,
                 "notices": notices,
@@ -2776,9 +2836,8 @@ fn status(
             println!("{}", serde_json::to_string_pretty(&v)?);
         } else {
             let mut lines = vec![format!(
-                "brain {version}, vault {}\n{why}\ndaemon: {}",
-                config.vault.display(),
-                if daemon { "running" } else { "not running" }
+                "brain {version}, vault {}\n{why}\n{daemon_line}",
+                config.vault.display()
             )];
             if !s.search_indexes_built {
                 lines.push(NOT_BUILT.into());
@@ -2799,6 +2858,7 @@ fn status(
     if as_json {
         let mut v = json!({
             "daemon": daemon,
+            "daemon_retrying": retrying,
             "shared_models": models,
             "runtime": runtime,
             "notes": s.notes,
@@ -2843,7 +2903,7 @@ fn status(
             Some(lib) => format!("ONNX Runtime: {}", lib.display()),
             None => "ONNX Runtime: none, so search uses words and links only".into(),
         },
-        format!("daemon: {}", if daemon { "running" } else { "not running" }),
+        daemon_line.into(),
         match &models {
             Some(m) => format!(
                 "Shared models: ready ({} workers, reranking on {}, {} searches, {} busy)",

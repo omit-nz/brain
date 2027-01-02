@@ -171,6 +171,12 @@ fn rebuilding(dirs: &Dirs, other: &OtherVault) -> String {
 /// A reply that finds no daemon: the person is never handed a command unasked, and a daemon they
 /// stopped stays stopped until they say yes, which they are asked once.
 fn left_stopped(dirs: &Dirs, what: &str) -> String {
+    // One between tries of a start that fails is there: nothing is to be turned on.
+    if daemon::retrying(dirs) {
+        return format!(
+            "{what} It has not started yet and tries again by itself. Do not start it, give no command, and do not offer to turn it on."
+        );
+    }
     // The yes can only work where `cli::start` finds the install.
     let installed = update::install_dir(&dirs.bin)
         .join(update::exe_name())
@@ -1303,7 +1309,7 @@ impl Call<'_> {
             gap.hold(&mut self.gaps());
         }
         let mut out = Vec::new();
-        if !daemon::running(&self.dirs) {
+        if !daemon::running(&self.dirs) || daemon::retrying(&self.dirs) {
             out.push(left_stopped(&self.dirs, NO_DAEMON));
         }
         let shown: Vec<&Hit> = found.hits.iter().chain(&found.near).collect();

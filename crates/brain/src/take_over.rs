@@ -92,8 +92,8 @@ pub fn run(dirs: &Dirs) -> anyhow::Result<()> {
         return Ok(());
     }
     // Nothing is ended without an installed binary, or over a config that cannot be read; with
-    // none yet, the new daemon waits for setup. A release that then cannot open the store leaves no
-    // daemon, which is said.
+    // none yet, the new daemon waits for setup. One that then cannot open the store stays and
+    // tries again, and is said to be still starting.
     let exe = update::install_dir(&dirs.bin).join(update::exe_name());
     ensure!(
         exe.is_file(),

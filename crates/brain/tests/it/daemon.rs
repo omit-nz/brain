@@ -11,7 +11,10 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use brain_index::activity::Activity;
+use brain_index::files;
 use brain_platform::clock::{Clock, SystemClock};
+#[cfg(unix)]
+use brain_platform::ipc::{self, ConnectError};
 use brain_report::{Door, Event};
 use serde_json::{Value, json};
 
@@ -19,6 +22,7 @@ use super::Home;
 use super::import::link_dir;
 use super::mcp::Mcp;
 use super::provider_import::chatgpt_zip;
+use super::stage_a;
 
 const LIMIT: Duration = Duration::from_secs(20);
 
@@ -1312,7 +1316,9 @@ fn status_says_whether_the_daemon_runs() {
     assert!(h.run(&["status"]).contains("daemon: not running"));
     let d = Daemon::start(&h);
     d.wait_for_passes(1);
-    assert_eq!(h.json(&["status", "--json"])["daemon"], true);
+    let status = h.json(&["status", "--json"]);
+    assert_eq!(status["daemon"], true);
+    assert_eq!(status["daemon_retrying"], false, "{status}");
     assert!(h.run(&["status"]).contains("daemon: running"));
 }
 
@@ -1381,19 +1387,30 @@ pub(crate) fn updating_daemon(
     releases: &std::path::Path,
     hex: &str,
 ) -> Reaped {
-    let child = crate::confined(exe, h.user.path())
+    Reaped(updating(h, exe, releases, hex).spawn().unwrap())
+}
+
+fn updating(
+    h: &Home,
+    exe: &std::path::Path,
+    releases: &std::path::Path,
+    hex: &str,
+) -> std::process::Command {
+    let mut daemon = crate::confined(exe, h.user.path());
+    daemon
         .args(["daemon", "--from-dir", releases.to_str().unwrap()])
         .env("BRAIN_HOME", h.home.path())
         .env("BRAIN_TEST_RELEASE_KEY", hex)
         .env("BRAIN_TEST_BACKSTOP_MS", "2000")
         .env("BRAIN_TEST_EMBEDDER", "1")
+        .env("BRAIN_TEST_START_RETRY_MS", "100")
+        // Holds nothing until a test writes it.
+        .env("BRAIN_TEST_START_GATE", start_gate(h))
         .env("LL_ORT_DIR", ort_dir(h))
         .env_remove("ORT_DYLIB_PATH")
         .env_remove("LL_MODELS_DIR")
-        .stderr(std::fs::File::create(h.home.path().join("daemon.err")).unwrap())
-        .spawn()
-        .unwrap();
-    Reaped(child)
+        .stderr(std::fs::File::create(h.home.path().join("daemon.err")).unwrap());
+    daemon
 }
 
 /// A test that panics drops its daemon without reaching its own kill.
@@ -1490,6 +1507,571 @@ fn a_daemon_outside_the_install_never_updates() {
     drop(d);
     assert!(alive);
     assert!(std::fs::read(&exe).unwrap() == before);
+}
+
+fn start_gate(h: &Home) -> PathBuf {
+    h.home.path().join("start-gate")
+}
+
+/// Puts the home back as 0.14.1 left it and breaks a page of its `store.db`, which the upgrade
+/// refuses. Gives the file and the bytes that mend it.
+fn damaged_store(h: &Home) -> (PathBuf, Vec<u8>) {
+    super::record::as_0_14_1(h);
+    let store = stage_a::data(h).join(files::STORE);
+    let whole = fs::read(&store).unwrap();
+    let mut damaged = whole.clone();
+    damaged[4096..8192].fill(0xab);
+    fs::write(&store, damaged).unwrap();
+    (store, whole)
+}
+
+/// Makes every start of an upgraded home fail with its record still there to read: an earlier
+/// release wrote in the folder again, and a file is where the upgrade keeps its copies.
+fn blocked_fold(h: &Home) -> PathBuf {
+    let data = stage_a::data(h);
+    let _ = fs::remove_file(data.join(files::HOURS));
+    stage_a::hours(&data.join(files::HOURS));
+    let archive = data.join(files::LEGACY_ARCHIVE);
+    assert!(!archive.exists());
+    fs::write(&archive, "").unwrap();
+    archive
+}
+
+/// What the daemon says of a start that failed.
+const NOT_STARTED: &str = "brain did not start, and tries again";
+
+fn wait_not_started(d: &Daemon) {
+    until(
+        "the failed start",
+        || d.stderr().contains(NOT_STARTED),
+        || d.stderr(),
+    );
+}
+
+fn said(h: &Home) -> String {
+    fs::read_to_string(h.home.path().join("daemon.err")).unwrap()
+}
+
+/// Holds the daemon's next start at the gate, and lets the one held there go.
+fn next_start(h: &Home) {
+    let gate = start_gate(h);
+    let waiting = gate.with_extension("waiting");
+    // Only a start held before the gate is written is let go: one that comes to the gate after
+    // renames it to `waiting`, which must stay.
+    let held = waiting.exists();
+    fs::write(&gate, "").unwrap();
+    if held {
+        fs::remove_file(&waiting).unwrap();
+    }
+    until(
+        "the held start",
+        || waiting.exists(),
+        || fs::read_to_string(h.home.path().join("daemon.err")).unwrap_or_default(),
+    );
+}
+
+/// Lets the start held at the gate go, with no other held.
+fn let_start_go(h: &Home) {
+    fs::remove_file(start_gate(h).with_extension("waiting")).unwrap();
+}
+
+#[test]
+fn a_daemon_over_a_refused_folder_stays_up_and_starts_once_it_is_mended() {
+    let h = Home::new();
+    h.init();
+    h.put("a.md", "the quince plan\n");
+    h.run(&["index"]);
+    let before = ids(&h);
+    let (store, whole) = damaged_store(&h);
+    let mut d = Daemon::start_with(&h, &[("BRAIN_TEST_START_RETRY_MS", "100")]);
+    wait_not_started(&d);
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(d.child.try_wait().unwrap().is_none(), "{}", d.stderr());
+    assert!(
+        d.stderr().contains("file-damaged in store.db"),
+        "{}",
+        d.stderr()
+    );
+
+    fs::write(store, whole).unwrap();
+
+    d.wait_for_passes(1);
+    assert_eq!(ids(&h), before);
+    assert_eq!(d.stderr().matches(NOT_STARTED).count(), 1, "{}", d.stderr());
+}
+
+/// The failed checks for a release that go with the tries change nothing either.
+#[test]
+fn a_refused_folder_is_byte_for_byte_the_same_after_every_try() {
+    let (h, exe) = installed_home();
+    h.put("a.md", "the quince plan\n");
+    h.run(&["index"]);
+    damaged_store(&h);
+    let data = stage_a::data(&h);
+    let notes = stage_a::held(h.vault.path());
+    let logs = || {
+        let names = fs::read_dir(&data).unwrap();
+        let names = names.map(|e| e.unwrap().file_name().into_string().unwrap());
+        let mut logs: Vec<String> = names
+            .filter(|n| n.ends_with("-wal") || n.ends_with("-shm") || n.ends_with("-journal"))
+            .collect();
+        logs.sort();
+        logs
+    };
+    let before = (stage_a::held(&data), logs());
+    let (dir, hex) = releases(8);
+    let d = Reaped(
+        updating(&h, &exe, dir.path(), &hex)
+            .env("BRAIN_TEST_CHECK_RETRY_MS", "0")
+            .spawn()
+            .unwrap(),
+    );
+
+    for tries in 0..4 {
+        // Held before its look, so the try before it is over.
+        next_start(&h);
+        let after = (stage_a::held(&data), logs());
+        let names = |held: &[(PathBuf, Vec<u8>)]| -> Vec<PathBuf> {
+            held.iter().map(|(path, _)| path.clone()).collect()
+        };
+        assert_eq!(names(&after.0), names(&before.0), "after {tries} tries");
+        assert!(after == before, "changed after {tries} tries");
+    }
+
+    drop(d);
+    let err = said(&h);
+    assert!(err.contains("file-damaged in store.db"), "{err}");
+    assert!(err.matches("update failed").count() >= 3, "{err}");
+    assert!(stage_a::held(h.vault.path()) == notes);
+}
+
+/// Between tries nobody holds the writer's lock, so `brain index` takes the start and says why it
+/// fails, and the daemon keeps its own, by which `brain take-over` and a second daemon find it.
+#[test]
+fn a_daemon_whose_start_fails_lets_others_write_and_is_said_to_try_again() {
+    let h = Home::new();
+    h.init();
+    damaged_store(&h);
+    let data = stage_a::data(&h);
+    let mut d = Daemon::start_with(&h, &[("BRAIN_TEST_START_RETRY_MS", "600000")]);
+    wait_not_started(&d);
+
+    let out = h.brain().arg("index").output().unwrap();
+    let why = String::from_utf8(out.stderr).unwrap();
+    assert!(!out.status.success(), "{why}");
+    // The reason the daemon gives too.
+    let why = why.trim().trim_start_matches("brain: ");
+    assert!(!why.is_empty() && d.stderr().contains(why), "{why}");
+    assert!(brain_platform::fs::Lock::is_held(
+        &data.join(files::DAEMON_LOCK)
+    ));
+
+    // With no record made yet, status still says the daemon is there, and tries again.
+    let (setup, hours, notes) = (
+        "setup-unreadable-2026-11-29.json",
+        "hours.db.unreadable-1",
+        "brain.db.unreadable-1",
+    );
+    for name in [setup, hours, notes] {
+        fs::write(data.join(name), "{set aside").unwrap();
+    }
+    let status = h.run(&["status"]);
+    assert!(status.contains("daemon: not started yet"), "{status}");
+    assert!(!status.contains("brain start"), "{status}");
+    for name in [setup, hours, notes] {
+        assert!(status.contains(name), "{status}");
+    }
+    let status = h.json(&["status", "--json"]);
+    assert_eq!(status["daemon"], false, "{status}");
+    assert_eq!(status["daemon_retrying"], true, "{status}");
+    assert_eq!(status["setup_unreadable"], json!([setup]), "{status}");
+    assert_eq!(status["hours_unreadable"], json!([hours]), "{status}");
+    assert_eq!(status["store_unreadable"], json!([notes]), "{status}");
+
+    // While a writer is at work the record is being made, and no retry is said.
+    let writer = brain_platform::fs::Lock::acquire(&data.join(files::WRITER_LOCK)).unwrap();
+    let status = h.run(&["status"]);
+    assert!(status.contains("brain is updating"), "{status}");
+    assert!(!status.contains("not started yet"), "{status}");
+    drop(writer);
+
+    let second = Daemon::start(&h);
+    until(
+        "the wait line",
+        || second.stderr().contains("waiting for another brain writer"),
+        || second.stderr(),
+    );
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(
+        !second.stderr().contains(NOT_STARTED),
+        "{}",
+        second.stderr()
+    );
+    assert!(d.child.try_wait().unwrap().is_none(), "{}", d.stderr());
+}
+
+/// An upgraded folder's record is read while the daemon's start fails: what is read of it says the
+/// daemon has not started, and no reply offers to turn it on.
+#[test]
+fn a_daemon_between_tries_is_said_over_a_record_there_to_read() {
+    let h = Home::new();
+    h.init();
+    h.put("a.md", &note_with_id(1, "mailbox"));
+    h.run(&["index"]);
+    blocked_fold(&h);
+    let d = Daemon::start_with(&h, &[("BRAIN_TEST_START_RETRY_MS", "600000")]);
+    wait_not_started(&d);
+
+    let status = h.run(&["status"]);
+    assert!(status.contains("daemon: not started yet"), "{status}");
+    let status = h.json(&["status", "--json"]);
+    assert_eq!(status["notes"], 1, "{status}");
+    assert_eq!(status["daemon"], false, "{status}");
+    assert_eq!(status["daemon_retrying"], true, "{status}");
+
+    let mut m = Mcp::start(&h);
+    let (reply, _) = m.text("search_my_brain", json!({"query": "mailbox"}));
+    assert!(reply.contains("tries again by itself"), "{reply}");
+    assert!(!reply.contains("turn_updating_on"), "{reply}");
+    assert!(!reply.contains("in a terminal"), "{reply}");
+    drop(m);
+
+    // The shape status takes over another vault's index says it too.
+    let other = tempfile::tempdir().unwrap();
+    name_vault(&h, other.path());
+    let status = h.run(&["status"]);
+    assert!(status.contains("daemon: not started yet"), "{status}");
+    let status = h.json(&["status", "--json"]);
+    assert!(status["index"].is_string(), "{status}");
+    assert_eq!(status["daemon_retrying"], true, "{status}");
+}
+
+/// Has the config name the notes folder `vault`, as a hand edit does.
+fn name_vault(h: &Home, vault: &std::path::Path) {
+    let path = h.home.path().join("config/config.toml");
+    let config = fs::read_to_string(&path).unwrap();
+    let changed: String = config
+        .lines()
+        .map(|l| match l.starts_with("vault = ") {
+            true => format!("vault = {:?}\n", vault.to_str().unwrap()),
+            false => format!("{l}\n"),
+        })
+        .collect();
+    assert_ne!(changed, config, "{config}");
+    fs::write(&path, changed).unwrap();
+}
+
+/// A daemon making its first record is at work: no reader takes it for one that failed.
+#[test]
+fn a_daemon_making_its_record_reads_as_running() {
+    let h = Home::new();
+    h.init();
+    super::record::as_0_14_1(&h);
+    let gate = start_gate(&h);
+    fs::write(&gate, "").unwrap();
+    let waiting = gate.with_extension("waiting");
+    let d = Daemon::start_with(&h, &[("BRAIN_TEST_START_GATE", gate.to_str().unwrap())]);
+    until("the held start", || waiting.exists(), || d.stderr());
+
+    let status = h.json(&["status", "--json"]);
+
+    assert_eq!(status["daemon"], true, "{status}");
+    assert_eq!(status["daemon_retrying"], false, "{status}");
+    fs::remove_file(&waiting).unwrap();
+}
+
+/// The chat reader starts before the vault does, needs no record of the notes, and is one process:
+/// it is started once and reads on through the tries and the start that goes through.
+#[cfg(unix)]
+#[test]
+fn one_chat_reader_runs_through_every_try_of_a_start() {
+    use std::os::unix::fs::PermissionsExt;
+    let (h, exe) = installed_home();
+    let (store, whole) = damaged_store(&h);
+    let runs = h.user.path().join("reader-runs");
+    let reader = exe.with_file_name("brain-whatsapp");
+    fs::write(
+        &reader,
+        format!(
+            "#!/bin/sh\necho up >>'{0}'\nwhile read line; do :; done\necho gone >>'{0}'\n",
+            runs.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&reader, fs::Permissions::from_mode(0o755)).unwrap();
+    brain_chats::Store::open(&stage_a::data(&h))
+        .unwrap()
+        .ask(Some(brain_chats::Request::Pair))
+        .unwrap();
+    let (dir, hex) = releases(8);
+    let _d = updating_daemon(&h, &exe, dir.path(), &hex);
+    let ran = || fs::read_to_string(&runs).unwrap_or_default();
+    until("the reader", || !ran().is_empty(), || said(&h));
+
+    for _ in 0..4 {
+        next_start(&h);
+    }
+    fs::write(store, whole).unwrap();
+    let_start_go(&h);
+    stderr_with(&h, "pass 1:");
+
+    assert!(said(&h).contains(NOT_STARTED), "{}", said(&h));
+    assert_eq!(ran(), "up\n", "{}", said(&h));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_daemon_whose_start_fails_still_updates() {
+    let (h, exe) = installed_home();
+    damaged_store(&h);
+    let (dir, hex) = releases(7);
+    let d = updating_daemon(&h, &exe, dir.path(), &hex);
+    assert_runs_9_9_9(&h, d, dir.path());
+    // It updated from the failed start, before any pass ran.
+    let err = said(&h);
+    assert!(err.contains(NOT_STARTED), "{err}");
+    assert!(!err.contains("pass 1:"), "{err}");
+}
+
+#[test]
+fn a_failing_start_is_said_once_for_each_cause_and_a_failed_check_uses_up_no_day() {
+    let (h, exe) = installed_home();
+    let (store, whole) = damaged_store(&h);
+    let (dir, hex) = releases(8);
+    let d = updating_daemon(&h, &exe, dir.path(), &hex);
+    stderr_with(&h, "update failed");
+    // Each hold is one more start, so by the fourth three have failed since the check.
+    for _ in 0..4 {
+        next_start(&h);
+    }
+    let err = said(&h);
+    assert_eq!(err.matches(NOT_STARTED).count(), 1, "{err}");
+    assert_eq!(err.matches("update failed").count(), 1, "{err}");
+
+    // Another cause is said, and the first is not said again once it is back.
+    let damaged = fs::read(&store).unwrap();
+    fs::write(&store, "not a database ".repeat(400)).unwrap();
+    next_start(&h);
+    fs::write(&store, damaged).unwrap();
+    next_start(&h);
+    next_start(&h);
+    let err = said(&h);
+    assert_eq!(
+        err.matches("not-a-database in store.db").count(),
+        1,
+        "{err}"
+    );
+    assert_eq!(err.matches(NOT_STARTED).count(), 2, "{err}");
+
+    // The check that failed used up no day, and the one made after this start does.
+    fs::write(store, whole).unwrap();
+    let_start_go(&h);
+    stderr_with(&h, "pass 1:");
+    wake_pass(&h, 2);
+    let err = said(&h);
+    drop(d);
+    assert_eq!(err.matches("update failed").count(), 2, "{err}");
+}
+
+/// A daemon started at login before the network is up has nothing else to do but ask again.
+#[cfg(unix)]
+#[test]
+fn a_check_that_failed_is_made_again_while_the_start_fails() {
+    let (h, exe) = installed_home();
+    damaged_store(&h);
+    let (dir, hex) = releases(7);
+    let published = h.user.path().join("published");
+    let d = Reaped(
+        updating(&h, &exe, &published, &hex)
+            .env("BRAIN_TEST_CHECK_RETRY_MS", "200")
+            .spawn()
+            .unwrap(),
+    );
+    stderr_with(&h, "update failed");
+    fs::rename(dir.path(), &published).unwrap();
+    assert_runs_9_9_9(&h, d, &published);
+}
+
+#[test]
+fn a_check_that_answered_waits_the_day_while_the_start_fails() {
+    let (h, exe) = installed_home();
+    let (store, whole) = damaged_store(&h);
+    let published = tempfile::tempdir().unwrap();
+    let publish = |version| {
+        super::update::archive(published.path(), version, &[super::update::key(7)]);
+    };
+    publish(env!("CARGO_PKG_VERSION"));
+    let (_, hex) = releases(7);
+    let mut d = Reaped(
+        updating(&h, &exe, published.path(), &hex)
+            .env("BRAIN_TEST_CHECK_RETRY_MS", "200")
+            .spawn()
+            .unwrap(),
+    );
+    next_start(&h);
+    next_start(&h);
+    publish("9.9.9");
+    // Longer than a failed check waits.
+    std::thread::sleep(Duration::from_millis(500));
+    next_start(&h);
+    next_start(&h);
+    fs::write(store, whole).unwrap();
+    let_start_go(&h);
+    stderr_with(&h, "pass 1:");
+    wake_pass(&h, 2);
+    let alive = d.try_wait().unwrap().is_none();
+    let err = said(&h);
+    assert!(alive, "{err}");
+    assert!(!err.contains("Downloading"), "{err}");
+    // The check answered, and was a check of the install: none failed, and none was skipped.
+    assert!(err.contains(NOT_STARTED), "{err}");
+    assert!(!err.contains("update failed"), "{err}");
+    assert!(!err.contains("never updates itself"), "{err}");
+}
+
+/// A start may copy every record file, so one that fails is not tried again at once.
+#[test]
+fn a_failed_start_waits_before_it_is_tried_again() {
+    let h = Home::new();
+    h.init();
+    damaged_store(&h);
+    let gate = start_gate(&h);
+    let d = Daemon::start_with(
+        &h,
+        &[
+            ("BRAIN_TEST_START_RETRY_MS", "600000"),
+            ("BRAIN_TEST_START_GATE", gate.to_str().unwrap()),
+        ],
+    );
+    wait_not_started(&d);
+    fs::write(&gate, "").unwrap();
+    std::thread::sleep(Duration::from_secs(2));
+
+    assert!(!gate.with_extension("waiting").exists(), "{}", d.stderr());
+}
+
+/// A vault named while a failed start waits is looked for before the old one is started again.
+#[test]
+fn a_daemon_waiting_to_start_again_starts_over_on_a_vault_named_meanwhile() {
+    let h = Home::new();
+    h.init();
+    damaged_store(&h);
+    let gate = start_gate(&h);
+    // Long enough that the vault is named while the failed start waits, not during one.
+    let d = Daemon::start_with(
+        &h,
+        &[
+            ("BRAIN_TEST_START_RETRY_MS", "3000"),
+            ("BRAIN_TEST_START_GATE", gate.to_str().unwrap()),
+        ],
+    );
+    wait_not_started(&d);
+    let other = tempfile::tempdir().unwrap();
+    name_vault(&h, other.path());
+    fs::write(&gate, "").unwrap();
+
+    until(
+        "the next start",
+        || gate.with_extension("waiting").exists(),
+        || d.stderr(),
+    );
+    assert!(
+        d.stderr().contains("the vault has changed"),
+        "{}",
+        d.stderr()
+    );
+}
+
+#[test]
+fn a_daemon_retrying_a_failed_start_waits_for_a_folder_that_goes_away() {
+    let h = Home::new();
+    h.init();
+    damaged_store(&h);
+    // Long enough that the folder goes between two starts, not during one.
+    let mut d = Daemon::start_with(&h, &[("BRAIN_TEST_START_RETRY_MS", "2000")]);
+    wait_not_started(&d);
+    fs::remove_dir_all(h.vault.path()).unwrap();
+
+    until(
+        "the wait for the folder",
+        || d.stderr().contains("no vault at"),
+        || d.stderr(),
+    );
+    assert!(d.child.try_wait().unwrap().is_none(), "{}", d.stderr());
+}
+
+/// A folder that went while the start ran is waited for at once, not called a failed start.
+#[test]
+fn a_start_that_fails_over_a_folder_that_has_gone_waits_for_it() {
+    let h = Home::new();
+    h.init();
+    damaged_store(&h);
+    let gate = start_gate(&h);
+    fs::write(&gate, "").unwrap();
+    let waiting = gate.with_extension("waiting");
+    let d = Daemon::start_with(
+        &h,
+        &[
+            ("BRAIN_TEST_START_RETRY_MS", "600000"),
+            ("BRAIN_TEST_START_GATE", gate.to_str().unwrap()),
+        ],
+    );
+    until("the held start", || waiting.exists(), || d.stderr());
+    fs::remove_dir_all(h.vault.path()).unwrap();
+    fs::remove_file(&waiting).unwrap();
+
+    until(
+        "the wait for the folder",
+        || d.stderr().contains("no vault at"),
+        || d.stderr(),
+    );
+    assert!(!d.stderr().contains(NOT_STARTED), "{}", d.stderr());
+}
+
+/// Whether anything answers at the model host's socket in the home's data folder.
+#[cfg(unix)]
+fn dial(h: &Home) -> Result<ipc::Stream, ConnectError> {
+    let wait = Duration::from_secs(1);
+    ipc::connect(&stage_a::data(h), ipc::INFER, wait, wait)
+}
+
+/// A daemon killed leaves its socket behind, and one refusing beside a held lock reads as a daemon
+/// too busy to answer. It goes once the daemon has its own lock, not once it has started.
+#[cfg(unix)]
+#[test]
+fn a_daemon_that_cannot_start_takes_away_a_dead_daemons_socket() {
+    let h = Home::new();
+    h.init();
+    let first = Daemon::start(&h);
+    until("a served socket", || dial(&h).is_ok(), || first.stderr());
+    drop(first);
+    let left = dial(&h);
+    assert!(matches!(left, Err(ConnectError::Refused)), "no socket left");
+    damaged_store(&h);
+
+    let d = Daemon::start(&h);
+    wait_not_started(&d);
+
+    assert!(matches!(dial(&h), Err(ConnectError::NotFound)));
+}
+
+/// The socket of a daemon that runs is its own: one started beside it leaves it.
+#[cfg(unix)]
+#[test]
+fn a_second_daemon_leaves_the_firsts_model_socket() {
+    let h = Home::new();
+    h.init();
+    let first = Daemon::start(&h);
+    until("a served socket", || dial(&h).is_ok(), || first.stderr());
+
+    let second = Daemon::start(&h);
+    until(
+        "the wait line",
+        || second.stderr().contains("waiting for another brain writer"),
+        || second.stderr(),
+    );
+
+    assert!(dial(&h).is_ok(), "{}", second.stderr());
 }
 
 /// Saves a note and waits for the pass it wakes, `pass N:` in the daemon's stderr.
@@ -2181,7 +2763,6 @@ fn configured(h: &Home) -> PathBuf {
     PathBuf::from(line["vault = ".len()..].trim_matches(['"', '\'']))
 }
 
-#[cfg(target_os = "macos")]
 fn rows(h: &Home, sql: &str) -> Vec<String> {
     let store = rusqlite::Connection::open(h.store_db()).unwrap();
     let mut st = store.prepare(sql).unwrap();
@@ -2191,7 +2772,6 @@ fn rows(h: &Home, sql: &str) -> Vec<String> {
         .collect()
 }
 
-#[cfg(target_os = "macos")]
 fn ids(h: &Home) -> Vec<String> {
     rows(h, "SELECT id || ' ' || path FROM notes ORDER BY path")
 }
@@ -2544,6 +3124,43 @@ fn a_daemon_started_over_the_link_its_folder_left_follows_it() {
     let d = Daemon::start(&h);
     wait_followed(&h, &d, &root.join("cloud/notes"));
     assert_eq!(ids(&h), before);
+}
+
+/// A folder moved while a start fails, a link left where it was, is followed as one moved before
+/// the daemon started is: the failed start does not end the daemon.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_folder_moved_while_a_start_fails_is_followed() {
+    let (h, root) = movable();
+    h.run(&["index"]);
+    let obstacle = blocked_fold(&h);
+    let gate = start_gate(&h);
+    fs::write(&gate, "").unwrap();
+    let waiting = gate.with_extension("waiting");
+    let d = Daemon::start_with(
+        &h,
+        &[
+            ("BRAIN_TEST_START_RETRY_MS", "100"),
+            ("BRAIN_TEST_START_GATE", gate.to_str().unwrap()),
+        ],
+    );
+    until("the held start", || waiting.exists(), || d.stderr());
+    fs::create_dir(root.join("cloud")).unwrap();
+    fs::rename(root.join("old"), root.join("cloud/notes")).unwrap();
+    std::os::unix::fs::symlink(root.join("cloud/notes"), root.join("old")).unwrap();
+    fs::remove_file(&waiting).unwrap();
+
+    until(
+        "the folder followed, or the daemon gone",
+        || {
+            let said = d.stderr();
+            said.contains("brain followed it") || said.contains("is a link")
+        },
+        || d.stderr(),
+    );
+    assert!(!d.stderr().contains("is a link"), "{}", d.stderr());
+    fs::remove_file(obstacle).unwrap();
+    wait_followed(&h, &d, &root.join("cloud/notes"));
 }
 
 #[test]

@@ -9,7 +9,7 @@ use rusqlite::Connection;
 
 use crate::Home;
 
-fn data(h: &Home) -> PathBuf {
+pub(crate) fn data(h: &Home) -> PathBuf {
     let data = h.home.path().join("data");
     brain_platform::fs::create_dir_private(&data).unwrap();
     data
@@ -27,7 +27,7 @@ fn released(path: &Path, steps: &db::Migrations, sql: &str) {
     .unwrap();
 }
 
-fn hours(path: &Path) {
+pub(crate) fn hours(path: &Path) {
     released(
         path,
         brain_hours::LEGACY.steps,
@@ -90,19 +90,20 @@ fn old_hours_and_verdicts_come_through_a_writers_start() {
     );
 }
 
-/// Every file and folder under `dir` with what it holds, less the logs and the locks a run takes.
-fn held(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+/// Every file and folder under `dir` with what it holds, less the logs, the locks and
+/// sockets a run makes and an install, which is no record and a big file.
+pub(crate) fn held(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
     let mut out = Vec::new();
     for entry in fs::read_dir(dir).unwrap() {
         let path = entry.unwrap().path();
         let name = path.file_name().unwrap().to_string_lossy().into_owned();
-        if [".lock", "-wal", "-shm"].iter().any(|e| name.ends_with(e)) {
+        if name == "bin" || [".lock", "-wal", "-shm"].iter().any(|e| name.ends_with(e)) {
             continue;
         }
         if path.is_dir() {
             out.extend(held(&path));
             out.push((path, Vec::new()));
-        } else {
+        } else if path.is_file() {
             let bytes = fs::read(&path).unwrap();
             out.push((path, bytes));
         }
