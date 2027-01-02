@@ -52,6 +52,7 @@ mod scheduled;
 mod service;
 mod sessions;
 mod setup;
+mod stage_a;
 // The windows in the tests are shell scripts.
 #[cfg(unix)]
 mod setup_window;
