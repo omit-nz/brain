@@ -383,29 +383,23 @@ fn a_note_with_a_total_alone_is_judged_by_it() {
 }
 
 #[test]
-fn the_counts_kept_for_each_row_hold_nothing_of_zernios_and_do_not_move() {
+fn the_marks_kept_for_each_number_hold_nothing_of_zernios_and_do_not_move() {
     let t = fake().on("/analytics?postId=p2", 200, P1_NUMBERS);
     let text = note_text(&run(&t, &chosen()));
     let line = text
         .lines()
-        .find_map(|l| l.strip_prefix("numbers_by_row: "))
+        .find_map(|l| l.strip_prefix("cells_read: "))
         .unwrap_or_else(|| panic!("{text}"));
-    let rows: Vec<Vec<&str>> = line.split(' ').map(|r| r.split('.').collect()).collect();
-    assert_eq!(rows.len(), 4, "{line}");
-    let mut total = 0;
-    for row in &rows {
-        let [digest, count] = row[..] else {
-            panic!("{line}");
-        };
-        assert_eq!(digest.len(), 8, "{line}");
-        assert!(digest.bytes().all(|b| b.is_ascii_hexdigit()), "{line}");
-        total += count.parse::<usize>().unwrap();
+    let marks: Vec<&str> = line.split(' ').collect();
+    assert_eq!(marks.len(), ALL_READ, "{line}");
+    for mark in marks {
+        assert_eq!(mark.len(), 16, "{line}");
+        assert!(mark.bytes().all(|b| b.is_ascii_hexdigit()), "{line}");
     }
-    assert_eq!(total, ALL_READ);
     assert_eq!(note_text(&run(&t, &chosen())), text);
     // A week with no numbers keeps none.
     let none = run(&fake().on("/analytics?postId=p1", 402, "{}"), &chosen());
-    assert!(!note_text(&none).contains("numbers_by_row"));
+    assert!(!note_text(&none).contains("cells_read"));
 }
 
 #[test]

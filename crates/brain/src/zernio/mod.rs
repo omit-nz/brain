@@ -28,6 +28,8 @@ mod tests_key;
 #[cfg(test)]
 mod tests_list;
 #[cfg(test)]
+mod tests_marks;
+#[cfg(test)]
 mod tests_reads;
 #[cfg(test)]
 mod tests_rows;

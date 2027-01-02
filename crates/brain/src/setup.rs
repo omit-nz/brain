@@ -337,7 +337,7 @@ fn not_taken(what: &str, why: &anyhow::Error) -> anyhow::Error {
 /// Whether Antigravity's MCP config already holds a `brain` entry, made by hand or by an earlier
 /// connect.
 fn agy_entry(home: &Path) -> bool {
-    std::fs::read(home.join(".gemini/config/mcp_config.json"))
+    std::fs::read(connect::antigravity_servers(home))
         .ok()
         .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
         .is_some_and(|c| c["mcpServers"]["brain"].is_object())
