@@ -808,6 +808,24 @@ fn an_index_of_another_folder_is_said_from_the_real_status() {
     assert_eq!(w.opened(), "");
 }
 
+/// A daemon between tries of a start that fails holds its own lock alone. It is there, so nothing is
+/// offered to be turned on.
+#[test]
+fn a_daemon_that_has_not_started_is_not_offered_to_be_turned_on() {
+    let h = crate::mcp::indexed(&[("a.md", "orchard pruning plan\n")]);
+    fs::remove_file(h.home.path().join("config/config.toml")).unwrap();
+    let lock = h.home.path().join("data/daemon.lock");
+    let _daemon = brain_platform::fs::Lock::acquire(&lock).unwrap();
+    let w = Windows::new(0, 1, "");
+    let mut m = w.server(&h, "0");
+    m.text("setup", json!({}));
+    let (said, failed) = outcome_marked(&mut m);
+    assert!(!failed, "{said}");
+    assert!(said.contains("tries again by itself"), "{said}");
+    assert!(!said.contains("turn_updating_on"), "{said}");
+    assert_eq!(w.opened(), "");
+}
+
 /// Claude Code's door and the default one, on a computer that can open a window: as on main.
 #[test]
 fn another_door_opens_no_window() {

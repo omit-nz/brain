@@ -115,7 +115,7 @@ pub fn resolve(vault: &Vault, save: &Path, typed: &str) -> anyhow::Result<String
 }
 
 /// Leaves a request for the daemon to ask the person about, replacing any older one. With no
-/// daemon to show the window it fails with `no_daemon`, which is worded for whoever asked.
+/// daemon serving to show the window it fails with `no_daemon`, which is worded for whoever asked.
 pub fn ask(
     dirs: &Dirs,
     vault: &Vault,
@@ -133,7 +133,7 @@ pub fn ask(
         dialog::supported(),
         "windows are macOS only at first, so nothing can be shared here yet"
     );
-    if !daemon::running(dirs) {
+    if !daemon::serving(dirs) {
         bail!(no_daemon());
     }
     let request = serde_json::to_vec(&Request {

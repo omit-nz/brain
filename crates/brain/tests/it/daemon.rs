@@ -1710,6 +1710,50 @@ fn a_daemon_whose_start_fails_lets_others_write_and_is_said_to_try_again() {
     assert!(d.child.try_wait().unwrap().is_none(), "{}", d.stderr());
 }
 
+/// A daemon over a folder the upgrade refuses, its record still there to read, once its first start
+/// has failed. It tries no other while a test runs.
+pub(crate) fn between_tries(h: &Home) -> Daemon {
+    blocked_fold(h);
+    let d = Daemon::start_with(h, &[("BRAIN_TEST_START_RETRY_MS", "600000")]);
+    wait_not_started(&d);
+    d
+}
+
+/// A yes to a daemon between tries starts nothing, and is not told that it runs.
+#[test]
+fn turning_on_a_daemon_between_tries_says_it_has_not_started() {
+    let h = Home::new();
+    h.init();
+    h.run(&["index"]);
+    let _d = between_tries(&h);
+
+    let (reply, err) = Mcp::start(&h).text("turn_updating_on", json!({"agreed": true}));
+
+    assert!(!err, "{reply}");
+    assert!(reply.contains("tries again by itself"), "{reply}");
+    assert!(!reply.contains("already running"), "{reply}");
+}
+
+/// What a daemon does before it serves can take seconds, and is no failed start.
+#[test]
+fn a_daemon_that_has_yet_to_serve_is_not_said_to_try_again() {
+    let h = Home::new();
+    h.init();
+    h.run(&["index"]);
+    let gate = h.home.path().join("views-gate");
+    fs::write(&gate, "").unwrap();
+    let waiting = gate.with_extension("waiting");
+    let d = Daemon::start_with(&h, &[("BRAIN_TEST_VIEWS_GATE", gate.to_str().unwrap())]);
+    until("the held daemon", || waiting.exists(), || d.stderr());
+
+    let status = h.json(&["status", "--json"]);
+
+    assert_eq!(status["daemon"], true, "{status}");
+    assert_eq!(status["daemon_retrying"], false, "{status}");
+    fs::remove_file(&waiting).unwrap();
+    d.wait_for_passes(1);
+}
+
 /// An upgraded folder's record is read while the daemon's start fails: what is read of it says the
 /// daemon has not started, and no reply offers to turn it on.
 #[test]

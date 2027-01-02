@@ -862,6 +862,20 @@ fn accept_with_no_daemon_exits_3() {
     assert!(!request_left(&h));
 }
 
+/// A daemon between tries of a start that fails opens no window either.
+#[test]
+fn accept_with_a_daemon_that_has_not_started_exits_3() {
+    let h = one_gone();
+    let _d = crate::daemon::between_tries(&h);
+    let mut command = h.command();
+    command.env("BRAIN_TEST_DIALOG", "unused");
+    let ran = run(command, &["accept"], "");
+    answers(&ran, 3, "");
+    assert!(ran.err.contains("tries again by itself"), "{}", ran.err);
+    assert!(!ran.err.contains("brain start"), "{}", ran.err);
+    assert!(!request_left(&h));
+}
+
 #[test]
 fn no_refusal_names_the_memory_file() {
     let h = one_gone();

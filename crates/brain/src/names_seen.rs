@@ -166,8 +166,11 @@ pub fn ask_again(dirs: &Dirs) -> Result<bool, String> {
     if !dialog::can_ask() {
         return Err("no window can open on this computer; brain's docs say what to do".into());
     }
-    if !daemon::running(dirs) {
-        return Err("brain is not running to open the window: start it with `brain start`".into());
+    if !daemon::serving(dirs) {
+        return Err(daemon::not_serving(
+            dirs,
+            "brain is not running to open the window: start it with `brain start`",
+        ));
     }
     release(&dirs.data)
         .and_then(|()| leave_request(&dirs.data))

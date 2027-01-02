@@ -70,15 +70,11 @@ fn a_daemon_waiting_for_a_writer_is_running() {
     }
 }
 
-/// Holds the daemon's lock, as a running daemon does.
-fn daemon_lock(h: &Home) -> Lock {
-    Lock::acquire(
-        &h.home
-            .path()
-            .join("data")
-            .join(brain_index::files::DAEMON_LOCK),
-    )
-    .unwrap()
+/// Holds the daemon's lock and the writer's, as a daemon that serves does.
+fn daemon_lock(h: &Home) -> [Lock; 2] {
+    use brain_index::files::{DAEMON_LOCK, WRITER_LOCK};
+    [DAEMON_LOCK, WRITER_LOCK]
+        .map(|lock| Lock::acquire(&h.home.path().join("data").join(lock)).unwrap())
 }
 
 /// What a refused `brain share` said.
@@ -134,6 +130,22 @@ fn share_says_to_start_the_daemon() {
     let said = refused(&h, "work");
     assert!(said.contains("brain is not running"), "{said}");
     assert!(said.contains("`brain start`"), "{said}");
+}
+
+/// A daemon between tries of a start that fails opens no window, so nothing is left for it.
+#[cfg(target_os = "macos")]
+#[test]
+fn share_with_a_daemon_that_has_not_started_leaves_no_request() {
+    let h = two();
+    let _d = crate::daemon::between_tries(&h);
+    let said = refused(&h, "work");
+    assert!(said.contains("tries again by itself"), "{said}");
+    assert!(!said.contains("brain start"), "{said}");
+    let (reply, err) = Mcp::start(&h).text("share", json!({"folder": "work"}));
+    assert!(err, "{reply}");
+    assert!(reply.contains("tries again by itself"), "{reply}");
+    assert!(!reply.contains("turn_updating_on"), "{reply}");
+    assert_eq!(request(&h), None);
 }
 
 #[cfg(not(target_os = "macos"))]

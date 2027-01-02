@@ -2043,7 +2043,7 @@ fn room_cmd(dirs: &Dirs, clock: &dyn Clock, action: RoomAction) -> anyhow::Resul
             if let Some(line) = unreached {
                 println!("{}", terminal(&line));
             }
-            if !daemon::running(dirs) {
+            if !daemon::serving(dirs) {
                 println!("nothing will be posted until brain daemon is running");
             }
         }
@@ -2640,7 +2640,10 @@ fn share_folder(dirs: &Dirs, folder: &str, now: jiff::Timestamp) -> anyhow::Resu
         println!("{}", terminal(&failed));
     }
     share::ask(dirs, &Vault::open(&config.vault)?, folder, now, || {
-        "brain is not running; start it with `brain start`, then ask again".into()
+        daemon::not_serving(
+            dirs,
+            "brain is not running; start it with `brain start`, then ask again",
+        )
     })?;
     println!("{}", share::ASKED);
     Ok(())

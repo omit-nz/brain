@@ -20,7 +20,7 @@ use brain_platform::dirs::Dirs;
 use brain_platform::fs::{Lock, Privacy, write_atomic};
 
 use crate::config::Config;
-use crate::mcp::updating_refused;
+use crate::mcp::{TRIES_AGAIN, updating_refused};
 
 const TITLE: &str = "brain";
 const YES: &str = "Set up brain";
@@ -327,6 +327,10 @@ fn ask_and_set_up(dirs: &Dirs, name: &str, folder: &Path, state: &Path) -> (Stri
             "brain is set up for {name}, with its notes at {folder}, and its background updating \
              runs, but {} {counted} Say so plainly.",
             unbuilt(&status)
+        ),
+        (false, _) if status["daemon_retrying"] == true => format!(
+            "brain is set up for {name}, with its notes at {folder}, but its background updating \
+             is not running yet. {counted} Say so plainly. {TRIES_AGAIN}"
         ),
         (false, _) => format!(
             "brain is set up for {name}, with its notes at {folder}, but its background updating \

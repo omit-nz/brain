@@ -101,15 +101,30 @@ pub fn writer_lock(dirs: &Dirs) -> PathBuf {
 }
 
 /// Whether a daemon is there, serving or not. Any writer holds `writer.lock`; only a daemon holds
-/// this one.
+/// this one. What is promised of the daemon's work asks `serving`.
 pub fn running(dirs: &Dirs) -> bool {
     Lock::is_held(&dirs.data.join(brain_index::files::DAEMON_LOCK))
 }
 
-/// Whether a daemon is there and has not started, as between the tries of a start that fails. Past
-/// setup it holds `writer.lock` but for then, and for the moments before its first try.
+/// Whether a daemon is there and has not started, as between the tries of a start that fails: past
+/// setup it holds `writer.lock` but for then. While another command holds that lock, and during a
+/// try, this cannot tell it from one that serves.
 pub fn retrying(dirs: &Dirs) -> bool {
     running(dirs) && !crate::out::writer_at_work(dirs)
+}
+
+/// Whether a daemon is there to do what it is left: a window to open, a post to make. One that is
+/// `retrying` does none of it until a start goes through.
+pub fn serving(dirs: &Dirs) -> bool {
+    running(dirs) && crate::out::writer_at_work(dirs)
+}
+
+/// Why nothing can be left for the daemon at a terminal, once `serving` says so.
+pub fn not_serving(dirs: &Dirs, stopped: &str) -> String {
+    if retrying(dirs) {
+        return "brain has not started yet and tries again by itself; `brain status` says when it runs, then ask again".into();
+    }
+    stopped.into()
 }
 
 /// What an import or a pull says of its new notes when another process holds the writer lock. A
@@ -784,6 +799,14 @@ pub fn run(dirs: &Dirs, clock: Arc<dyn Clock>, from_dir: Option<&Path>) -> anyho
     // The daemon's own lock next, for as long as it serves: it is held while the daemon waits for
     // setup, and for the writer's.
     let daemon = wait_for(&dirs.data.join(brain_index::files::DAEMON_LOCK))?;
+    // With a config, the writer's at once too, for `serve`: what comes before it can take seconds,
+    // and a daemon with its own lock alone reads as one whose start failed. Where another writer
+    // has it, `serve` waits.
+    let mut writer = if matches!(Config::find(dirs), Ok(None)) {
+        None
+    } else {
+        Lock::try_acquire(&writer_lock(dirs)).ok().flatten()
+    };
     // A dead daemon's socket, beside this lock, reads as a daemon too busy to answer for as long as
     // this one serves no models: through the wait for another writer, and a start that fails.
     let _ = ipc::clear(&dirs.data, ipc::INFER);
@@ -810,14 +833,20 @@ pub fn run(dirs: &Dirs, clock: Arc<dyn Clock>, from_dir: Option<&Path>) -> anyho
     // Started once, so they outlive a change of notes folder and a missing drive.
     // Only now: a launch file of a daemon still running is that daemon's.
     web::clear_launch_files(&dirs.data);
+    wait_at_gate("BRAIN_TEST_VIEWS_GATE");
     let (host, control) = start_views(dirs, &clock, CONTROL_TIMEOUT);
     // A `brain init` over another folder ends one service and starts the next on that vault.
     let v = loop {
         let update = || update_self(dirs, &*clock, from_dir).ok().flatten();
-        if let Some(v) = wait_for_config(dirs, update, || std::thread::sleep(CONFIG_EVERY)) {
+        let pause = || {
+            // A config that went since: a terminal setup builds the index itself.
+            drop(writer.take());
+            std::thread::sleep(CONFIG_EVERY);
+        };
+        if let Some(v) = wait_for_config(dirs, update, pause) {
             break v;
         }
-        if let Some(v) = serve(dirs, &clock, from_dir)? {
+        if let Some(v) = serve(dirs, &clock, from_dir, writer.take())? {
             break v;
         }
     };
@@ -1086,13 +1115,17 @@ fn chats(dirs: &Dirs) -> Option<brain_chats::supervise::Supervisor> {
 
 /// The daemon's work, holding the writer lock and the vault watcher, which it lets go of when it
 /// returns: with the version it installed, or with nothing when the config names another vault.
-/// Between the tries of a start that fails it lets go of the writer lock too.
+/// Between the tries of a start that fails it lets go of the writer lock too. `writer` is that
+/// lock where `run` has it already.
 fn serve(
     dirs: &Dirs,
     clock: &Arc<dyn Clock>,
     from_dir: Option<&Path>,
+    mut writer: Option<Lock>,
 ) -> anyhow::Result<Option<String>> {
-    let mut writer = Some(wait_for(&writer_lock(dirs))?);
+    if writer.is_none() {
+        writer = Some(wait_for(&writer_lock(dirs))?);
+    }
     // Held until this returns, before the daemon's lock goes, so no two daemons run a reader. A
     // start that fails keeps it: the one reader reads on, and it needs no record of the notes.
     let _chats = chats(dirs);

@@ -5,7 +5,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
-use serde_json::Value;
+use brain_platform::clock::{Clock, SystemClock};
+use serde_json::{Value, json};
 
 use super::daemon::{Daemon, trash, until};
 use super::{Home, texts_in};
@@ -235,6 +236,21 @@ fn scheduling_with_no_daemon_says_so_and_still_holds() {
     let out = ok(&h, &["room", "post", "pelicans", "--at", T1]);
     assert!(out.contains("brain daemon"), "{out}");
     assert_eq!(held(&h).len(), 1);
+}
+
+/// A daemon between tries of a start that fails posts nothing either.
+#[test]
+fn scheduling_with_a_daemon_that_has_not_started_says_so_and_still_holds() {
+    let h = home();
+    let _d = super::daemon::between_tries(&h);
+    let out = ok(&h, &["room", "post", "pelicans", "--at", T1]);
+    assert!(out.contains("nothing will be posted until"), "{out}");
+    let later = (SystemClock.now() + jiff::SignedDuration::from_hours(1)).to_string();
+    let (reply, err) =
+        super::mcp::Mcp::start(&h).text("room_post", json!({"text": "herons", "at": later}));
+    assert!(!err, "{reply}");
+    assert!(reply.contains("Nothing will be posted until"), "{reply}");
+    assert_eq!(held(&h).len(), 2);
 }
 
 #[test]

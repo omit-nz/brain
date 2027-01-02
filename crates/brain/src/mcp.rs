@@ -168,14 +168,15 @@ fn rebuilding(dirs: &Dirs, other: &OtherVault) -> String {
     )
 }
 
+/// What a reply says of a daemon between tries of a start that fails.
+pub(crate) const TRIES_AGAIN: &str = "It has not started yet and tries again by itself. Do not start it, give no command, and do not offer to turn it on.";
+
 /// A reply that finds no daemon: the person is never handed a command unasked, and a daemon they
 /// stopped stays stopped until they say yes, which they are asked once.
 fn left_stopped(dirs: &Dirs, what: &str) -> String {
     // One between tries of a start that fails is there: nothing is to be turned on.
     if daemon::retrying(dirs) {
-        return format!(
-            "{what} It has not started yet and tries again by itself. Do not start it, give no command, and do not offer to turn it on."
-        );
+        return format!("{what} {TRIES_AGAIN}");
     }
     // The yes can only work where `cli::start` finds the install.
     let installed = update::install_dir(&dirs.bin)
@@ -1309,7 +1310,7 @@ impl Call<'_> {
             gap.hold(&mut self.gaps());
         }
         let mut out = Vec::new();
-        if !daemon::running(&self.dirs) || daemon::retrying(&self.dirs) {
+        if !daemon::serving(&self.dirs) {
             out.push(left_stopped(&self.dirs, NO_DAEMON));
         }
         let shown: Vec<&Hit> = found.hits.iter().chain(&found.near).collect();
@@ -1713,7 +1714,7 @@ impl Server {
                 if let Some(line) = unreached {
                     reply.push_str(&format!("\n{line}"));
                 }
-                if !daemon::running(&s.dirs) {
+                if !daemon::serving(&s.dirs) {
                     reply.push_str("\nNothing will be posted until brain's daemon is running.");
                 }
                 return Ok(reply);
@@ -2029,6 +2030,11 @@ impl Server {
             }
             if daemon::running(&s.dirs) {
                 offer::updating_started(&s.dirs.data);
+                if daemon::retrying(&s.dirs) {
+                    return Ok(format!(
+                        "brain's background updating is on and is not running yet. Say so in plain words. {TRIES_AGAIN}"
+                    ));
+                }
                 return Ok("brain's background updating is already running.".into());
             }
             // The error stays in the log: it names a command for a terminal, and the person

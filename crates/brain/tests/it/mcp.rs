@@ -1765,13 +1765,12 @@ fn a_refused_yes_offers_no_search_that_could_not_answer() {
 #[test]
 fn a_yes_while_it_already_runs_starts_nothing() {
     let (h, stub) = installed(&[("a.md", "mailbox\n")]);
-    let _held = brain_platform::fs::Lock::acquire(
-        &h.home
-            .path()
-            .join("data")
-            .join(brain_index::files::DAEMON_LOCK),
-    )
-    .unwrap();
+    // As a daemon that serves holds them.
+    let _held = [
+        brain_index::files::DAEMON_LOCK,
+        brain_index::files::WRITER_LOCK,
+    ]
+    .map(|lock| brain_platform::fs::Lock::acquire(&h.home.path().join("data").join(lock)).unwrap());
     let env = with_stub(&stub);
     let mut m = server(&h, &env);
     let (text, err) = m.text("turn_updating_on", json!({"agreed": true}));
