@@ -95,7 +95,7 @@ impl Work {
         Ok(Work { conn, names })
     }
 
-    /// To read from. No verb takes it.
+    /// To read from, and to note a held follow-up's post. No verb takes it.
     pub fn conn(&self) -> &Connection {
         &self.conn
     }

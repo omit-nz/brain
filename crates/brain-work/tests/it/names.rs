@@ -175,6 +175,25 @@ fn a_listed_follow_up_room_is_refused() {
     refuses(&mut work, |w| block(w, &id, "tooling_ci", "red", "Zorblat"));
 }
 
+/// A `work.db` of brain 0.14.1 can bring a node that already holds a listed room.
+#[test]
+fn an_undo_does_not_put_back_a_listed_follow_up_room() {
+    let (data, mut work) = graph();
+    let id = active(&mut work);
+    block(&mut work, &id, "tooling_ci", "red", "review").unwrap();
+    rusqlite::Connection::open(data.path().join(brain_index::files::BRAIN))
+        .unwrap()
+        .execute("UPDATE work_nodes SET follow_up_room = ?1", [LISTED])
+        .unwrap();
+    let unblocked = verbs::unblock(&mut work, me(), NOW, &id, 3).unwrap();
+    let before = rows(&work);
+    match verbs::undo(&mut work, me(), NOW, &unblocked.batch) {
+        Err(WriteError::Refused(why)) => assert_eq!(why, WHY),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(rows(&work), before, "it wrote something");
+}
+
 #[test]
 fn a_listed_room_or_author_to_wait_on_is_refused() {
     let (_data, mut work) = graph();

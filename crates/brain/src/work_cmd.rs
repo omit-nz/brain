@@ -300,12 +300,8 @@ pub(crate) fn run(dirs: &Dirs, now: Timestamp, action: Action) -> anyhow::Result
 
 /// `room::check_room`, not repeating what was typed, which may be a listed name.
 fn check_room(name: &str) -> anyhow::Result<()> {
-    room::check_room(name).map_err(|_| {
-        anyhow::anyhow!(
-            "that is not a room name: 1 to 40 lowercase letters, digits and dashes, starting with \
-             a letter or digit"
-        )
-    })
+    room::check_room(name)
+        .map_err(|_| anyhow::anyhow!("that is not a room name: {}", room::ROOM_NAME))
 }
 
 fn warn(said: &str) {

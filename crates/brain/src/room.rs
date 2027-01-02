@@ -80,6 +80,9 @@ impl Kind {
     }
 }
 
+pub const ROOM_NAME: &str =
+    "1 to 40 lowercase letters, digits and dashes, starting with a letter or digit";
+
 /// A room name: `^[a-z0-9][a-z0-9-]{0,39}$`. Anything else is refused, never rewritten, so a
 /// name can never reach outside `rooms/`.
 pub fn check_room(name: &str) -> anyhow::Result<()> {
@@ -88,10 +91,7 @@ pub fn check_room(name: &str) -> anyhow::Result<()> {
         && name
             .chars()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
-    anyhow::ensure!(
-        ok,
-        "{name:?} is not a room name: 1 to 40 lowercase letters, digits and dashes, starting with a letter or digit"
-    );
+    anyhow::ensure!(ok, "{name:?} is not a room name: {ROOM_NAME}");
     Ok(())
 }
 

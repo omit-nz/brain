@@ -43,6 +43,10 @@ its rooms are guarded or not: the title, owner, target, done check, wait, blocke
 and evidence are all checked. The refusal names the list, never the name. While a list cannot be
 read, every change is refused. An owner, and what a node is blocked on, is one line.
 
+Only a change is checked. A name listed after it was written stays on the node and in the log of
+changes, which is never cleared. A name that is misspelled or split over two fields is not caught,
+and neither is a program that writes the database itself.
+
 A follow-up post is checked when it is held and again when it is due, in whatever room it goes. It
 is not posted while a name in it is listed.
 

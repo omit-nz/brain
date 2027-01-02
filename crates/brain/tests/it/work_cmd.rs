@@ -884,6 +884,14 @@ fn work_refuses_a_listed_name_and_never_says_it() {
         ]
         .concat(),
         [&["done"][..], on, &["--evidence", "Zorblat"]].concat(),
+        [
+            &["block"][..],
+            on,
+            &["--class", "tooling_ci", "--by", "red"],
+            &["--follow-up", "2099-01-01T08:00:00Z"],
+            &["--follow-up-room", "Zorblat"],
+        ]
+        .concat(),
     ] {
         let said = refused(&h, &args);
         assert!(!said.to_lowercase().contains("zorblat"), "{args:?}: {said}");
