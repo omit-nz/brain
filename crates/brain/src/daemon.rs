@@ -2631,11 +2631,11 @@ mod tests {
 
         // Where the cause cannot be kept, no older one stands for it. No file is put over a folder.
         let why = dirs.data.join(brain_index::files::START_RETRY_WHY);
-        std::fs::remove_file(&why).unwrap();
+        remove(&why).unwrap();
         create_dir_private(&why).unwrap();
         failing.failed(&dirs, "another");
         assert_eq!(why_not_started(&dirs), None);
-        std::fs::remove_dir(&why).unwrap();
+        remove_empty_dir(&why).unwrap();
         failing.failed(&dirs, "another");
         assert_eq!(why_not_started(&dirs).unwrap(), "another");
 
@@ -2791,7 +2791,9 @@ mod tests {
         ))));
     }
     use brain_platform::clock::SystemClock;
-    use brain_platform::fs::{Privacy, create_dir_private, rename_within, write_atomic};
+    use brain_platform::fs::{
+        Privacy, create_dir_private, remove_empty_dir, rename_within, write_atomic,
+    };
 
     /// Writes a file in `root`, making its folders.
     fn put(root: &Path, rel: &str) {
