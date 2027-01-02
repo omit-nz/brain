@@ -1,6 +1,36 @@
 //! `brain uninstall`: takes off this Mac what an install and `brain connect` put there. Notes,
 //! brain's records and its settings are never touched. A step that fails says what to do about it
 //! and the rest still run, but brain itself stays, so that it can be run again.
+//!
+//! This is its contract; `CONTEXT.md` only points here, because what a session loads is limited.
+//! It runs on macOS, and in a debug build on another Unix where `BRAIN_TEST_UNINSTALL=1`.
+//!
+//! It undoes an install and every `brain connect` after a yes at a terminal: the login item, this
+//! brain's daemons however they were started, a running `brain remote on`, what it put in Claude
+//! Code, Codex, Gemini CLI and Antigravity, a feed's and team sync's keys, `brain-meet`, the
+//! `~/.local/bin/brain` link, both PATH lines brain.pkg has written, and last the releases. Each
+//! is taken out only where it runs or leads to this install; another brain's is left and said, and
+//! where brain cannot tell it keeps the thing and says so.
+//!
+//! Claude Code and Codex each see one settings folder a run, so each is asked about every folder
+//! brain knows of (`uninstall::places`: this shell's, the default, the callers' and those beside
+//! the default that name this install), all listed before the yes. One beside it that its name
+//! says is a copy (`.claude.bak`) is left and named. brain's block stays in an AGENTS.md another
+//! Codex folder also reads, through a link, for a server that is not this brain's, or where that
+//! folder's name says it is a copy and its files do not name this install: it is named, and no
+//! tool runs on it.
+//!
+//! A call `brain meet` is recording refuses the whole of it. `update.lock` is held from the first
+//! removal to the last, and refuses the whole of it while an update, which keeps it until the
+//! plugins and the daemon are on the new release, has it. An update installs and starts nothing
+//! once its file or the install is gone. From `bin`, `claude-plugin` and `agy-plugin` only what
+//! brain writes goes (`update::holds_release`, `plugin::unwrite`); anything else there stays and
+//! is named.
+//!
+//! Notes, records, settings and logs stay, and nothing is written into the config. A step that
+//! fails says what to do, the other tools' steps still run, and the program stays so it can be run
+//! again. What a new install or connect writes outside the data folder belongs here too, and in
+//! `tests/it/uninstall/stubs/whole.rs`, which compares every file before and after.
 
 use std::io::{BufRead, ErrorKind, Write};
 use std::path::{Path, PathBuf};
