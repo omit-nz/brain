@@ -142,24 +142,29 @@ fn marks_of_a_storys_likes_and_saves_do_not_keep_a_note_of_release_0_14_1() {
 #[test]
 fn any_other_number_lost_keeps_a_note_of_release_0_14_1_with_stories() {
     let vault = noted(&[("numbers_read", "17"), ("cells_read", STORY_MARKS_0_14_1)]);
-    let keeps = |t: Fake| kept(vault.path(), &run(&t, &chosen()));
+    // `read` is what is left of the stories week's 13, so a case whose edit broke the answer fails.
+    let keeps = |t: Fake, read: usize| {
+        let pulled = run(&t, &chosen());
+        assert_eq!(pulled.read, read, "{:?}", pulled.rows);
+        kept(vault.path(), &pulled);
+    };
     // Another number of a story, the booked one and the native one.
     for lost in [r#""comments":1,"#, r#""views":80,"#, r#""reach":70,"#] {
         let fewer = STORY.replace(lost, "");
         assert_ne!(fewer, STORY);
         for story in ["p2", "n1"] {
             let of = format!("/analytics?postId={story}");
-            keeps(stories(STORY).on(&of, 200, &instagram(&fewer)));
+            keeps(stories(STORY).on(&of, 200, &instagram(&fewer)), 12);
         }
     }
     // The likes or the saves of a post that is no story, in a week with stories.
     for lost in [r#""likes":42,"#, r#""saves":7,"#] {
         let fewer = P1_NUMBERS.replace(lost, "");
         assert_ne!(fewer, P1_NUMBERS);
-        keeps(stories(STORY).on("/analytics?postId=p1", 200, &fewer));
+        keeps(stories(STORY).on("/analytics?postId=p1", 200, &fewer), 12);
     }
     // A story this pull does not show, so it cannot know it for one.
-    keeps(stories(STORY).on_v2(NATIVE, 200, NONE_V2));
+    keeps(stories(STORY).on_v2(NATIVE, 200, NONE_V2), 10);
 }
 
 #[test]
@@ -197,19 +202,37 @@ fn a_note_holds_the_marks_and_the_count_release_0_14_1_reads() {
 }
 
 #[test]
+fn a_note_of_a_week_with_stories_holds_no_marks_for_their_likes_and_saves() {
+    let text = note_text(&run(&stories(STORY), &chosen()));
+    let fm = Split::parse(&text).fm.unwrap().unwrap();
+    let cells = fm.words("cells_read").unwrap();
+    let old: Vec<&str> = STORY_MARKS_0_14_1.split_whitespace().collect();
+    // The same marks releases 0.14.0 and 0.14.1 write, but for the likes and saves of two stories.
+    assert!(cells.split(' ').all(|m| old.contains(&m)), "{cells}");
+    assert_eq!(cells.split(' ').count(), old.len() - 4);
+    assert_eq!(fm.words("numbers_read").as_deref(), Some("13"));
+}
+
+#[test]
 fn a_note_that_counts_by_row_is_judged_by_its_counts() {
     // As a build before the marks wrote it.
     let pulled = run(&whole(), &chosen());
-    let counts = |more: usize| {
-        let of = |r: &super::pull::Row| {
+    // The counts of the pull, with one more held for the row at `raised`.
+    let counts = |raised: Option<usize>| {
+        let of = |(i, r): (usize, &super::pull::Row)| {
             let row = sha(format!("{}\n{}\n{}", r.account_id, r.platform, r.post).as_bytes());
+            let more = usize::from(raised == Some(i));
             format!("{}.{}", &row[..8], r.got.count() + more)
         };
-        pulled.rows.iter().map(of).collect::<Vec<_>>().join(" ")
+        let all = pulled.rows.iter().enumerate().map(of);
+        all.collect::<Vec<_>>().join(" ")
     };
     // The total alone would let either be replaced.
-    for (more, stays) in [(0, false), (1, true)] {
-        let vault = noted(&[("numbers_read", "1"), ("numbers_by_row", &counts(more))]);
+    // One row short is enough, though every other row holds as much as before.
+    let short = pulled.rows.iter().position(|r| r.got.count() > 0);
+    assert!(pulled.rows.iter().filter(|r| r.got.count() > 0).count() > 1);
+    for (raised, stays) in [(None, false), (short, true)] {
+        let vault = noted(&[("numbers_read", "1"), ("numbers_by_row", &counts(raised))]);
         if stays {
             kept(vault.path(), &pulled);
         } else {
