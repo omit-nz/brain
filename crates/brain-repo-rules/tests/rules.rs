@@ -1654,6 +1654,171 @@ fn the_copies_of_the_mac_names_and_of_the_lost_first_try_agree() {
     assert!(the_mac_copies_agree(&one_more).is_err());
 }
 
+/// The step that gives every later step of its job six tests at once.
+const SIX_AT_ONCE: &str = r#"echo "NEXTEST_TEST_THREADS=6" >>"$GITHUB_ENV""#;
+
+/// Whether a step runs on `os` whatever else is so: it has no condition, or one that asks about
+/// `matrix.os` alone. A condition that asks anything else may not hold, so it does not count.
+fn always_on(step: &Yaml, os: &str) -> bool {
+    let Some(condition) = step["if"].as_str() else {
+        return step["if"].is_badvalue();
+    };
+    condition.split("&&").all(|term| {
+        let words: Vec<&str> = term.split_whitespace().collect();
+        match words[..] {
+            ["matrix.os", "==", named] => named == format!("'{os}'"),
+            ["matrix.os", "!=", named] => named != format!("'{os}'"),
+            _ => false,
+        }
+    })
+}
+
+/// Whether a step runs tests with nextest, and not only builds them.
+fn runs_tests(step: &Yaml) -> bool {
+    nextest_calls(step, "cargo")
+        .iter()
+        .any(|call| call.iter().any(|w| w == "run") && !call.iter().any(|w| w == "--no-run"))
+}
+
+/// Both Mac jobs run every test pass six tests at once: a step that always runs on the job's own
+/// system says so ahead of the first pass, and no pass says a number of its own.
+fn the_mac_runs_six_at_once(workflow: &str) -> Result<(), String> {
+    let docs = YamlLoader::load_from_str(workflow).map_err(|e| e.to_string())?;
+    for name in MAC_TESTS {
+        let job = &docs[0]["jobs"][name];
+        let systems = job["strategy"]["matrix"]["os"]
+            .as_vec()
+            .filter(|systems| !systems.is_empty())
+            .ok_or(format!("{name} names no system"))?;
+        let steps = job["steps"]
+            .as_vec()
+            .ok_or(format!("{name} has no steps"))?;
+        let first = steps
+            .iter()
+            .position(runs_tests)
+            .ok_or(format!("{name} runs no tests"))?;
+        for os in systems {
+            let os = os
+                .as_str()
+                .ok_or(format!("{name} has a system with no name"))?;
+            let set = steps
+                .iter()
+                .position(|s| {
+                    s["run"].as_str().map(str::trim) == Some(SIX_AT_ONCE) && always_on(s, os)
+                })
+                .ok_or(format!("{name} has no step that sets six at once on {os}"))?;
+            if set > first {
+                return Err(format!("{name} sets six at once after its first tests"));
+            }
+        }
+        for step in steps.iter().filter(|step| runs_tests(step)) {
+            // Every word of the script, because a `&&` in an expression ends what `nextest_calls` reads.
+            let flagged = step["run"]
+                .as_str()
+                .unwrap_or_default()
+                .split_whitespace()
+                .map(|word| word.trim_start_matches(['"', '\'']))
+                .any(|word| {
+                    word.starts_with("-j")
+                        || word.starts_with("--jobs")
+                        || word.starts_with("--test-threads")
+                });
+            if flagged {
+                return Err(format!("{name} passes a test step its own number at once"));
+            }
+            if !step["env"]["NEXTEST_TEST_THREADS"].is_badvalue() {
+                return Err(format!("{name} gives a test step its own number in env"));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn the_mac_tests_run_six_at_once() {
+    let workflow = fs::read_to_string(root().join(".github/workflows/ci.yml")).unwrap();
+    assert_eq!(the_mac_runs_six_at_once(&workflow), Ok(()));
+    let step = format!(
+        "      - name: Six tests at once\n        if: matrix.os == 'macos-15'\n        run: {SIX_AT_ONCE}\n"
+    );
+    let pass = "        run: cargo nextest run --workspace --locked\n";
+    let sync = "run: cargo nextest run -p brain --locked --features team-sync ${{ github.event_name == 'pull_request' && '-E \"test(#sync*)\"' || '' }}";
+    let none_on = |job: &str, os: &str| format!("{job} has no step that sets six at once on {os}");
+    let flag = "mac-first passes a test step its own number at once";
+    let removed = planted(&workflow, &step, "");
+    for (fault, broken, said) in [
+        (
+            "the step removed",
+            removed.clone(),
+            none_on("mac-first", "macos-15"),
+        ),
+        (
+            "the step after the first test pass",
+            planted(&removed, pass, &format!("{pass}{step}")),
+            "mac-first sets six at once after its first tests".into(),
+        ),
+        (
+            "three at once",
+            planted(
+                &workflow,
+                "NEXTEST_TEST_THREADS=6",
+                "NEXTEST_TEST_THREADS=3",
+            ),
+            none_on("mac-first", "macos-15"),
+        ),
+        (
+            "a condition that may not hold",
+            planted(
+                &workflow,
+                "if: matrix.os == 'macos-15'\n        run: echo \"NEXTEST",
+                "if: matrix.os == 'macos-15' && github.event_name == 'push'\n        run: echo \"NEXTEST",
+            ),
+            none_on("mac-first", "macos-15"),
+        ),
+        (
+            "the first job on another system",
+            planted_in(&workflow, "mac-first", "os: [macos-15]", "os: [macos-26]"),
+            none_on("mac-first", "macos-26"),
+        ),
+        (
+            "the second job on another system",
+            planted_in(&workflow, "mac-second", "os: [macos-15]", "os: [macos-26]"),
+            none_on("mac-second", "macos-26"),
+        ),
+        (
+            "the second job with steps of its own",
+            planted_in(
+                &workflow,
+                "mac-second",
+                "    steps: *test_steps\n",
+                "    steps:\n      - run: cargo nextest run --workspace --locked\n",
+            ),
+            none_on("mac-second", "macos-15"),
+        ),
+        (
+            "--test-threads on the team sync pass",
+            planted(&workflow, sync, &format!("{sync} --test-threads 3")),
+            flag.into(),
+        ),
+        (
+            "-j on the first pass",
+            planted(&workflow, pass, &pass.replace("--locked", "--locked -j3")),
+            flag.into(),
+        ),
+        (
+            "a number in a pass's env",
+            planted(
+                &workflow,
+                pass,
+                &format!("{pass}        env:\n          NEXTEST_TEST_THREADS: 3\n"),
+            ),
+            "mac-first gives a test step its own number in env".into(),
+        ),
+    ] {
+        assert_eq!(the_mac_runs_six_at_once(&broken), Err(said), "{fault}");
+    }
+}
+
 /// A release is built from nothing: no cache a branch or an earlier run wrote reaches what ships.
 #[test]
 fn release_builds_without_a_compile_cache() {
