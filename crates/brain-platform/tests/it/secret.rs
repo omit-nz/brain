@@ -73,13 +73,61 @@ fn skip_line(test: &str, mac: bool, runner: Option<&OsStr>) -> Option<String> {
     })
 }
 
-/// Runs the body of a test that reaches the Mac's login keychain, where `skip_line` lets it.
-#[cfg(any(target_os = "macos", windows))]
+/// The one door to a body that reaches the Mac's login keychain. A GitHub job that does not say
+/// what its runner is fails, so that CI never skips these without a sound.
 fn where_the_keychain_is_thrown_away(test: &str, body: fn()) {
+    let mac = cfg!(target_os = "macos");
     let runner = std::env::var_os("RUNNER_ENVIRONMENT");
-    match skip_line(test, cfg!(target_os = "macos"), runner.as_deref()) {
+    assert!(
+        !mac || runner.is_some() || std::env::var_os("GITHUB_ACTIONS").is_none(),
+        "{test}: this GitHub job has no RUNNER_ENVIRONMENT"
+    );
+    match skip_line(test, mac, runner.as_deref()) {
         Some(line) => eprintln!("{line}"),
         None => body(),
+    }
+}
+
+/// Run by the test below, each time with a runner of its own. The body reaches nothing.
+#[test]
+#[ignore = "run by the_door_opens_only_on_a_hosted_runner"]
+fn a_body_behind_the_door() {
+    where_the_keychain_is_thrown_away("a_body_behind_the_door", || println!("the body ran"));
+}
+
+#[test]
+fn the_door_opens_only_on_a_hosted_runner() {
+    let mac = cfg!(target_os = "macos");
+    // The runner, whether this is a GitHub job, and whether the body runs on a Mac.
+    for (runner, actions, opens) in [
+        (None, false, false),
+        (Some("self-hosted"), true, false),
+        (Some("github-hosted"), true, true),
+        (None, true, false),
+    ] {
+        let mut run = Command::new(std::env::current_exe().unwrap());
+        run.args(["secret::a_body_behind_the_door", "--exact", "--ignored"])
+            .arg("--nocapture")
+            .env_remove("RUNNER_ENVIRONMENT")
+            .env_remove("GITHUB_ACTIONS");
+        if let Some(runner) = runner {
+            run.env("RUNNER_ENVIRONMENT", runner);
+        }
+        if actions {
+            run.env("GITHUB_ACTIONS", "true");
+        }
+        let out = run.output().unwrap();
+        let said = String::from_utf8_lossy(&out.stdout);
+        let err = String::from_utf8_lossy(&out.stderr);
+        let case = format!("{runner:?}, actions {actions}: {said}\n{err}");
+        assert_eq!(said.contains("the body ran"), !mac || opens, "{case}");
+        assert_eq!(
+            err.contains("SKIPPED a_body_behind_the_door"),
+            mac && !opens && !(actions && runner.is_none()),
+            "{case}"
+        );
+        let silent_ci = mac && actions && runner.is_none();
+        assert_eq!(out.status.success(), !silent_ci, "{case}");
     }
 }
 
@@ -99,21 +147,43 @@ fn only_a_hosted_runner_reaches_the_login_keychain() {
     assert_eq!(skip_line("a_test", false, None), None);
 }
 
-/// Read from the source: running an unguarded one to find out is the harm.
+/// Read from the source: running an unguarded one to find out is the harm. It holds these two, and
+/// a new test of the login keychain has to be added here.
 #[test]
-fn every_login_keychain_test_asks_first() {
+fn the_two_login_keychain_bodies_are_reached_only_through_the_door() {
     let source = include_str!("secret.rs").replace("\r\n", "\n");
+    let nextest = include_str!("../../../../.config/nextest.toml");
+    for (door, body) in [
+        (
+            "the_mac_keychain_keeps_and_forgets_a_feed_key",
+            "a_feed_key_is_kept_and_forgotten",
+        ),
+        ("released_keys_are_found", "look_for_released_keys"),
+    ] {
+        let opening = format!("fn {door}() {{\n");
+        let (_, rest) = source.split_once(&opening).expect(door);
+        let (whole, _) = rest.split_once("\n}\n").expect(door);
+        let whole: String = whole.split_whitespace().collect();
+        assert_eq!(
+            whole.replace(",)", ")"),
+            format!("where_the_keychain_is_thrown_away(\"{door}\",{body});"),
+            "{door} is more than the door"
+        );
+        let called = format!("{body}()");
+        assert_eq!(
+            source.matches(&called).count(),
+            1,
+            "{body} is called past the door"
+        );
+    }
+    // A skip is only seen where nextest shows a passing test's output.
     for name in [
         "the_mac_keychain_keeps_and_forgets_a_feed_key",
         "keys_a_released_brain_kept_are_found",
     ] {
-        let opening = format!("\nfn {name}() {{\n");
-        let (_, body) = source.split_once(&opening).expect(name);
-        let (body, _) = body.split_once("\n}\n").expect(name);
         assert!(
-            body.trim_start()
-                .starts_with("where_the_keychain_is_thrown_away("),
-            "{name} reaches the login keychain of whoever runs it"
+            nextest.contains(&format!("test(=secret::{name})")),
+            "{name}"
         );
     }
 }
@@ -163,6 +233,10 @@ fn a_feed_key_is_kept_and_forgotten() {
 /// path as spelled), the login keychain on macOS, and the bytes as they are. On Linux this runs in
 /// the throwaway keyring of `secret_linux`.
 pub fn released_keys_are_found() {
+    where_the_keychain_is_thrown_away("released_keys_are_found", look_for_released_keys);
+}
+
+fn look_for_released_keys() {
     // A folder no install has, and the first eight bytes of the SHA-256 of its path.
     let mut dirs = Dirs::from_home(Path::new("/nowhere"));
     dirs.data = "/brain-released-form-test".into();
@@ -213,10 +287,7 @@ pub fn released_keys_are_found() {
 #[cfg(any(target_os = "macos", windows))]
 #[test]
 fn keys_a_released_brain_kept_are_found() {
-    where_the_keychain_is_thrown_away(
-        "keys_a_released_brain_kept_are_found",
-        released_keys_are_found,
-    );
+    released_keys_are_found();
 }
 
 /// A scratch data folder whose items are forgotten on the way out, a failed test's included: on
@@ -228,6 +299,13 @@ struct Scratch {
 
 impl Scratch {
     fn new() -> Scratch {
+        // On a Mac only the files stand in: an ignored child run by hand would reach the login
+        // keychain.
+        assert!(
+            !cfg!(target_os = "macos")
+                || std::env::var_os("BRAIN_TEST_SECRETS").is_some_and(|v| v == "1"),
+            "run this through its parent test, which asks for the stand-in files"
+        );
         let home = tempfile::tempdir().unwrap();
         let dirs = Dirs::from_home(home.path());
         Scratch { _home: home, dirs }
