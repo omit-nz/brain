@@ -73,14 +73,24 @@ fn skip_line(test: &str, mac: bool, runner: Option<&OsStr>) -> Option<String> {
     })
 }
 
+/// Whether this is a GitHub job on a Mac that does not say what its runner is. An empty name says
+/// no more than an absent one.
+fn no_runner_named(mac: bool, github_job: bool, runner: Option<&OsStr>) -> bool {
+    mac && github_job && runner.is_none_or(OsStr::is_empty)
+}
+
+/// What the door fails with in such a job.
+const NO_RUNNER: &str = "this GitHub job names no runner in RUNNER_ENVIRONMENT";
+
 /// The one door to a body that reaches the Mac's login keychain. A GitHub job that does not say
 /// what its runner is fails, so that CI never skips these without a sound.
 fn where_the_keychain_is_thrown_away(test: &str, body: fn()) {
     let mac = cfg!(target_os = "macos");
     let runner = std::env::var_os("RUNNER_ENVIRONMENT");
+    let github_job = std::env::var_os("GITHUB_ACTIONS").is_some();
     assert!(
-        !mac || runner.is_some() || std::env::var_os("GITHUB_ACTIONS").is_none(),
-        "{test}: this GitHub job has no RUNNER_ENVIRONMENT"
+        !no_runner_named(mac, github_job, runner.as_deref()),
+        "{test}: {NO_RUNNER}"
     );
     match skip_line(test, mac, runner.as_deref()) {
         Some(line) => eprintln!("{line}"),
@@ -104,6 +114,7 @@ fn the_door_opens_only_on_a_hosted_runner() {
         (Some("self-hosted"), true, false),
         (Some("github-hosted"), true, true),
         (None, true, false),
+        (Some(""), true, false),
     ] {
         let mut run = Command::new(std::env::current_exe().unwrap());
         run.args(["secret::a_body_behind_the_door", "--exact", "--ignored"])
@@ -120,14 +131,37 @@ fn the_door_opens_only_on_a_hosted_runner() {
         let said = String::from_utf8_lossy(&out.stdout);
         let err = String::from_utf8_lossy(&out.stderr);
         let case = format!("{runner:?}, actions {actions}: {said}\n{err}");
+        let silent_ci = mac && actions && runner.is_none_or(str::is_empty);
         assert_eq!(said.contains("the body ran"), !mac || opens, "{case}");
         assert_eq!(
             err.contains("SKIPPED a_body_behind_the_door"),
-            mac && !opens && !(actions && runner.is_none()),
+            mac && !opens && !silent_ci,
             "{case}"
         );
-        let silent_ci = mac && actions && runner.is_none();
         assert_eq!(out.status.success(), !silent_ci, "{case}");
+        let refused = err.contains(&format!("a_body_behind_the_door: {NO_RUNNER}"));
+        assert_eq!(refused, silent_ci, "{case}");
+    }
+}
+
+/// The child above fails on a Mac alone, so what it goes by is held here on every system.
+#[test]
+fn a_github_job_on_a_mac_has_to_name_its_runner() {
+    for (mac, github_job, runner, fails) in [
+        (true, true, None, true),
+        (true, true, Some(""), true),
+        (true, true, Some("self-hosted"), false),
+        (true, true, Some("github-hosted"), false),
+        (true, false, None, false),
+        (true, false, Some(""), false),
+        (false, true, None, false),
+        (false, true, Some(""), false),
+    ] {
+        assert_eq!(
+            no_runner_named(mac, github_job, runner.map(OsStr::new)),
+            fails,
+            "mac {mac}, GitHub job {github_job}, runner {runner:?}"
+        );
     }
 }
 
@@ -145,6 +179,47 @@ fn only_a_hosted_runner_reaches_the_login_keychain() {
     }
     assert_eq!(on_a_mac(Some("github-hosted")), None);
     assert_eq!(skip_line("a_test", false, None), None);
+}
+
+/// Whether nextest shows what `secret::{name}` prints when it passes: an override that is for that
+/// test by name, in a filter of names joined by `|`, sets `success-output` to a value that shows it.
+fn output_is_shown(nextest: &str, name: &str) -> bool {
+    let config: toml::Table = toml::from_str(nextest).unwrap();
+    let named = format!("test(=secret::{name})");
+    let overrides = config["profile"]["default"]["overrides"].as_array();
+    overrides.unwrap().iter().any(|entry| {
+        let text = |key| entry.get(key).and_then(toml::Value::as_str);
+        text("filter").is_some_and(|f| f.split('|').any(|one| one.trim() == named))
+            && matches!(
+                text("success-output"),
+                Some("final" | "immediate" | "immediate-final")
+            )
+    })
+}
+
+#[test]
+fn an_override_shows_a_skip_only_with_success_output() {
+    let with = |filter: &str, rest: &str| {
+        format!("[[profile.default.overrides]]\nfilter = '{filter}'\n{rest}\n")
+    };
+    let both = "test(=secret::other) | test(=secret::a_test)";
+    for (filter, rest, shown) in [
+        (both, "success-output = 'final'", true),
+        (both, "success-output = 'immediate'", true),
+        (both, "success-output = 'immediate-final'", true),
+        (both, "success-output = 'never'", false),
+        (both, "failure-output = 'final'", false),
+        (both, "", false),
+        ("test(=secret::other)", "success-output = 'final'", false),
+        (
+            "not test(=secret::a_test)",
+            "success-output = 'final'",
+            false,
+        ),
+    ] {
+        let config = with(filter, rest);
+        assert_eq!(output_is_shown(&config, "a_test"), shown, "{config}");
+    }
 }
 
 /// Read from the source: running an unguarded one to find out is the harm. It holds these two, and
@@ -182,8 +257,8 @@ fn the_two_login_keychain_bodies_are_reached_only_through_the_door() {
         "keys_a_released_brain_kept_are_found",
     ] {
         assert!(
-            nextest.contains(&format!("test(=secret::{name})")),
-            "{name}"
+            output_is_shown(nextest, name),
+            "no override in .config/nextest.toml shows what {name} prints"
         );
     }
 }
@@ -290,6 +365,31 @@ fn keys_a_released_brain_kept_are_found() {
     released_keys_are_found();
 }
 
+/// Whether a scratch folder's items may be made here. On a Mac only the files may stand in, or an
+/// ignored child run by hand would reach the login keychain, and only a debug build has them: a
+/// release build does not read the variable.
+fn scratch_allowed(mac: bool, debug: bool, asked: Option<&OsStr>) -> bool {
+    !mac || (debug && asked == Some(OsStr::new("1")))
+}
+
+#[test]
+fn on_a_mac_only_a_debug_build_asked_for_files_makes_a_scratch_folder() {
+    for asked in [None, Some(""), Some("0"), Some("true"), Some("1")] {
+        for (mac, debug, allowed) in [
+            (false, false, true),
+            (false, true, true),
+            (true, false, false),
+            (true, true, asked == Some("1")),
+        ] {
+            assert_eq!(
+                scratch_allowed(mac, debug, asked.map(OsStr::new)),
+                allowed,
+                "mac {mac}, debug {debug}, asked {asked:?}"
+            );
+        }
+    }
+}
+
 /// A scratch data folder whose items are forgotten on the way out, a failed test's included: on
 /// Windows and Linux they are in the store of whoever runs it.
 struct Scratch {
@@ -299,12 +399,13 @@ struct Scratch {
 
 impl Scratch {
     fn new() -> Scratch {
-        // On a Mac only the files stand in: an ignored child run by hand would reach the login
-        // keychain.
         assert!(
-            !cfg!(target_os = "macos")
-                || std::env::var_os("BRAIN_TEST_SECRETS").is_some_and(|v| v == "1"),
-            "run this through its parent test, which asks for the stand-in files"
+            scratch_allowed(
+                cfg!(target_os = "macos"),
+                cfg!(debug_assertions),
+                std::env::var_os("BRAIN_TEST_SECRETS").as_deref()
+            ),
+            "run this in a debug build through its parent test, which asks for the stand-in files"
         );
         let home = tempfile::tempdir().unwrap();
         let dirs = Dirs::from_home(home.path());
