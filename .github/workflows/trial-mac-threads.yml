@@ -16,8 +16,8 @@ jobs:
       # Two at a time, so the merge queue still has runners.
       max-parallel: 2
       matrix:
-        threads: [6, 9]
-        run: [1, 2]
+        threads: [6]
+        run: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
     runs-on: macos-15
     env:
       LL_MODEL_CACHE_DIR: ${{ github.workspace }}/.model-cache
