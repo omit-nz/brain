@@ -875,6 +875,11 @@ fn every_work_schema_upgrades_with_what_it_was_told() {
     let fixtures: Vec<PathBuf> = (1..=BRAIN_WORK_MIGRATIONS.steps.len())
         .map(|n| dir.join(format!("{n}.sql")))
         .collect();
+    // A table a step had not made is passed over, so the last one must hold them all.
+    let last = Connection::open_in_memory().unwrap();
+    last.execute_batch(&fs::read_to_string(fixtures.last().unwrap()).unwrap())
+        .unwrap();
+    assert_eq!(columns(&last).len(), TABLES.len());
     let adds = (
         "9998_note",
         "ALTER TABLE work_nodes ADD COLUMN note TEXT NOT NULL DEFAULT '';",
