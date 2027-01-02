@@ -653,6 +653,7 @@ version = "0.9.0"
 dependencies = [
  "anyhow",
  "brain-index",
+ "brain-note",
  "brain-platform",
  "jiff 0.2.46",
  "omit-agent-trace",
