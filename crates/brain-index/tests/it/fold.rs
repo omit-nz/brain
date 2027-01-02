@@ -3455,61 +3455,71 @@ fn retire_child() {
     retired(Path::new(&data)).unwrap();
 }
 
-#[test]
-fn a_fold_cut_anywhere_leaves_each_file_original_or_stub_with_its_copy() {
+/// A fold cut at `point` leaves each file as it was, or a stub with its copy, and the next run
+/// finishes it.
+fn cut_while_stubbing(point: &str) {
     // One name has no file, so its stub is built aside.
     let setup = |f: &Fixture| {
         everything_old(f);
         remove_db(&f.data.path().join("activity.db"));
     };
-    let points = NAMES
+    let f = Fixture::new();
+    setup(&f);
+    beside(&f);
+    let was: Vec<Option<Vec<String>>> = NAMES
         .iter()
-        .flat_map(|n| [format!("stub:{n}"), format!("stubbed:{n}")])
-        .chain(["stubs-done".to_string()]);
-    for point in points {
-        let f = Fixture::new();
-        setup(&f);
-        beside(&f);
-        let was: Vec<Option<Vec<String>>> = NAMES
-            .iter()
-            .map(|n| {
-                let path = f.data.path().join(n);
-                path.exists().then(|| everything(&path))
-            })
-            .collect();
+        .map(|n| {
+            let path = f.data.path().join(n);
+            path.exists().then(|| everything(&path))
+        })
+        .collect();
 
-        cut_at(&f, "retire_child", &point);
+    cut_at(&f, "retire_child", point);
 
-        for (name, was) in NAMES.iter().zip(&was) {
-            let path = f.data.path().join(name);
-            match was {
-                None => assert!(!path.exists() || is_stub(&path), "{point}: {name}"),
-                Some(was) if is_stub(&path) => {
-                    let copy = newest_copy(&f, name).unwrap_or_else(|| panic!("{point}: {name}"));
-                    assert_eq!(&everything(&copy), was, "{point}: {name}");
-                }
-                Some(was) => assert_eq!(&everything(&path), was, "{point}: {name}"),
+    for (name, was) in NAMES.iter().zip(&was) {
+        let path = f.data.path().join(name);
+        match was {
+            None => assert!(!path.exists() || is_stub(&path), "{point}: {name}"),
+            Some(was) if is_stub(&path) => {
+                let copy = newest_copy(&f, name).unwrap_or_else(|| panic!("{point}: {name}"));
+                assert_eq!(&everything(&copy), was, "{point}: {name}");
             }
+            Some(was) => assert_eq!(&everything(&path), was, "{point}: {name}"),
         }
-        if point != "stubs-done" {
-            assert!(f.data.path().join("hours-copies").exists(), "{point}");
-        }
-
-        upgrade_all(&f);
-
-        for name in NAMES {
-            assert!(is_stub(&f.data.path().join(name)), "{point}: {name}");
-        }
-        assert_eq!(folded(&f), ALL_FOLDED, "{point}");
-        assert_eq!(
-            column(&brain_db(&f), "SELECT name FROM clients"),
-            ["Client One"],
-            "{point}"
-        );
-        assert_eq!(notice(&f, "legacy_written"), [""; 0], "{point}");
-        assert!(!f.data.path().join("hours-copies").exists(), "{point}");
-        assert!(!f.data.path().join(files::BRAIN_MADE).exists(), "{point}");
     }
+    if point != "stubs-done" {
+        assert!(f.data.path().join("hours-copies").exists(), "{point}");
+    }
+
+    upgrade_all(&f);
+
+    for name in NAMES {
+        assert!(is_stub(&f.data.path().join(name)), "{point}: {name}");
+    }
+    assert_eq!(folded(&f), ALL_FOLDED, "{point}");
+    assert_eq!(
+        column(&brain_db(&f), "SELECT name FROM clients"),
+        ["Client One"],
+        "{point}"
+    );
+    assert_eq!(notice(&f, "legacy_written"), [""; 0], "{point}");
+    assert!(!f.data.path().join("hours-copies").exists(), "{point}");
+    assert!(!f.data.path().join(files::BRAIN_MADE).exists(), "{point}");
+}
+
+#[test]
+fn a_fold_cut_before_a_stub_leaves_each_file_original_or_stub_with_its_copy() {
+    for name in NAMES {
+        cut_while_stubbing(&format!("stub:{name}"));
+    }
+}
+
+#[test]
+fn a_fold_cut_after_a_stub_leaves_each_file_original_or_stub_with_its_copy() {
+    for name in NAMES {
+        cut_while_stubbing(&format!("stubbed:{name}"));
+    }
+    cut_while_stubbing("stubs-done");
 }
 
 // Stage B: `cache.db` from the copies.
