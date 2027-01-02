@@ -7,7 +7,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
-use brain_platform::fs::{copy_private, create_dir_private, remove_any, tighten_private_file};
+use brain_platform::fs::{
+    copy_private, create_dir_private, remove, remove_any, tighten_private_file,
+};
 use rusqlite::{Connection, ErrorCode, OptionalExtension};
 
 use crate::db::beside;
@@ -308,6 +310,8 @@ fn rolled_back(data: &Path, path: &Path) -> anyhow::Result<PathBuf> {
     create_dir_private(&dir)?;
     let copy = dir.join(path.file_name().context("a database path has a name")?);
     for end in ["", "-wal", "-journal"] {
+        // The look can read one file twice, and a copy is never written over.
+        remove(&beside(&copy, end))?;
         let from = beside(path, end);
         if from.exists() {
             copy_private(&from, &beside(&copy, end))?;

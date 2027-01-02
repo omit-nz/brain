@@ -16,7 +16,6 @@ uuid.workspace = true
 
 [dev-dependencies]
 brain-note = { path = "../brain-note" }
-jiff.workspace = true
 brain-platform = { path = "../brain-platform" }
 tempfile.workspace = true
 

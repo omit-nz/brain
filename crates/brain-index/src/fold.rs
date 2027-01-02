@@ -251,16 +251,17 @@ fn fold(
     all?;
     // A file's `meta` writes its gap over the one there.
     let was = store::gap(&tx)?;
-    // Whether any source may carry something said since the upgrade.
-    let mut heard = !unreadable.is_empty();
+    // Whether any source may carry something said since the upgrade. The work graph holds no
+    // choice of what is shared, so only a write to one already folded counts.
+    let mut heard = unreadable.iter().any(|l| l.file != files::WORK);
     for (i, ((l, _), (number, holds))) in sources.iter().zip(&holdings).enumerate() {
         let read = format!("read:{}", l.file);
         // One made before the work graph was folded may hold a graph of its own, which is never
         // replaced.
         let own_graph = l.file == files::WORK && has_batches(&tx)?;
         let unmerged = upgraded && own_graph && !folded.iter().any(|f| f == l.file);
-        // A graph of brain.db's own, not yet left or left as it is now, is no news.
-        heard |= !(own_graph && (unmerged || meta(&tx, &read)?.as_ref() == Some(holds)));
+        heard |= l.file != files::WORK
+            || (folded.iter().any(|f| f == l.file) && meta(&tx, &read)?.as_ref() != Some(holds));
         if upgraded && (folded.iter().any(|f| f == l.file) || own_graph) {
             // Its rows stay in the archive.
             let (read_fences, all) = fences(&tx, |fence| {

@@ -392,6 +392,9 @@ fn a_graph_left_unmerged_is_left_once_and_keeps_sharing() {
 fn an_unreadable_work_db_loses_nothing_kept_from_being_read() {
     let f = Folder::new();
     f.start().unwrap();
+    f.open(files::BRAIN)
+        .execute("UPDATE vaults SET shared_folder = 'team'", [])
+        .unwrap();
     for end in ["-wal", "-shm"] {
         let _ = fs::remove_file(f.at(&format!("{}{end}", files::WORK)));
     }
@@ -414,6 +417,73 @@ fn an_unreadable_work_db_loses_nothing_kept_from_being_read() {
         count("SELECT count(*) FROM meta WHERE key = 'notice.fence_loss'"),
         0
     );
+    assert_eq!(
+        count("SELECT count(*) FROM vaults WHERE shared_folder = 'team'"),
+        1
+    );
+}
+
+/// A `brain.db` made before `work.db` was folded, beside one that holds no node.
+#[test]
+fn an_empty_graph_first_folded_after_the_upgrade_keeps_sharing() {
+    let f = Folder::new();
+    f.start().unwrap();
+    let brain = f.open(files::BRAIN);
+    brain
+        .execute("DELETE FROM meta WHERE key = ?1", ["folded:work.db"])
+        .unwrap();
+    brain
+        .execute("UPDATE vaults SET shared_folder = 'team'", [])
+        .unwrap();
+    let old = f.released();
+    old.execute_batch(
+        "PRAGMA foreign_keys = OFF;
+         DELETE FROM work_edges; DELETE FROM work_clears; DELETE FROM work_wakes;
+         DELETE FROM work_late; DELETE FROM work_late_posts; DELETE FROM work_moves;
+         DELETE FROM work_nodes; DELETE FROM changes; DELETE FROM batches;",
+    )
+    .unwrap();
+    drop(old);
+
+    f.start().unwrap();
+
+    let shared: Option<String> = brain
+        .query_row("SELECT shared_folder FROM vaults", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(shared.as_deref(), Some("team"));
+}
+
+/// A look that reads `work.db` twice, once for itself and once for the graph set aside.
+#[test]
+fn a_cut_work_db_beside_a_graph_set_aside_is_folded() {
+    let f = Folder::new();
+    let writing = f.open("writing.db");
+    writing.execute_batch(GRAPH).unwrap();
+    writing
+        .execute_batch(
+            "PRAGMA journal_mode = DELETE;
+             CREATE TABLE bulk(x);
+             PRAGMA cache_size = 1;
+             BEGIN;
+             WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 50)
+             INSERT INTO bulk SELECT zeroblob(5000) FROM n;",
+        )
+        .unwrap();
+    for end in ["", "-journal"] {
+        let from = f.at(&format!("writing.db{end}"));
+        fs::copy(from, f.at(&format!("{}{end}", files::WORK))).unwrap();
+    }
+    drop(writing);
+    fs::remove_file(f.at("writing.db")).unwrap();
+    fs::write(f.at("work.db.unreadable-1"), b"").unwrap();
+
+    f.start().unwrap();
+
+    let nodes: i64 = f
+        .open(files::BRAIN)
+        .query_row("SELECT count(*) FROM work_nodes", [], |r| r.get(0))
+        .unwrap();
+    assert!(nodes > 0);
 }
 
 /// The posts about passed dates are not on main yet. What 0.14.1 told stays told: its own question

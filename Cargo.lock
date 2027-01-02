@@ -848,7 +848,6 @@ dependencies = [
  "brain-index",
  "brain-note",
  "brain-platform",
- "jiff 0.2.46",
  "rusqlite",
  "serde_json",
  "tempfile",
