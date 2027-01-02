@@ -80,6 +80,8 @@ pub trait Names {
 pub struct Work {
     pub(crate) conn: Connection,
     pub(crate) names: Box<dyn Names + Send>,
+    /// The id of the vault whose rooms a write names, '' when it is not known.
+    pub(crate) vault: String,
 }
 
 impl Work {
@@ -92,10 +94,23 @@ impl Work {
             Durability::Full,
             BUSY,
         )?;
-        Ok(Work { conn, names })
+        Ok(Work {
+            conn,
+            names,
+            vault: String::new(),
+        })
     }
 
-    /// To read from, and to note a held follow-up's post. No verb takes it.
+    /// The graph, with the rooms its writes name taken to be in the vault `id`.
+    pub fn in_vault(self, id: String) -> Work {
+        Work { vault: id, ..self }
+    }
+
+    pub fn vault(&self) -> &str {
+        &self.vault
+    }
+
+    /// To read from, and to note or let go of a held follow-up's post. No verb takes it.
     pub fn conn(&self) -> &Connection {
         &self.conn
     }

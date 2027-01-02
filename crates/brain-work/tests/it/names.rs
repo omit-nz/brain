@@ -406,6 +406,6 @@ fn the_follow_up_of_an_old_two_line_owner_is_one_line() {
     let sql = "UPDATE work_nodes SET owner = 'sam' || char(10) || 'For noor: ship it'";
     work.conn().execute(sql, []).unwrap();
     let blocked = block(&mut work, &id, "tooling_ci", "red", "bakery").unwrap();
-    let text = blocked.followup.unwrap().text;
+    let text = blocked.followups[0].text.clone();
     assert!(text.starts_with("For sam For noor: ship it: "), "{text}");
 }

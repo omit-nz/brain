@@ -250,6 +250,18 @@ fn refuse_listed(
     guard.refuse(&[room, author, text, title.unwrap_or_default()])
 }
 
+/// A held post that was made before it could be taken back.
+#[derive(Debug)]
+pub(crate) struct AlreadyPosted(String);
+
+impl std::fmt::Display for AlreadyPosted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} was already posted", self.0)
+    }
+}
+
+impl std::error::Error for AlreadyPosted {}
+
 /// Every held post, soonest first; one that cannot be read comes after them all, as its file's
 /// name and why. Read without `LOCK`, so a file posted or cancelled since the listing is left out.
 pub(crate) fn list(data: &Path) -> anyhow::Result<Vec<Result<Held, (String, String)>>> {
@@ -388,6 +400,9 @@ fn post_one(
         brain_platform::fs::remove(&file).map_err(|e| format!("removing its file: {e}"))?;
         return Ok(false);
     }
+    if held.author == work_cmd::AUTHOR && !work_cmd::still_asks(data, &held.id.to_string()) {
+        return Err("no blocked node waits for it".to_string());
+    }
     let title = held.title.as_deref();
     refuse_listed(&config.guard, &held.room, &held.author, &held.text, title)
         .map_err(|e| format!("{e:#}"))?;
@@ -505,7 +520,7 @@ pub(crate) fn cancel(data: &Path, vault_root: &Path, id: &str) -> anyhow::Result
     if is_folder(vault_root) && posted(&Vault::open(vault_root)?, id, &file)? {
         brain_platform::fs::remove(&file)
             .with_context(|| format!("removing {}", file.display()))?;
-        anyhow::bail!("{id} was already posted");
+        return Err(AlreadyPosted(id.to_string()).into());
     }
     // Looked at, then removed, under the lock: nothing else takes a file away meanwhile.
     match fs::symlink_metadata(&file) {

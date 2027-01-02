@@ -62,7 +62,12 @@ is the node that is waited on, and finishing that node sets yours going again. F
 `missing_ruling`, `tooling_ci` and `tooling_access` it is a reason. `--follow-up` and
 `--follow-up-room` hold one room post, by `brain work`, that asks again. If it cannot be held the
 node is still blocked, and `open` and `show` say `follow-up not scheduled`. `unblock` and `drop`
-take the post back.
+take the post back, and so does `brain room cancel <id>`. A post that no blocked node waits for is
+not posted, and `brain room scheduled` says so.
+
+An `undo` that blocks a node again holds its post again, in the room it was blocked with. It says so
+when it cannot: the time to ask is past, the node was blocked in another vault, or no room was kept.
+When `open` says the follow-up is not scheduled, `unblock` and `block` again to be asked.
 
 A `blocked` node is unblocked before `done`. `done` is refused while an open node leads into the
 node: finish or drop each of those, `unblock` a blocker's edge, or undo the change that added the

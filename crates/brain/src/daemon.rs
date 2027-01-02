@@ -35,7 +35,6 @@ use brain_platform::fs::{DirId, Lock, Privacy, is_folder, write_atomic_unsynced}
 use brain_platform::ipc;
 use brain_platform::process;
 use brain_report::Event;
-use brain_work::Work;
 use brain_work::clears::{RoomPost, RoomPosts, sweep};
 use brain_work::open::show;
 use ll_core::embed::EmbeddingProvider;
@@ -50,11 +49,10 @@ use crate::import::{self, Archive, Followed, Written};
 use crate::memory_trim::Trimmer;
 use crate::names_seen;
 use crate::out::terminal;
-use crate::room_guard::Guard;
 use crate::sessions;
 use crate::setup::resolved;
 use crate::share;
-use crate::{gaps, hours_bridge, hours_cmd, plugin, room, scheduled, slips, usage};
+use crate::{gaps, hours_bridge, hours_cmd, plugin, room, scheduled, slips, usage, work_cmd};
 
 /// A routine full pass comes this long after the last at the latest, for whatever the watcher
 /// missed. A watch can be dead from the moment it starts, so it comes sooner where a pass is
@@ -2001,8 +1999,7 @@ fn close_answered(
         vault: &vault,
         unread: RefCell::default(),
     };
-    let guard = Guard::load(&dirs.config, &dirs.data);
-    let mut work = Work::open_in(&dirs.data, Box::new(guard))?;
+    let mut work = work_cmd::graph_of(dirs, Some(root))?;
     let now_ms = clock.now().as_millisecond();
     let swept = sweep(&mut work, &rooms, now_ms)?;
     for (node, close) in swept.closes {

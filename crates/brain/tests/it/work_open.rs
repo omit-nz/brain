@@ -815,6 +815,57 @@ fn an_answer_cancels_the_nudge_of_the_step_it_releases() {
     assert_eq!(g.state(&id), "active");
 }
 
+/// Blocks a step of Sam's from the command line, to ask again in `ROOM` before the daemon's time;
+/// the step.
+fn nudged(h: &Home, g: &mut Graph) -> String {
+    let id = step(&mut g.work, "sam", "print the menu");
+    let at = version(g.conn(), &id);
+    verbs::start(&mut g.work, me(), NOW, &id, at, Claim::default()).unwrap();
+    let at = version(g.conn(), &id).to_string();
+    let mut args = vec!["--now", POSTED, "work", "block", &id, "--version", &at];
+    args.extend(["--class", "tooling_ci", "--by", "red"]);
+    args.extend(["--follow-up", "2026-01-05T08:00:30Z"]);
+    args.extend(["--follow-up-room", ROOM]);
+    h.run(&args);
+    id
+}
+
+/// A close or a block cut short leaves a post held that no node is waiting for.
+#[test]
+fn a_follow_up_no_node_waits_for_is_not_posted() {
+    let h = home();
+    let mut g = graph_of(&h);
+    let id = nudged(&h, &mut g);
+    // As the daemon or the command leaves it when killed before it takes the post back.
+    let at = version(g.conn(), &id);
+    verbs::unblock(&mut g.work, me(), NOW, &id, at).unwrap();
+    let d = Daemon::start_at(&h, DAEMON, &[EVERY]);
+    let why = "no blocked node waits for it";
+    let room = h.vault.path().join("rooms").join(ROOM);
+    until(
+        "the post looked at",
+        || said(&d, why) > 0 || room.exists(),
+        || d.stderr(),
+    );
+    witness(&h, &mut g, &d);
+    assert_eq!(said(&d, why), 1, "{}", d.stderr());
+    assert!(!room.exists());
+    assert!(h.run(&["room", "scheduled"]).contains(why));
+}
+
+/// A graph this brain cannot read holds no reminder back.
+#[test]
+fn a_follow_up_is_posted_while_the_graph_cannot_be_read() {
+    let h = home();
+    let mut g = graph_of(&h);
+    nudged(&h, &mut g);
+    let spoil = "ALTER TABLE work_nodes RENAME COLUMN follow_up_post TO gone";
+    g.conn().execute(spoil, []).unwrap();
+    let d = Daemon::start_at(&h, DAEMON, &[EVERY]);
+    let room = h.vault.path().join("rooms").join(ROOM);
+    until("the post", || room.exists(), || d.stderr());
+}
+
 // The read tool.
 
 /// `count` open nodes of Sam's that grow when escaped, one served by all the others; its id.

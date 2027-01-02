@@ -1,9 +1,9 @@
 //! What each verb writes, refuses and gives back when it is undone.
 
 use brain_index::records::{BatchId, WriteError, Writer};
-use brain_work::open::{open_for, show};
+use brain_work::open::{asked_by, open_for, show};
 use brain_work::verbs::{self, Blocker, Claim, FollowUp, Outcome};
-use brain_work::{Work, set_follow_up_post};
+use brain_work::{Work, drop_follow_up_post, set_follow_up_post};
 use rusqlite::{Connection, OptionalExtension};
 use tempfile::TempDir;
 
@@ -26,6 +26,7 @@ const KEPT: Claim = Claim {
     done_check: None,
 };
 const WAIT: &str = "the printer proof";
+const VAULT: &str = "the bakery vault";
 const HAND: &str = "hand:s1";
 const STATES: [&str; 6] = ["queued", "locked", "active", "blocked", "done", "dropped"];
 
@@ -39,7 +40,7 @@ struct Graph {
 fn graph() -> Graph {
     let data = crate::data();
     Graph {
-        work: crate::open(data.path()).unwrap(),
+        work: crate::open(data.path()).unwrap().in_vault(VAULT.into()),
         _data: data,
     }
 }
@@ -132,7 +133,8 @@ impl Graph {
     /// The node as the tables hold it: every column a verb writes, its wait and its edges.
     fn row(&mut self, id: &str) -> Vec<Option<String>> {
         let columns = "title, tier, state, owner, target, target_date, due, done_check, \
-                       blocker_class, blocker_ref, follow_up_at, follow_up_post, waits_on, \
+                       blocker_class, blocker_ref, follow_up_at, follow_up_room, follow_up_vault, \
+                       follow_up_post, waits_on, \
                        (SELECT room || author || since FROM work_clears WHERE node = n.id), \
                        (SELECT group_concat(id, ' ' ORDER BY id) FROM work_edges \
                          WHERE from_node = n.id OR to_node = n.id)";
@@ -1028,7 +1030,7 @@ fn block_with_past_follow_up_is_refused() {
 fn follow_up_text_names_the_owner_and_node() {
     let mut g = graph();
     let (step, decision, blocked) = blocked_on_a_decision(&mut g);
-    let asked = blocked.followup.unwrap();
+    let asked = blocked.followups[0].clone();
     assert_eq!(
         (asked.at_ms, asked.node.as_str(), asked.room.as_str()),
         (ASK_AGAIN.at_ms, step.as_str(), "bakery")
@@ -1041,7 +1043,7 @@ fn follow_up_text_names_the_owner_and_node() {
 
     let id = g.node_in("active");
     let blocked = g.block(&id, "tooling_ci", "the oven is down").unwrap();
-    let text = blocked.followup.unwrap().text;
+    let text = &blocked.followups[0].text;
     assert!(text.contains("the oven is down") && !text.contains("work:the"));
 }
 
@@ -1198,6 +1200,50 @@ fn undo_into_blocked_leaves_follow_up_post_empty() {
         .unwrap();
     *post = Some(String::new());
     assert_eq!(g.row(&step), before);
+}
+
+#[test]
+fn an_undo_asks_again_for_each_node_it_blocks_and_no_other() {
+    let mut g = graph();
+    let decision = g.node_in("locked");
+    let steps = [g.node_in("active"), g.node_in("active")];
+    for step in &steps {
+        g.block(step, "owner_decision", &decision).unwrap();
+    }
+    // Blocked too, and not by the decision.
+    g.node_in("blocked");
+    let done = g.done(&decision).unwrap();
+    assert_eq!(done.followups, []);
+    let mut asked = g.undo(&done).unwrap().followups;
+    asked.sort_by(|a, b| a.node.cmp(&b.node));
+    assert_eq!(asked.len(), 2);
+    for (asked, step) in asked.iter().zip(&steps) {
+        assert_eq!((&asked.node, asked.version), (step, g.version(step)));
+        assert_eq!(asked.at_ms, ASK_AGAIN.at_ms);
+        assert_eq!(
+            (asked.room.as_str(), asked.vault.as_str()),
+            ("bakery", VAULT)
+        );
+        let text = format!(
+            "For sam: ask again about work:{step}, blocked on owner_decision work:{decision}."
+        );
+        assert_eq!(asked.text, text);
+        set_follow_up_post(g.conn(), step, asked.version, "post-1").unwrap();
+    }
+}
+
+#[test]
+fn a_cancelled_post_leaves_its_node_and_no_batch() {
+    let mut g = graph();
+    let (step, _, _) = nudged(&mut g);
+    let (version, batches) = (g.version(&step), g.count("batches"));
+    assert!(asked_by(g.conn(), "post-1").unwrap());
+    drop_follow_up_post(g.conn(), "post-2").unwrap();
+    assert!(asked_by(g.conn(), "post-1").unwrap());
+    drop_follow_up_post(g.conn(), "post-1").unwrap();
+    assert!(!asked_by(g.conn(), "post-1").unwrap());
+    assert_eq!(g.text(&step, "follow_up_post").as_deref(), Some(""));
+    assert_eq!((g.version(&step), g.count("batches")), (version, batches));
 }
 
 #[test]

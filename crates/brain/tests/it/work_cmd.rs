@@ -676,7 +676,159 @@ fn unblock_after_the_nudge_fired_succeeds() {
             || daemon.stderr(),
         );
     }
-    change(&h, "unblock", &node, &[]);
+    let v = version(&h, &node);
+    let out = run_at(&h, ME, NOW, &["unblock", &node, "--version", &v]);
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(String::from_utf8_lossy(&out.stderr), "");
+}
+
+/// The id of the vault, as its mark holds it.
+fn vault_id(h: &Home) -> String {
+    let mark = fs::read_to_string(h.vault.path().join(".brain")).unwrap();
+    mark.split('"').nth(1).unwrap().to_string()
+}
+
+#[test]
+fn a_block_keeps_the_room_and_vault_to_ask_again_in() {
+    let h = home();
+    let (node, _) = blocked(&h, "print the menu", "sam", SOON);
+    let sql = "SELECT follow_up_room, follow_up_vault FROM work_nodes WHERE id = ?1";
+    let kept: (String, String) = db(&h)
+        .query_row(sql, [&node], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap();
+    assert_eq!(kept, ("review".to_string(), vault_id(&h)));
+}
+
+#[test]
+fn an_undo_that_blocks_nodes_again_holds_a_post_for_each() {
+    let h = home();
+    let (node, _) = blocked(&h, "print the menu", "sam", SOON);
+    let unblocked = change(&h, "unblock", &node, &[]);
+    assert_eq!(held(&h), 0);
+    work(&h, &["undo", &unblocked.batch]);
+    assert_eq!(held(&h), 1);
+
+    // The node the undo names is the decision: the one it blocks again is another.
+    let (step, decision) = waiting_on_decision(&h, "noor");
+    let done = change(&h, "done", &decision, &[]);
+    assert_eq!(held(&h), 1);
+    let out = run_at(&h, ME, NOW, &["undo", &done.batch]);
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(String::from_utf8_lossy(&out.stderr), "");
+    assert_eq!(held(&h), 2);
+    assert!(!work(&h, &["show", &step]).contains("follow-up not scheduled"));
+    // It is that node's own post: it goes when the node does.
+    change(&h, "unblock", &step, &[]);
+    assert_eq!(held(&h), 1);
+}
+
+#[test]
+fn an_undo_past_the_time_to_ask_again_names_the_node() {
+    let h = home();
+    let (step, decision) = waiting_on_decision(&h, "noor");
+    let done = change(&h, "done", &decision, &[]);
+    let out = run_at(&h, ME, "2026-11-28T08:00:00Z", &["undo", &done.batch]);
+    assert!(out.status.success(), "{out:?}");
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(said.contains("follow-up not scheduled"), "{said}");
+    assert!(said.contains(&step), "{said}");
+    assert_eq!(held(&h), 0);
+}
+
+#[test]
+fn an_undo_in_another_vault_holds_no_post_and_says_why() {
+    let h = home();
+    let (step, decision) = waiting_on_decision(&h, "noor");
+    let done = change(&h, "done", &decision, &[]);
+    let path = h.vault.path().join(".brain");
+    let mark = fs::read_to_string(&path).unwrap();
+    let other = mark.replace(&vault_id(&h), "0194f000-0000-7000-8000-0000000000aa");
+    fs::write(&path, other).unwrap();
+    let out = run_at(&h, ME, NOW, &["undo", &done.batch]);
+    assert!(out.status.success(), "{out:?}");
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(said.contains("it was blocked in another vault"), "{said}");
+    assert!(said.contains(&step), "{said}");
+    assert_eq!(held(&h), 0);
+}
+
+/// A node blocked before brain kept the room: nothing says where to ask.
+#[test]
+fn an_undo_with_no_room_kept_names_the_node() {
+    let h = home();
+    let (node, _) = blocked(&h, "print the menu", "sam", SOON);
+    let forget = "UPDATE work_nodes SET follow_up_room = '', follow_up_vault = '' WHERE id = ?1";
+    db(&h).execute(forget, [&node]).unwrap();
+    let unblocked = change(&h, "unblock", &node, &[]);
+    let out = run_at(&h, ME, NOW, &["undo", &unblocked.batch]);
+    assert!(out.status.success(), "{out:?}");
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(said.contains("follow-up not scheduled"), "{said}");
+    assert!(said.contains(&node), "{said}");
+    assert_eq!(held(&h), 0);
+}
+
+/// The write is in, and nothing read after it is of a node the undo did not block again.
+#[test]
+fn an_undo_stands_beside_a_node_that_cannot_be_read() {
+    let h = home();
+    let (node, _) = blocked(&h, "print the menu", "sam", SOON);
+    let paper = step(&h, "order paper", "sam");
+    change(&h, "link", &node, &["--serves", &paper]);
+    let unblocked = change(&h, "unblock", &node, &[]);
+    // Read to show the node beside it, and by nothing that writes that one.
+    let spoil = "UPDATE work_nodes SET title = CAST(x'ff' AS TEXT) WHERE id = ?1";
+    db(&h).execute(spoil, [&paper]).unwrap();
+    let out = run_at(&h, ME, NOW, &["undo", &unblocked.batch]);
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(String::from_utf8_lossy(&out.stderr), "");
+    assert_eq!(held(&h), 1);
+}
+
+/// The one held post, by its id.
+fn held_id(h: &Home) -> String {
+    let file = fs::read_dir(data(h).join("room-scheduled")).unwrap().next();
+    let path = file.unwrap().unwrap().path();
+    path.file_stem().unwrap().to_str().unwrap().to_string()
+}
+
+#[test]
+fn a_cancelled_follow_up_reads_as_not_scheduled() {
+    let h = home();
+    let (node, _) = blocked(&h, "print the menu", "sam", SOON);
+    let id = held_id(&h);
+    h.run(&["room", "cancel", &format!("{id}.json")]);
+    let shown = work(&h, &["show", &node]);
+    assert!(shown.contains("follow-up not scheduled"), "{shown}");
+}
+
+/// A release before the graph held posts too. Until its record is taken up there is no graph to
+/// tell, and nothing to say of it.
+#[test]
+fn a_cancel_before_there_is_a_graph_says_nothing_of_it() {
+    let h = home();
+    let post = ["room", "post", "--room", "review", "--as", "sam", "--at"];
+    h.run(&[&["--now", NOW], &post[..], &[SOON, "order paper"]].concat());
+    fs::remove_file(data(&h).join(files::BRAIN_MADE)).unwrap();
+    let cancel = ["room", "cancel", &held_id(&h)];
+    let out = h.brain().args(cancel).output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(String::from_utf8_lossy(&out.stderr), "");
+    assert_eq!(held(&h), 0);
+}
+
+/// A link takes no node into `blocked`, so undoing it brings back no reminder.
+#[test]
+fn an_undo_of_a_link_leaves_a_cancelled_follow_up_cancelled() {
+    let h = home();
+    let (node, _) = blocked(&h, "print the menu", "sam", SOON);
+    h.run(&["room", "cancel", &held_id(&h)]);
+    let paper = step(&h, "order paper", "sam");
+    let linked = change(&h, "link", &node, &["--serves", &paper]);
+    let out = run_at(&h, ME, NOW, &["undo", &linked.batch]);
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(String::from_utf8_lossy(&out.stderr), "");
+    assert_eq!(held(&h), 0);
 }
 
 /// The 1a acceptance: five steps, three closed by what happened, and `open` answers what is left.

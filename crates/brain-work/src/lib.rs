@@ -8,5 +8,5 @@ pub mod open;
 mod store;
 pub mod verbs;
 
-pub use applier::set_follow_up_post;
+pub use applier::{drop_follow_up_post, set_follow_up_post};
 pub use store::{BRAIN_WORK_MIGRATIONS, LEGACY, Names, Work};

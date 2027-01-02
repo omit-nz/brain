@@ -21,8 +21,6 @@ pub(crate) struct Given {
     pub other: Option<String>,
     /// What closed the node a `done` was called on.
     pub evidence: String,
-    /// The room a `block` asks again in.
-    pub room: String,
 }
 
 /// Holds one write: a verb makes a new one each time.
@@ -34,6 +32,8 @@ pub(crate) struct WorkApplier<'a> {
     pub left: Vec<(String, Option<i64>)>,
     /// The held post of each node taken out of `blocked`.
     pub cancel_follow_ups: Vec<String>,
+    /// Each node taken into `blocked`.
+    pub blocked: Vec<String>,
 }
 
 /// A node with the edges and the wait that hang off it, as the log keeps it. What an adapter
@@ -141,6 +141,7 @@ impl<'a> WorkApplier<'a> {
             given,
             left: Vec::new(),
             cancel_follow_ups: Vec::new(),
+            blocked: Vec::new(),
         }
     }
 
@@ -164,7 +165,6 @@ impl<'a> WorkApplier<'a> {
             .filter_map(|(_, is)| is.as_str())
             .chain([
                 self.given.evidence.as_str(),
-                self.given.room.as_str(),
                 // One that is no node is repeated in the refusal for that.
                 self.given.other.as_deref().unwrap_or_default(),
             ])
@@ -295,6 +295,9 @@ impl Applier for WorkApplier<'_> {
                 self.cancel_follow_ups.push(post);
             }
         }
+        if before["state"] != "blocked" && after["state"] == "blocked" {
+            self.blocked.push(id.clone());
+        }
 
         // What hangs off the node goes before the node can.
         if after["waits_on"].is_null() {
@@ -326,12 +329,14 @@ impl Applier for WorkApplier<'_> {
             (None, body) => tx.execute(
                 "INSERT INTO work_nodes(id, title, tier, state, owner, target, target_date, due,
                                         done_check, waits_on, blocker_class, blocker_ref,
-                                        follow_up_at, version, created_at)
+                                        follow_up_at, follow_up_room, follow_up_vault,
+                                        version, created_at)
                  VALUES (?1, ?2 ->> 'title', ?2 ->> 'tier', ?2 ->> 'state', ?2 ->> 'owner',
                          ?2 ->> 'target', ?2 ->> 'target_date', ?2 ->> 'due',
                          ?2 ->> 'done_check', ?2 ->> 'waits_on_text',
                          ?2 ->> 'blocker_class', ?2 ->> 'blocker_ref',
-                         ?2 ->> 'follow_up_at', ?3, ?2 ->> 'created_at')",
+                         ?2 ->> 'follow_up_at', coalesce(?2 ->> 'follow_up_room', ''),
+                         coalesce(?2 ->> 'follow_up_vault', ''), ?3, ?2 ->> 'created_at')",
                 params![id, body, version],
             ),
             // A held post outlives any change that leaves the node blocked, and no other.
@@ -493,6 +498,16 @@ impl Applier for WorkApplier<'_> {
             ..change.clone()
         }
     }
+}
+
+/// Takes a cancelled post off the node that held it, so it reads as not scheduled. Like the
+/// record of one, it makes no batch and leaves the version.
+pub fn drop_follow_up_post(conn: &Connection, post_id: &str) -> rusqlite::Result<()> {
+    conn.execute(
+        "UPDATE work_nodes SET follow_up_post = '' WHERE follow_up_post = ?1",
+        [post_id],
+    )?;
+    Ok(())
 }
 
 /// Records where the nudge of a node blocked at `version` is held. It is no change to the node:

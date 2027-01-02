@@ -1,13 +1,19 @@
 //! `brain work`: the commands over the work graph. The rules are `brain_work`'s. This reads what
 //! was typed, writes through its verbs, holds the post a block asks for and prints what happened.
 
+use std::path::Path;
+
 use anyhow::Context;
+use brain_index::files;
 use brain_index::records::{BatchId, Writer};
-use brain_note::Vault;
+use brain_index::store::Updating;
+use brain_note::{Vault, mark};
 use brain_platform::dirs::Dirs;
-use brain_work::open::{NodeView, OpenNode, UNANSWERED, closed_by, open_for, show, unanswered};
+use brain_work::open::{
+    NodeView, OpenNode, UNANSWERED, asked_by, closed_by, open_for, show, unanswered,
+};
 use brain_work::verbs::{self, Blocker, Claim, FollowUp, Followup, Outcome};
-use brain_work::{Work, set_follow_up_post};
+use brain_work::{Work, drop_follow_up_post, set_follow_up_post};
 use clap::{ArgGroup, Args, Subcommand};
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
@@ -152,6 +158,41 @@ fn date(at: Option<&str>, tz: &TimeZone) -> anyhow::Result<Option<i64>> {
         .transpose()
 }
 
+/// The graph to write to, with the names it must not hold, for writes that name rooms of the vault
+/// at `root`. Where its mark cannot be read the vault is not known, and the graph still opens.
+pub(crate) fn graph_of(dirs: &Dirs, root: Option<&Path>) -> anyhow::Result<Work> {
+    let mark = root.and_then(|root| mark::read(root).ok().flatten());
+    let guard = Guard::load(&dirs.config, &dirs.data);
+    let work = Work::open_in(&dirs.data, Box::new(guard))?;
+    Ok(work.in_vault(mark.map_or_else(String::new, |m| m.id.to_string())))
+}
+
+/// Whether the held post `post` still has a node to ask about. A command or a daemon cut short can
+/// leave one held whose node has moved on. A graph that cannot be read holds nothing back.
+pub(crate) fn still_asks(data: &Path, post: &str) -> bool {
+    Work::open_in(data, Box::new(Guard::default()))
+        .and_then(|work| Ok(asked_by(work.conn(), post)?))
+        .unwrap_or(true)
+}
+
+/// Tells the node that held `post`, just cancelled by hand, that nothing will ask now.
+pub(crate) fn unask(data: &Path, post: &str) {
+    let told = Work::open_in(data, Box::new(Guard::default())).and_then(|work| {
+        // Most held posts are no node's, and those wait for no writer.
+        if asked_by(work.conn(), post)? {
+            drop_follow_up_post(work.conn(), post)?;
+        }
+        Ok(())
+    });
+    match told {
+        // A graph not made yet holds no post.
+        Err(why) if !(why.is::<Updating>() && !data.join(files::WORK).exists()) => warn(&format!(
+            "the work graph still says {post} is held: {why:#}"
+        )),
+        _ => {}
+    }
+}
+
 fn writer() -> Writer {
     match push::session() {
         Some(session) => Writer::Agent(Some(session)),
@@ -171,8 +212,8 @@ fn by_hand() -> String {
 pub(crate) fn run(dirs: &Dirs, now: Timestamp, action: Action) -> anyhow::Result<()> {
     let tz = TimeZone::system();
     let now_ms = now.as_millisecond();
-    let guard = Guard::load(&dirs.config, &dirs.data);
-    let mut work = Work::open_in(&dirs.data, Box::new(guard))?;
+    let vault = Config::load(dirs).map(|config| config.vault);
+    let mut work = graph_of(dirs, vault.as_deref().ok())?;
     let outcome = match action {
         Action::Show { node } => {
             let view = show(work.conn(), &node, now_ms)?;
@@ -287,13 +328,16 @@ pub(crate) fn run(dirs: &Dirs, now: Timestamp, action: Action) -> anyhow::Result
     };
     print_wrote(&outcome);
     // The write is in, so neither of these can fail it.
-    if let Err(why) = cancel(dirs, &outcome) {
-        warn(&format!("a follow-up post was not cancelled: {why:#}"));
-    }
-    if let (Some(followup), Some(version)) = (&outcome.followup, outcome.version)
-        && let Err(why) = hold(dirs, work.conn(), now, &tz, followup, version)
-    {
-        warn(&format!("follow-up not scheduled: {why:#}"));
+    cancel(dirs, &outcome);
+    // An undo can block any number of nodes again.
+    for followup in &outcome.followups {
+        if let Err(why) = hold(dirs, &work, now, &tz, followup) {
+            warn(&format!(
+                "follow-up not scheduled: {why:#}. To be asked about {}, unblock it and block it \
+                 again",
+                followup.node
+            ));
+        }
     }
     Ok(())
 }
@@ -308,31 +352,37 @@ fn warn(said: &str) {
     eprintln!("{}", terminal(said));
 }
 
-fn cancel(dirs: &Dirs, outcome: &Outcome) -> anyhow::Result<()> {
-    if outcome.cancel_follow_ups.is_empty() {
-        return Ok(());
-    }
-    let config = Config::load(dirs)?;
-    let mut failed = None;
+/// Takes back each held post a change made needless, and says which it could not.
+fn cancel(dirs: &Dirs, outcome: &Outcome) {
     for post in &outcome.cancel_follow_ups {
-        if let Err(why) = scheduled::cancel(&dirs.data, &config.vault, post) {
-            failed = Some(why);
+        let cancelled = Config::load(dirs)
+            .and_then(|config| scheduled::cancel(&dirs.data, &config.vault, post));
+        // The reminder came before the change did, as it was meant to.
+        if let Err(why) = cancelled
+            && !why.is::<scheduled::AlreadyPosted>()
+        {
+            warn(&format!(
+                "the follow-up post {post} was not cancelled: {why:#}"
+            ));
         }
     }
-    failed.map_or(Ok(()), Err)
 }
 
-/// Holds the post a block asks for and records it on the node, at the version the block left.
+/// Holds the post a blocked node asks again with, and records it on the node.
 fn hold(
     dirs: &Dirs,
-    conn: &Connection,
+    work: &Work,
     now: Timestamp,
     tz: &TimeZone,
     followup: &Followup,
-    version: i64,
 ) -> anyhow::Result<()> {
     let config = Config::load(dirs)?;
     let vault = Vault::open(&config.vault)?;
+    // Its room is another vault's, blocked there before this one was chosen.
+    anyhow::ensure!(
+        followup.vault.is_empty() || followup.vault == work.vault(),
+        "it was blocked in another vault"
+    );
     let at = Timestamp::from_millisecond(followup.at_ms)?.to_string();
     let (held, _) = scheduled::schedule(
         &vault,
@@ -352,8 +402,9 @@ fn hold(
         },
     )?;
     let post = held.id.to_string();
-    if let Err(why) = set_follow_up_post(conn, &followup.node, version, &post) {
-        scheduled::cancel(&dirs.data, &config.vault, &post)?;
+    if let Err(why) = set_follow_up_post(work.conn(), &followup.node, followup.version, &post) {
+        scheduled::cancel(&dirs.data, &config.vault, &post)
+            .with_context(|| format!("the post {post} is still held"))?;
         return Err(why.into());
     }
     Ok(())
