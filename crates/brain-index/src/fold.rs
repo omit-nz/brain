@@ -251,9 +251,18 @@ fn fold(
     all?;
     // A file's `meta` writes its gap over the one there.
     let was = store::gap(&tx)?;
+    // Whether any source may carry something said since the upgrade. The work graph holds no
+    // choice of what is shared, so only a write to one already folded counts.
+    let mut heard = unreadable.iter().any(|l| l.file != files::WORK);
     for (i, ((l, _), (number, holds))) in sources.iter().zip(&holdings).enumerate() {
         let read = format!("read:{}", l.file);
-        if upgraded && folded.iter().any(|f| f == l.file) {
+        // One made before the work graph was folded may hold a graph of its own, which is never
+        // replaced.
+        let own_graph = l.file == files::WORK && has_batches(&tx)?;
+        let unmerged = upgraded && own_graph && !folded.iter().any(|f| f == l.file);
+        heard |= l.file != files::WORK
+            || (folded.iter().any(|f| f == l.file) && meta(&tx, &read)?.as_ref() != Some(holds));
+        if upgraded && (folded.iter().any(|f| f == l.file) || own_graph) {
             // Its rows stay in the archive.
             let (read_fences, all) = fences(&tx, |fence| {
                 Ok(old_name(l, fence).map(|old| format!("{}.{old}", schema(i))))
@@ -263,7 +272,15 @@ fn fold(
             // Unless it holds what was folded, as a run cut before its stub leaves it, an
             // earlier release ran again.
             if meta(&tx, &read)?.as_ref() != Some(holds) {
-                say_written(&tx, l.file, *number)?;
+                if unmerged {
+                    say_unmerged(&tx, &schema(i), *number)?;
+                    tx.execute(
+                        "INSERT OR REPLACE INTO meta(key, value) VALUES (?1, ?2)",
+                        [&read, holds],
+                    )?;
+                } else {
+                    say_written(&tx, l.file, *number)?;
+                }
             }
         } else {
             take(&tx, &schema(i), l, false)?;
@@ -304,7 +321,7 @@ fn fold(
             copied_on(&archive, legacy)?.unwrap_or(today),
             today,
         )?;
-    } else if upgraded || !copies::set_aside(data, files::BRAIN).is_empty() {
+    } else if upgraded && heard || !copies::set_aside(data, files::BRAIN).is_empty() {
         // What an earlier release said since may be a no. And until `brain.made` is there a cut
         // fold takes the vaults from their file again, sharing what they shared before whatever
         // the set aside `brain.db` recorded.
@@ -356,9 +373,10 @@ fn open_to_unmark(cache: &Path) -> anyhow::Result<Connection> {
 }
 
 /// Every name a release before `brain.db` kept a database under.
-const NAMES: [&str; 6] = [
+pub(crate) const NAMES: [&str; 7] = [
     files::STORE,
     files::HOURS,
+    files::WORK,
     files::TRANSCRIPTS,
     files::ACTIVITY,
     files::VERDICTS,
@@ -366,11 +384,12 @@ const NAMES: [&str; 6] = [
 ];
 
 /// The daily copies and markers those releases kept beside them.
-const BESIDE: [&str; 4] = [
+pub(crate) const BESIDE: [&str; 5] = [
     files::COPIES,
     files::MADE,
     files::HOURS_COPIES,
     files::HOURS_MADE,
+    files::WORK_COPIES,
 ];
 
 /// What is left under a legacy name: no table but a count of steps no release reaches, which none
@@ -624,10 +643,11 @@ pub fn cache(
     vault: &Vault,
     now: Timestamp,
     extra: &[ExtraFold<'_>],
-) -> anyhow::Result<()> {
+) -> anyhow::Result<usize> {
     if legacy_folded(data)? {
-        return Ok(());
+        return Ok(0);
     }
+    let mut kept = 0;
     let cache_db = data.join(files::CACHE);
     if copies::unreadable(&cache_db) {
         db::clear(&cache_db)?;
@@ -646,7 +666,7 @@ pub fn cache(
         clear_temporary(data)?;
         // It holds the words, so a build that failed leaves none of it.
         db::clear(&data.join(files::building(files::CACHE)))?;
-        built?;
+        kept = built?;
     }
     abort_at("cache-sealed");
     // What is fenced leaves the words and every kept copy, and the copy of the fences is whole.
@@ -666,7 +686,7 @@ pub fn cache(
     )?;
     abort_at("legacy-folded");
     store::copy_today(data, now.to_zoned(TimeZone::system()).date())?;
-    Ok(())
+    Ok(kept)
 }
 
 /// Whether `brain.db` says `cache.db` has had what the old caches give.
@@ -976,6 +996,32 @@ fn found(conn: &Connection) -> rusqlite::Result<Found> {
     })
 }
 
+/// Whether the file at `path` holds an earlier release's records: neither missing, a stub nor a
+/// database no release wrote. One SQLite cannot read holds none that can be taken, and the fold
+/// sets it aside.
+pub(crate) fn holds_records(path: &Path) -> anyhow::Result<bool> {
+    if copies::unreadable(path) {
+        return Ok(false);
+    }
+    let Some(conn) = db::open_read_only(path)? else {
+        return Ok(false);
+    };
+    let found = found(&conn).with_context(|| format!("reading {}", path.display()))?;
+    Ok(matches!(found, Found::Records))
+}
+
+/// Whether one of `legacy` is a stub whose records are in the archive, where `truth` finds them for a
+/// `brain.db` that was lost.
+pub(crate) fn archived(data: &Path, legacy: &[Legacy<'_>]) -> anyhow::Result<bool> {
+    let archive = data.join(files::LEGACY_ARCHIVE);
+    for l in legacy {
+        if is_stub(&data.join(l.file)) && has_records(&archive, l.file)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Whether nothing was ever kept at `path`: no file, or one that is no release's.
 pub(crate) fn never_used(path: &Path) -> bool {
     db::open_read_only(path)
@@ -1086,6 +1132,13 @@ fn clear_temporary(data: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Whether `brain.db`'s write door has logged a batch, which only the work graph's writes do.
+fn has_batches(conn: &Connection) -> rusqlite::Result<bool> {
+    conn.query_row("SELECT EXISTS (SELECT 1 FROM main.batches)", [], |r| {
+        r.get(0)
+    })
+}
+
 /// Moves the tables `legacy` takes from its copy, attached as `schema`, and checks that every row
 /// arrived. Each replaces the table there unless the rows there are kept `beside` them, as `meta`,
 /// shared with `brain.db`'s own keys, always is.
@@ -1161,6 +1214,10 @@ type Fenced = Vec<(&'static Fence, Vec<Value>)>;
 
 /// The name `legacy`'s file has for the table of `fence`, when it gives `brain.db` that table.
 fn old_name(legacy: &Legacy<'_>, fence: &Fence) -> Option<String> {
+    // The work graph keeps nothing from being read or recorded: its `meta` is its own.
+    if legacy.file == files::WORK {
+        return None;
+    }
     let found = legacy.tables.iter().find(|(new, _)| *new == fence.table);
     found.map(|(_, old)| (*old).to_string())
 }
@@ -1391,6 +1448,24 @@ fn say_written(conn: &Connection, file: &str, number: u64) -> rusqlite::Result<(
              {}/{file}.{number}, and took only what keeps things from being read or recorded. \
              Sharing is off.",
             files::LEGACY_ARCHIVE
+        ),
+    )
+}
+
+/// Leaves the notice that the work graph in copy `number`, attached as `schema`, was not merged
+/// into the one `brain.db` already had. An empty one is not spoken of.
+fn say_unmerged(conn: &Connection, schema: &str, number: u64) -> rusqlite::Result<()> {
+    if !crate::look::holds_nodes(conn, schema)? {
+        return Ok(());
+    }
+    say(
+        conn,
+        store::LEGACY_WRITTEN,
+        &format!(
+            "brain kept the work list it already had. The one in {file} was not merged into it: \
+             brain kept it in its data folder as {}/{file}.{number}.",
+            files::LEGACY_ARCHIVE,
+            file = files::WORK
         ),
     )
 }

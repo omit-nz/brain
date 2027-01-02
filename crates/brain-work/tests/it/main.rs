@@ -1,3 +1,4 @@
+mod fold;
 mod invariants;
 mod names;
 mod verbs;

@@ -9,4 +9,4 @@ mod store;
 pub mod verbs;
 
 pub use applier::set_follow_up_post;
-pub use store::{BRAIN_WORK_MIGRATIONS, Names, Work};
+pub use store::{BRAIN_WORK_MIGRATIONS, LEGACY, Names, Work};

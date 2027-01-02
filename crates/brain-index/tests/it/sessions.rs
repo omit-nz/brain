@@ -3309,3 +3309,23 @@ fn the_session_folder_match_follows_the_gate() {
         brain_note::floor::floors_enabled()
     );
 }
+
+/// A work graph set aside, or a copy of one, that cannot be read holds nothing said in a session.
+#[test]
+fn a_work_graph_that_cannot_be_read_does_not_hold_up_a_delete_of_sessions() {
+    let data = tempfile::tempdir().unwrap();
+    let junk = [
+        b"SQLite format 3\0".to_vec(),
+        b"not a database ".repeat(400),
+    ]
+    .concat();
+    std::fs::write(data.path().join("work.db.unreadable-1"), &junk).unwrap();
+    std::fs::create_dir(data.path().join("work-copies")).unwrap();
+    std::fs::write(data.path().join("work-copies/1.2026-12-01.db"), &junk).unwrap();
+
+    let out =
+        brain_index::scrub::in_targets_of(data.path(), "transcripts", &["exchanges"], |_| Ok(0))
+            .unwrap();
+
+    assert_eq!(out.unread, Vec::<std::path::PathBuf>::new());
+}

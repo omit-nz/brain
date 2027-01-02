@@ -37,8 +37,12 @@ pub const ACTIVITY: &str = "activity.db";
 pub const VERDICTS: &str = "verdicts.db";
 /// The index of a release before `BRAIN`, after `OLD_INDEX`.
 pub const INDEX_2: &str = "index-2.db";
+/// The work graph of a release before `BRAIN`.
+pub const WORK: &str = "work.db";
+/// `WORK`'s daily copies.
+pub const WORK_COPIES: &str = "work-copies";
 /// The names under which a release before `BRAIN` kept what cannot be made again.
-pub const TRUTH: [&str; 4] = [STORE, HOURS, TRANSCRIPTS, ACTIVITY];
+pub const TRUTH: [&str; 5] = [STORE, HOURS, TRANSCRIPTS, ACTIVITY, WORK];
 /// Held by the one process that writes the store and the index.
 pub const WRITER_LOCK: &str = "writer.lock";
 /// Held by the daemon alone, for as long as it serves.
@@ -57,6 +61,10 @@ pub const SCREEN: &str = "screen/screen.db";
 pub const SCREEN_KEY_LOCK: &str = "screen/key.lock";
 /// Held by `brain-tray` while it shows that capture is on.
 pub const TRAY_LOCK: &str = "tray.lock";
+
+/// Where the look before an upgrade rolls back a copy of a record a cut write left a journal
+/// beside. There only while it looks.
+pub const LOOK_COPIES: &str = "look-copies";
 
 /// The name `file` is built under before it is put in place whole.
 pub fn building(file: &str) -> String {

@@ -15,6 +15,7 @@ serde_json.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+brain-note = { path = "../brain-note" }
 brain-platform = { path = "../brain-platform" }
 tempfile.workspace = true
 

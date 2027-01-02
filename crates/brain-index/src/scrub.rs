@@ -12,7 +12,7 @@ use brain_platform::fs::is_link;
 use rusqlite::{Connection, ErrorCode};
 use uuid::Uuid;
 
-use crate::db::{self, LOGS, PlainTarget};
+use crate::db::{self, LOGS, PlainTarget, beside};
 use crate::{files, store};
 
 /// A scrub that could not change every target: every failure, after the rest were done.
@@ -44,7 +44,7 @@ pub struct ScrubOutcome {
 pub(crate) const SESSIONS: &str = "transcripts";
 
 /// How the names brain gives the stores and copies of each record begin.
-const RECORDS: [&str; 11] = [
+const RECORDS: [&str; 13] = [
     SESSIONS,
     files::BRAIN,
     files::BRAIN_COPIES,
@@ -52,6 +52,8 @@ const RECORDS: [&str; 11] = [
     files::COPIES,
     files::HOURS,
     files::HOURS_COPIES,
+    files::WORK,
+    files::WORK_COPIES,
     files::ACTIVITY,
     files::VERDICTS,
     files::INDEX_2,
@@ -198,13 +200,6 @@ fn target(
         Some(link) => missed.push(not_followed(link)),
         None => found.push((path, deletable)),
     }
-}
-
-/// The name of `path` with `end` after it: where SQLite keeps a log of it.
-fn beside(path: &Path, end: &str) -> PathBuf {
-    let mut name = path.as_os_str().to_owned();
-    name.push(end);
-    PathBuf::from(name)
 }
 
 fn not_followed(path: PathBuf) -> Missed {
