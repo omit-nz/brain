@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::io::{Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 use brain_index::db::{self, Durability};
@@ -1049,10 +1050,16 @@ fn a_no_does_not_wait_out_a_locked_cache() {
     let held = sql(&data, files::CACHE);
     held.execute_batch("BEGIN IMMEDIATE").unwrap();
     std::thread::scope(|scope| {
-        let running = scope.spawn(|| decline(&data).unwrap());
-        std::thread::sleep(std::time::Duration::from_secs(3));
+        let (done, finished) = std::sync::mpsc::channel();
+        let path = &data;
+        let running = scope.spawn(move || {
+            decline(path).unwrap();
+            done.send(()).unwrap();
+        });
+        finished
+            .recv_timeout(std::time::Duration::from_secs(3))
+            .unwrap();
         assert_eq!(facts(&data), 1);
-        assert!(running.is_finished());
         held.execute_batch("ROLLBACK").unwrap();
         running.join().unwrap();
     });
@@ -1075,50 +1082,55 @@ fn a_no_is_kept_over_a_cache_that_cannot_be_read() {
     assert_eq!(facts(&data), 1);
 }
 
-/// Whether `run`, started while `brain.db`'s write lock is held elsewhere, leaves the mirror's
-/// mark as it finds it until the lock is let go.
-fn waits_for_the_truth(data: &Path, run: impl FnOnce(&mut Sessions) + Send) {
-    let mut s = Sessions::open(data, at(28), "1").unwrap();
-    let before = mirror_complete(data);
-    let held = sql(data, files::BRAIN);
-    held.execute_batch("BEGIN IMMEDIATE").unwrap();
-    std::thread::scope(|scope| {
-        let running = scope.spawn(move || run(&mut s));
-        std::thread::sleep(std::time::Duration::from_millis(500));
-        assert_eq!(mirror_complete(data), before);
-        held.execute_batch("ROLLBACK").unwrap();
-        running.join().unwrap();
-    });
+/// Leaves `brain.db` readable and its write lock refused at once, to connections already open
+/// too: a test sees what is done before the lock is had with no wait on one held. SQLite takes
+/// a file whose write version, byte 18 of its header, is over 2 as read-only.
+fn refuse_the_truth(data: &Path) {
+    // A change, and the log emptied, so every connection reads the header from the file again.
+    sql(data, files::BRAIN)
+        .execute_batch("CREATE TABLE touched(x); PRAGMA wal_checkpoint(TRUNCATE)")
+        .unwrap();
+    let brain = fs::OpenOptions::new()
+        .write(true)
+        .open(data.join(files::BRAIN));
+    let mut brain = brain.unwrap();
+    brain.seek(SeekFrom::Start(18)).unwrap();
+    brain.write_all(&[3]).unwrap();
+}
+
+/// That `done` failed on the write lock `refuse_the_truth` refuses, and on nothing else.
+fn assert_refused<T: std::fmt::Debug>(done: anyhow::Result<T>) {
+    let error = done.unwrap_err();
+    let code = error
+        .downcast_ref::<rusqlite::Error>()
+        .and_then(rusqlite::Error::sqlite_error_code);
+    assert_eq!(code, Some(rusqlite::ErrorCode::ReadOnly), "{error:#}");
 }
 
 /// Unmarking before the lock is had leaves a gap in which a reconcile marks the old truth.
 #[test]
 fn a_fence_change_waits_before_it_unmarks() {
-    let t = Store::new();
-    waits_for_the_truth(t.dir.path(), |s| s.set_paused(true).unwrap());
+    let mut t = Store::new();
+    let data = t.path();
+    assert!(mirror_complete(&data));
+    refuse_the_truth(&data);
+    assert_refused(t.s.set_paused(true));
+    assert!(mirror_complete(&data));
 }
 
 #[test]
 fn a_reconcile_waits_for_a_fence_change() {
-    let t = Store::new();
+    let mut t = Store::new();
     let data = t.path();
-    // Opened before the mark goes, so the open does not mark it again.
-    let mut s = Sessions::open(&data, at(28), "1").unwrap();
-    let held = sql(&data, files::BRAIN);
-    held.execute_batch("BEGIN IMMEDIATE").unwrap();
     sql(&data, files::CACHE)
         .execute(
             "DELETE FROM fence_meta WHERE key = 'fence_mirror_complete'",
             [],
         )
         .unwrap();
-    std::thread::scope(|scope| {
-        let running = scope.spawn(move || s.reconcile().unwrap());
-        std::thread::sleep(std::time::Duration::from_millis(500));
-        assert!(!mirror_complete(&data));
-        held.execute_batch("ROLLBACK").unwrap();
-        running.join().unwrap();
-    });
+    refuse_the_truth(&data);
+    assert_refused(t.s.reconcile());
+    assert!(!mirror_complete(&data));
 }
 
 /// Waiting on `brain.db` with `cache.db` held would deadlock against a fence change, which
@@ -1127,20 +1139,15 @@ fn a_reconcile_waits_for_a_fence_change() {
 fn a_take_waits_for_the_truth_before_it_locks_the_words() {
     let mut t = Store::new();
     let data = t.path();
-    let held = sql(&data, files::BRAIN);
+    refuse_the_truth(&data);
+    // Held here, so a take that asks for the words first fails on them and not on the truth.
+    let held = sql(&data, files::CACHE);
     held.execute_batch("BEGIN IMMEDIATE").unwrap();
-    std::thread::scope(|scope| {
-        let running = scope.spawn(|| t.take("a.jsonl", vec![ex("u1", "s1", 20, "glaze shelf")]));
-        std::thread::sleep(std::time::Duration::from_millis(500));
-        assert!(!running.is_finished());
-        let cache = sql(&data, files::CACHE);
-        cache
-            .busy_timeout(std::time::Duration::from_millis(200))
-            .unwrap();
-        cache.execute_batch("BEGIN IMMEDIATE; COMMIT").unwrap();
-        held.execute_batch("ROLLBACK").unwrap();
-        running.join().unwrap();
-    });
+    let read = Parsed {
+        exchanges: vec![ex("u1", "s1", 20, "glaze shelf")],
+        ..Default::default()
+    };
+    assert_refused(t.s.take_file(Path::new("a.jsonl"), (1, 1), &read));
 }
 
 /// A kept file the scrub fails on stops nothing else: the live words and their log go, and the
