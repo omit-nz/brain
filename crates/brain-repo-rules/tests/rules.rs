@@ -1654,6 +1654,48 @@ fn the_copies_of_the_mac_names_and_of_the_lost_first_try_agree() {
     assert!(the_mac_copies_agree(&one_more).is_err());
 }
 
+/// The Mac job is the merge queue's longest, and its two test passes are most of it.
+fn the_mac_runs_six_at_once(workflow: &str) -> Result<(), String> {
+    let step = "      - name: Six tests at once\n        if: matrix.os == 'macos-15'\n        run: echo \"NEXTEST_TEST_THREADS=6\" >>\"$GITHUB_ENV\"\n";
+    let set = workflow
+        .find(step)
+        .ok_or("no step gives the Mac six tests at once")?;
+    let tests = workflow
+        .find("cargo nextest run --workspace --locked\n")
+        .ok_or("no step runs the tests")?;
+    (set < tests)
+        .then_some(())
+        .ok_or_else(|| "six at once is set after the tests ran".to_string())
+}
+
+#[test]
+fn the_mac_tests_run_six_at_once() {
+    let workflow = fs::read_to_string(root().join(".github/workflows/ci.yml")).unwrap();
+    assert_eq!(the_mac_runs_six_at_once(&workflow), Ok(()));
+    let missed: Vec<&str> = [
+        (
+            "fewer at once",
+            "NEXTEST_TEST_THREADS=6",
+            "NEXTEST_TEST_THREADS=3",
+        ),
+        (
+            "another system",
+            "if: matrix.os == 'macos-15'\n        run: echo \"NEXTEST",
+            "if: matrix.os == 'macos-14'\n        run: echo \"NEXTEST",
+        ),
+        (
+            "no step",
+            "- name: Six tests at once",
+            "- name: Something else",
+        ),
+    ]
+    .into_iter()
+    .filter(|(_, from, to)| the_mac_runs_six_at_once(&planted(&workflow, from, to)).is_ok())
+    .map(|(name, ..)| name)
+    .collect();
+    assert_eq!(missed, Vec::<&str>::new());
+}
+
 /// A release is built from nothing: no cache a branch or an earlier run wrote reaches what ships.
 #[test]
 fn release_builds_without_a_compile_cache() {
