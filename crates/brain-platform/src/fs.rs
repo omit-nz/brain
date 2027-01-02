@@ -736,6 +736,7 @@ pub fn archive_name(
 
 /// An exclusive lock on an owner-only file, held until it is dropped or its process dies (`flock`
 /// on Unix, `LockFileEx` on Windows). One process writes the index; others only probe.
+#[derive(Debug)]
 pub struct Lock {
     _file: fs::File,
 }
@@ -748,20 +749,40 @@ impl Lock {
         Ok(Lock { _file: file })
     }
 
-    /// Takes the lock, or `None` while a writer holds it. A reader's probe holds the lock shared
-    /// for an instant, so a refusal while a shared lock can still be taken is a probe, not a
-    /// writer, and the lock is tried again.
+    /// Waits for the lock, and calls `waiting` first where a writer holds it. The file is opened
+    /// once, so one deleted from then on is not made again.
+    pub fn acquire_saying(path: &Path, waiting: impl FnOnce()) -> io::Result<Lock> {
+        let file = lock_file(path)?;
+        if !Lock::try_lock(&file, path)? {
+            waiting();
+            file.lock()?;
+        }
+        Ok(Lock { _file: file })
+    }
+
+    /// Takes the lock, or `None` while a writer holds it.
     pub fn try_acquire(path: &Path) -> io::Result<Option<Lock>> {
         let file = lock_file(path)?;
+        Ok(Lock::try_lock(&file, path)?.then_some(Lock { _file: file }))
+    }
+
+    /// Locks `file`, opened at `path`, unless a writer holds it. A reader's probe holds the lock
+    /// shared for an instant, so a refusal while a shared lock can still be taken is a probe, not
+    /// a writer, and the lock is tried again.
+    fn try_lock(file: &fs::File, path: &Path) -> io::Result<bool> {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
         loop {
             match file.try_lock() {
-                Ok(()) => return Ok(Some(Lock { _file: file })),
+                Ok(()) => return Ok(true),
                 Err(fs::TryLockError::Error(e)) => return Err(e),
                 Err(fs::TryLockError::WouldBlock) => {
-                    let probe = fs::File::open(path)?;
+                    let probe = match fs::File::open(path) {
+                        // Its holder is an uninstall, which deleted it and holds it still.
+                        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(false),
+                        probe => probe?,
+                    };
                     if probe.try_lock_shared().is_err() || std::time::Instant::now() > deadline {
-                        return Ok(None);
+                        return Ok(false);
                     }
                     std::thread::sleep(std::time::Duration::from_millis(5));
                 }
@@ -1273,6 +1294,19 @@ mod acl {
 mod tests {
     use super::*;
     use std::cell::Cell;
+
+    /// An uninstall deletes the lock's file between an update's try and its probe. Windows deletes
+    /// no such file.
+    #[cfg(unix)]
+    #[test]
+    fn a_held_lock_whose_file_is_gone_is_not_free() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("update.lock");
+        let _held = Lock::acquire(&path).unwrap();
+        let file = lock_file(&path).unwrap();
+        remove(&path).unwrap();
+        assert!(!Lock::try_lock(&file, &path).unwrap());
+    }
 
     #[test]
     fn entries_but_files_keeps_folders_and_every_link() {

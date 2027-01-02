@@ -41,7 +41,7 @@ const LIST_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Held beside `brain-current` (never inside it: the swap renames that folder) for a whole
 /// install, so the daemon's own update and a `brain update` run by hand never swap at once.
-const UPDATE_LOCK: &str = "update.lock";
+pub const UPDATE_LOCK: &str = "update.lock";
 
 /// The target triple this machine's releases are built for.
 pub fn host_target() -> anyhow::Result<&'static str> {
@@ -56,6 +56,17 @@ pub fn host_target() -> anyhow::Result<&'static str> {
 /// The install: one release folder, replaced whole by each update.
 pub fn install_dir(bin: &Path) -> PathBuf {
     bin.join("brain-current")
+}
+
+/// Whether the folder `name` in `bin` holds a release besides the install: one kept under its
+/// version, or what an update (`.tmp`) or install.sh (`.brain-new.`) that stopped part way left.
+pub fn holds_release(name: &str) -> bool {
+    let staged = |tail: &str| tail.len() == 6 && tail.bytes().all(|b| b.is_ascii_alphanumeric());
+    name.starts_with(".brain-new.")
+        || name.strip_prefix(".tmp").is_some_and(staged)
+        || name
+            .strip_prefix("brain-")
+            .is_some_and(|version| cmp_versions(version, version).is_ok())
 }
 
 /// Whether this process runs the brain inside `install`. Both paths are canonicalized, so a link
@@ -170,47 +181,76 @@ pub fn check(source: impl Source, version: &str) -> anyhow::Result<Option<String
     Ok(newer.map(|r| r.version().to_string()))
 }
 
-/// The version installed over `current`, when a newer one was out.
+/// A release put in place, with the update lock still held. `brain uninstall` removes nothing while
+/// it is, so whoever goes on with what an update does (the plugin files, the daemon) keeps this
+/// until that is done: let go between, an uninstall that failed part way would have all of it put
+/// back.
+#[derive(Debug)]
+pub struct Installed {
+    pub version: String,
+    _held: Lock,
+}
+
+/// What was installed over `current`, when a newer release was out.
 pub fn newer<S: Source>(
     source: impl Fn() -> S,
     trust: &Trust,
     current: &Path,
     version: &str,
-) -> anyhow::Result<Option<String>> {
+) -> anyhow::Result<Option<Installed>> {
     // A build that can check nothing says so before it asks anyone anything.
     require(&trust.keys)?;
     if check(source(), version)?.is_none() {
         return Ok(None);
     }
-    let v = run(source(), trust, current, version)?;
-    Ok((v != version).then_some(v))
+    let installed = run(source(), trust, current, version)?;
+    Ok((installed.version != version).then_some(installed))
 }
 
 /// Installs the release `check` names over `current`, the install's `brain-current`
-/// folder, once it meets `trust`. Returns the version now installed.
+/// folder, once it meets `trust`. Returns the version now installed, and the lock it was under.
 pub fn run(
     source: impl Source,
     trust: &Trust,
     current: &Path,
     version: &str,
-) -> anyhow::Result<String> {
+) -> anyhow::Result<Installed> {
     require(&trust.keys)?;
-    let install = current
-        .parent()
-        .context("the install folder has no parent")?;
-    let lock = install.join(UPDATE_LOCK);
-    let held = Lock::try_acquire(&lock).with_context(|| format!("locking {}", lock.display()))?;
-    let _lock = match held {
-        Some(held) => held,
-        None => {
-            eprintln!("Waiting for another update to finish...");
-            Lock::acquire(&lock).context("waiting for another update")?
-        }
-    };
+    let held = hold(current)?;
     // Said once the lock is held, so a wait is never called a download.
     eprintln!("Downloading the newer release and checking it...");
     let status = configure(source, trust, current, version)?.update()?;
-    Ok(status.version().to_string())
+    Ok(Installed {
+        version: status.version().to_string(),
+        _held: held,
+    })
+}
+
+/// The update lock of the install `current`, waited for.
+fn hold(current: &Path) -> anyhow::Result<Lock> {
+    let install = current
+        .parent()
+        .context("the install folder has no parent")?;
+    // Said of an install gone since this began, or while it waited: an uninstall takes the lock's
+    // file with the program, and what it removed stays removed.
+    let gone = "brain was uninstalled meanwhile, so the update stopped";
+    // Looked at first, because opening the lock makes the folder it is in. Not `current`, which
+    // another update's swap moves away for a moment: that one is waited for.
+    anyhow::ensure!(install.is_dir(), gone);
+    let lock = install.join(UPDATE_LOCK);
+    let held = Lock::acquire_saying(&lock, || {
+        eprintln!("Waiting for another update to finish...");
+    })
+    .with_context(|| format!("locking {}", lock.display()))?;
+    anyhow::ensure!(lock.exists(), gone);
+    if !current.is_dir() {
+        // No uninstall holds this lock, or its file would be gone, so the file is this one's to
+        // take away, and the folder where nothing else is in it.
+        let _ = brain_platform::fs::remove(&lock);
+        let _ = brain_platform::fs::remove_empty_dir(install);
+        anyhow::bail!(gone);
+    }
+    Ok(held)
 }
 
 /// Whether the binary and the runtime library in the release folder `release`, unpacked and not

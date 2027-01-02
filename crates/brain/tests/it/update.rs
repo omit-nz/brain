@@ -208,7 +208,7 @@ fn install_and_update_with(
         &current,
         "0.1.0",
     );
-    (root, r)
+    (root, r.map(|installed| installed.version))
 }
 
 fn installed(root: &Path) -> (String, String) {
@@ -389,7 +389,7 @@ fn an_update_installs_what_check_names() {
     let named = update::check(source(), "0.2.8").unwrap().unwrap();
     assert_eq!(named, "0.2.10");
     let done = update::newer(source, &trusting(&[public(&key(1))]), &current, "0.2.8").unwrap();
-    assert_eq!(done, Some(named));
+    assert_eq!(done.map(|installed| installed.version), Some(named));
     assert_eq!(installed(root.path()).0, "binary 0.2.10");
 }
 
@@ -557,7 +557,7 @@ fn update_picks_the_host_archive_among_every_asset() {
         &current,
         "0.1.0",
     );
-    assert_eq!(r.unwrap(), NEW);
+    assert_eq!(r.unwrap().version, NEW);
     assert_eq!(
         installed(root.path()),
         (format!("binary {NEW}"), format!("runtime {NEW}"))
@@ -699,7 +699,7 @@ fn an_update_waits_for_one_already_running() {
             &target,
             "0.1.0",
         );
-        let _ = tx.send(r.map_err(|e| e.to_string()));
+        let _ = tx.send(r.map(|i| i.version).map_err(|e| e.to_string()));
     });
     assert!(
         rx.recv_timeout(std::time::Duration::from_secs(2)).is_err(),
@@ -709,6 +709,147 @@ fn an_update_waits_for_one_already_running() {
     let r = rx.recv_timeout(std::time::Duration::from_secs(20)).unwrap();
     assert_eq!(r.unwrap(), NEW);
     assert_eq!(installed(root.path()).0, format!("binary {NEW}"));
+}
+
+/// Run by `waited_while`: an update in a process of its own, whose words another can read.
+#[cfg(unix)]
+#[test]
+#[ignore]
+fn waiting_update_child() {
+    let folder = |name| PathBuf::from(std::env::var_os(name).unwrap());
+    let done = update::run(
+        update::LocalDir(folder("BRAIN_TEST_RELEASES")),
+        &trusting(&[public(&key(1))]),
+        &folder("BRAIN_TEST_CURRENT"),
+        "0.1.0",
+    );
+    let (name, text) = match done {
+        Ok(installed) => ("installed", installed.version),
+        Err(e) => ("refused", e.to_string()),
+    };
+    fs::write(folder("BRAIN_TEST_RELEASES").join(name), text).unwrap();
+}
+
+/// What an update says that waits for the lock in an install folder while `before` and then
+/// `meanwhile` are done to its `brain-current` and its lock's file, and that folder. `meanwhile`
+/// starts once the update says it waits, by when it has the lock's file open, so a slow computer
+/// changes nothing.
+#[cfg(unix)]
+fn waited_while(
+    before: impl Fn(&Path),
+    meanwhile: impl Fn(&Path, &Path),
+) -> (Result<String, String>, tempfile::TempDir) {
+    use std::io::BufRead;
+
+    let releases = tempfile::tempdir().unwrap();
+    archive(releases.path(), NEW, &[key(1)]);
+    let root = tempfile::tempdir().unwrap();
+    let current = root.path().join("brain-current");
+    fs::create_dir_all(&current).unwrap();
+    let lock = root.path().join("update.lock");
+    let held = brain_platform::fs::Lock::acquire(&lock).unwrap();
+    before(&current);
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "update::waiting_update_child",
+            "--exact",
+            "--ignored",
+            "--nocapture",
+        ])
+        .env("BRAIN_TEST_RELEASES", releases.path())
+        .env("BRAIN_TEST_CURRENT", &current)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let done = || {
+        let read = |name| fs::read_to_string(releases.path().join(name));
+        read("installed").map_err(|_| read("refused").unwrap_or_default())
+    };
+    let mut lines = std::io::BufReader::new(child.stderr.take().unwrap()).lines();
+    let waits = lines.any(|line| line.unwrap().starts_with("Waiting for another update"));
+    assert!(waits, "it never waited: {:?}", done());
+    meanwhile(&current, &lock);
+    drop(held);
+    // Read to its end, so that the child never writes to a closed pipe.
+    let rest: Vec<_> = lines.map_while(Result::ok).collect();
+    assert!(child.wait().unwrap().success(), "{rest:?}");
+    (done(), root)
+}
+
+/// An uninstall holds the lock while it takes the install and the lock's own file away. Either
+/// one gone is enough.
+#[cfg(unix)]
+#[test]
+fn an_update_that_waited_for_an_uninstall_installs_nothing() {
+    for (install_goes, lock_goes) in [(true, true), (true, false), (false, true)] {
+        let case = format!("install goes: {install_goes}, lock goes: {lock_goes}");
+        let (said, root) = waited_while(
+            |_| {},
+            |current, lock| {
+                if install_goes {
+                    fs::remove_dir_all(current).unwrap();
+                }
+                if lock_goes {
+                    fs::remove_file(lock).unwrap();
+                }
+            },
+        );
+        let said = said.expect_err(&case);
+        assert!(said.contains("uninstalled"), "{case}: {said}");
+        assert!(!root.path().join("update.lock").exists(), "{case}");
+        let current = root.path().join("brain-current");
+        assert_eq!(current.exists(), !install_goes, "{case}");
+        if !install_goes {
+            assert_eq!(fs::read_dir(&current).unwrap().count(), 0, "{case}");
+        }
+    }
+}
+
+/// A swap moves the install away and puts the new one in its place, by two renames.
+#[cfg(unix)]
+#[test]
+fn an_update_that_starts_between_anothers_two_renames_waits_for_it() {
+    let aside = |current: &Path| current.with_file_name("aside");
+    let (done, root) = waited_while(
+        |current| fs::rename(current, aside(current)).unwrap(),
+        |current, _| fs::rename(aside(current), current).unwrap(),
+    );
+    assert_eq!(done.unwrap(), NEW);
+    assert_eq!(installed(root.path()).0, format!("binary {NEW}"));
+}
+
+/// A whole uninstall can come and go while an update still lists the releases.
+#[test]
+fn an_uninstall_while_the_releases_are_listed_is_not_undone() {
+    struct Uninstalled(update::LocalDir, PathBuf);
+    impl ReleaseSource for Uninstalled {
+        fn get_releases(&self) -> self_update::errors::Result<Vec<Release>> {
+            let listed = self.0.get_releases();
+            let _ = fs::remove_dir_all(&self.1);
+            listed
+        }
+    }
+    impl update::Source for Uninstalled {
+        fn client(&self) -> Option<Arc<dyn HttpClient>> {
+            self.0.client()
+        }
+    }
+    let releases = tempfile::tempdir().unwrap();
+    let k = key(1);
+    archive(releases.path(), NEW, std::slice::from_ref(&k));
+    let root = tempfile::tempdir().unwrap();
+    let bin = root.path().join("bin");
+    let current = bin.join("brain-current");
+    fs::create_dir_all(&current).unwrap();
+    let source = || {
+        let all = update::LocalDir(releases.path().to_path_buf());
+        Uninstalled(all, bin.clone())
+    };
+    let done = update::newer(source, &trusting(&[public(&k)]), &current, "0.1.0");
+    assert!(!bin.exists(), "{done:?}");
+    let said = done.unwrap_err().to_string();
+    assert!(said.contains("uninstalled"), "{said}");
 }
 
 /// An install whose update is checked against `code`, offered a release of `exe` and `runtime`
@@ -979,6 +1120,85 @@ fn brain_update_says_what_it_is_waiting_for() {
     assert!(out.starts_with("brain 99.0.0 installed over "), "{out}");
 }
 
+/// An uninstall that came between the swap and what follows it, and failed part way, had its plugins
+/// and its daemon put back. Each thing the update does after the swap is held up here in turn: its
+/// first line by an output nobody reads, and the new release's work by a file it waits for.
+#[cfg(unix)]
+#[test]
+fn an_update_holds_its_lock_from_the_swap_to_its_end() {
+    use std::os::unix::net::UnixStream;
+    use std::time::{Duration, Instant};
+
+    let h = super::Home::new();
+    h.init();
+    let current = PathBuf::from(h.run(&["install-dir"]).trim_end());
+    fs::create_dir_all(current.join("lib")).unwrap();
+    let exe = current.join(update::exe_name());
+    fs::write(&exe, "binary old").unwrap();
+    // A plugin to refresh, which the new release is run for.
+    fs::create_dir_all(h.home.path().join("data/claude-plugin")).unwrap();
+    let steps = tempfile::tempdir().unwrap();
+    let (asked, go) = (steps.path().join("asked"), steps.path().join("go"));
+    let release = format!(
+        "#!/bin/sh\n[ \"$1\" = plugin-refresh ] || exit 1\n: > '{}'\n{}\n",
+        asked.display(),
+        crate::until_there(&go)
+    );
+    let releases = tempfile::tempdir().unwrap();
+    archive_holding(releases.path(), "99.0.0", &[key(7)], &release);
+    let hex: String = public(&key(7)).iter().map(|b| format!("{b:02x}")).collect();
+
+    let (mut full, mut read) = UnixStream::pair().unwrap();
+    full.set_nonblocking(true).unwrap();
+    for size in [4096, 1] {
+        while full.write(&vec![b' '; size]).is_ok() {}
+    }
+    full.set_nonblocking(false).unwrap();
+    let mut child = h
+        .command()
+        .env("BRAIN_TEST_RELEASE_KEY", &hex)
+        .env("BRAIN_LAUNCHCTL", "no-launchctl")
+        .args(["update", "--from-dir"])
+        .arg(releases.path())
+        .stdout(std::os::fd::OwnedFd::from(full))
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let wait = |child: &mut std::process::Child, done: &dyn Fn() -> bool| {
+        let started = Instant::now();
+        while !done() {
+            assert!(child.try_wait().unwrap().is_none(), "the update ended");
+            assert!(started.elapsed() < Duration::from_secs(60), "it never came");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    let held = || brain_platform::fs::Lock::is_held(&current.with_file_name("update.lock"));
+    wait(&mut child, &|| {
+        fs::read_to_string(&exe).is_ok_and(|text| text == release)
+    });
+    // The swap is made and its line cannot be written yet: time enough to let go, if it does.
+    let started = Instant::now();
+    let mut kept = true;
+    while kept && started.elapsed() < Duration::from_secs(2) {
+        kept = held();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let reader = std::thread::spawn(move || {
+        let mut said = String::new();
+        read.read_to_string(&mut said).unwrap();
+        said
+    });
+    wait(&mut child, &|| asked.exists());
+    let kept_on = held();
+    fs::write(&go, "").unwrap();
+    assert!(child.wait().unwrap().success());
+    let said = reader.join().unwrap();
+    assert!(said.contains("brain 99.0.0 installed over "), "{said}");
+    assert!(kept, "the lock was let go after the swap");
+    assert!(kept_on, "the lock was let go before the plugins");
+    assert!(!held());
+}
+
 /// A build that can check nothing says so before it asks anyone anything.
 #[test]
 fn an_update_without_a_key_lists_no_releases() {
@@ -1001,6 +1221,7 @@ fn a_lock_that_cannot_be_opened_is_named() {
     fs::create_dir(dir.path().join("update.lock")).unwrap();
     let source = update::LocalDir(dir.path().to_path_buf());
     let current = dir.path().join("brain-current");
+    fs::create_dir(&current).unwrap();
     let err = update::run(source, &trusting(&[public(&key(1))]), &current, "0.1.0").unwrap_err();
     assert!(format!("{err:#}").contains("update.lock"), "{err:#}");
 }

@@ -104,7 +104,7 @@ pub(super) fn load(service: Service, account: &str) -> io::Result<Option<Zeroizi
     }
 }
 
-pub(super) fn forget(service: Service, account: &str) -> io::Result<()> {
+pub(super) fn forget(service: Service, account: &str) -> io::Result<bool> {
     on(service, account, |item| entry::forget(item, || Ok(())))
 }
 

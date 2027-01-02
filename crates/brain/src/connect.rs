@@ -15,16 +15,18 @@ use brain_note::floor::{Tier, floors_enabled};
 use brain_note::norm::normalise;
 use brain_platform::clock::{Clock, SystemClock};
 use brain_platform::dirs::Dirs;
-use brain_platform::fs::{Privacy, create_dir_private, is_folder, is_link, write_atomic};
+use brain_platform::fs::{Privacy, create_dir_private, is_folder, is_link, remove, write_atomic};
 use brain_platform::{process, service};
 use serde_json::Value;
 
 use crate::callers;
 use crate::config::Config;
 use crate::plugin;
+use crate::setup::resolved;
 
-/// The plugin's id in Claude Code, which `hooks` installs and the guard's status looks for.
-const PLUGIN: &str = "brain@brain";
+/// The plugin's id in Claude Code, which `hooks` installs, the guard's status looks for and an
+/// uninstall takes out.
+pub(crate) const PLUGIN: &str = "brain@brain";
 
 /// What the person said of the seat they are connecting: the tool is a caller of this kind from
 /// then on, whatever it or its model says of itself.
@@ -276,7 +278,7 @@ pub fn claude_code(
 
 /// The `codex` on `PATH`, else the one the ChatGPT desktop app carries, so the app alone is
 /// enough to connect it.
-fn codex_program() -> PathBuf {
+pub(crate) fn codex_program() -> PathBuf {
     // `BRAIN_APPLICATIONS` stands in for the system's folder, so no test finds an installed app.
     let system = std::env::var_os("BRAIN_APPLICATIONS")
         .map_or_else(|| PathBuf::from("/Applications"), PathBuf::from);
@@ -454,7 +456,7 @@ fn merge_codex_hooks(
     for (event, command, matcher) in events {
         let list = hooks.entry(event).or_insert_with(|| json!([]));
         let list = list.as_array_mut()?;
-        drop_brains(list, command, callers);
+        drop_hooks(list, |c| is_brains(c, command, callers));
         let mut ours = json!({"hooks": [{"type": "command", "command": command, "timeout": 5}]});
         if let Some(matcher) = matcher {
             ours["matcher"] = json!(matcher);
@@ -464,27 +466,24 @@ fn merge_codex_hooks(
     serde_json::to_string_pretty(&root).ok().map(|t| t + "\n")
 }
 
-/// `list` without brain's hook for the point `command` runs. A hook of the person's that shares
+/// `list` without the hooks whose command is `ours`. A hook of the person's that shares
 /// an entry with brain's stays in it; an entry brain emptied goes, one that was empty already stays.
-fn drop_brains(list: &mut Vec<serde_json::Value>, command: &str, callers: bool) {
+fn drop_hooks(list: &mut Vec<serde_json::Value>, ours: impl Fn(&str) -> bool) {
     use serde_json::Value;
     list.retain_mut(|entry| {
         let Some(inner) = entry.get_mut("hooks").and_then(Value::as_array_mut) else {
             return true;
         };
         let before = inner.len();
-        inner.retain(|h| {
-            !h.get("command")
-                .and_then(Value::as_str)
-                .is_some_and(|c| is_brains(c, command, callers))
-        });
+        inner.retain(|h| !h.get("command").and_then(Value::as_str).is_some_and(&ours));
         inner.len() == before || !inner.is_empty()
     });
 }
 
-/// `existing` without brain's two hooks, an event they leave empty going too; `None` when it
-/// holds neither, and an error when it is not a hooks file, so brain cannot tell.
-fn unmerge_codex_hooks(existing: &str) -> anyhow::Result<Option<String>> {
+/// `existing` without brain's two hooks, or with `exe` only those that run it, an event they leave
+/// empty going too; `None` when it holds neither, and an error when it is not a hooks file, so
+/// brain cannot tell.
+fn unmerge_codex_hooks(existing: &str, exe: Option<&Path>) -> anyhow::Result<Option<String>> {
     use serde_json::Value;
     let text = existing.trim_start_matches('\u{feff}');
     if text.trim().is_empty() {
@@ -511,7 +510,10 @@ fn unmerge_codex_hooks(existing: &str) -> anyhow::Result<Option<String>> {
             .as_array_mut()
             .with_context(|| format!("{event} is not a list"))?;
         let held = list.len();
-        drop_brains(list, &hook_command("brain", point, false, None), true);
+        let any = hook_command("brain", point, false, None);
+        drop_hooks(list, |c| {
+            is_brains(c, &any, true) && exe.is_none_or(|exe| runs(c, exe))
+        });
         if list.is_empty() && held > 0 {
             // `remove` would move the person's last event into this one's place.
             hooks.shift_remove(event);
@@ -528,8 +530,10 @@ fn unmerge_codex_hooks(existing: &str) -> anyhow::Result<Option<String>> {
 /// revoke goes first: it only lowers trust.
 pub fn disconnect_codex(dirs: &Dirs) -> anyhow::Result<()> {
     let seat = crate::codex_agents::home().and_then(|home| callers::revoke_seat(dirs, &home));
-    let block = crate::codex_agents::disconnect();
-    let hooks = remove_codex_hooks();
+    let block = crate::codex_agents::home().and_then(|home| crate::codex_agents::disconnect(&home));
+    let hooks = crate::codex_agents::home()
+        .and_then(|home| remove_codex_hooks(&home, None))
+        .map(drop);
     let server = remove_codex_server();
     every([seat, block, hooks, server])?;
     println!("Codex no longer runs brain.");
@@ -567,10 +571,13 @@ fn every<const N: usize>(results: [anyhow::Result<()>; N]) -> anyhow::Result<()>
     Err(first)
 }
 
-/// Takes brain's hooks out of `$CODEX_HOME/hooks.json`. A file holding none of them is left
-/// alone; one brain cannot read, or that holds them behind a link, is left and is an error.
-fn remove_codex_hooks() -> anyhow::Result<()> {
-    let home = crate::codex_agents::home()?;
+/// What is left of a `hooks.json` brain made once its own hooks are out.
+const NO_HOOKS: &str = "{\n  \"hooks\": {}\n}\n";
+
+/// Takes brain's hooks out of the `hooks.json` in Codex's folder `home`, or with `exe` only those that run it, and
+/// says whether it held any. A file holding none of them is left alone; one brain cannot read, or
+/// that holds them behind a link, is left and is an error.
+pub(crate) fn remove_codex_hooks(home: &Path, exe: Option<&Path>) -> anyhow::Result<bool> {
     let file = home.join("hooks.json");
     let unread = || {
         format!(
@@ -580,25 +587,75 @@ fn remove_codex_hooks() -> anyhow::Result<()> {
     };
     let text = match std::fs::read_to_string(&file) {
         Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
         Err(e) => return Err(e).with_context(unread),
     };
-    let Some(left) = unmerge_codex_hooks(&text).with_context(unread)? else {
-        return Ok(());
+    let Some(left) = unmerge_codex_hooks(&text, exe).with_context(unread)? else {
+        return Ok(false);
     };
-    if let Some(link) = [&home, &file].into_iter().find(|path| is_link(path)) {
+    if let Some(link) = [home, &file].into_iter().find(|path| is_link(path)) {
         anyhow::bail!(
             "{} is a link, so brain left it alone; take brain's hooks out of hooks.json by hand",
             link.display()
         );
     }
+    // Uninstalling takes the file too when it holds no more than what brain writes into a new one.
+    if exe.is_some() && left == NO_HOOKS {
+        remove(&file).with_context(|| format!("removing {}", file.display()))?;
+        return Ok(true);
+    }
     write_atomic(
-        &home,
+        home,
         Path::new("hooks.json"),
         left.as_bytes(),
         Privacy::Normal,
     )
-    .with_context(|| format!("writing {}", file.display()))
+    .with_context(|| format!("writing {}", file.display()))?;
+    Ok(true)
+}
+
+/// Whether the `hooks.json` in Codex's folder `home` holds brain's hooks, whichever brain they run,
+/// or with `exe` any that run it.
+pub(crate) fn has_codex_hooks(home: &Path, exe: Option<&Path>) -> anyhow::Result<bool> {
+    match std::fs::read_to_string(home.join("hooks.json")) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        text => Ok(unmerge_codex_hooks(&text?, exe)?.is_some()),
+    }
+}
+
+/// Whether the hook command `found` runs `exe`. brain writes it in single quotes; a person who
+/// edits it may use double ones or none, and may put a quoted word of their own before it.
+pub(crate) fn runs(found: &str, exe: &Path) -> bool {
+    found.match_indices(" hook ").any(|(at, _)| {
+        last_word(&found[..at])
+            .is_some_and(|program| resolved(Path::new(&program)) == resolved(exe))
+    })
+}
+
+/// The last word of `text` as a POSIX shell reads it; `None` where a quote is left open.
+fn last_word(text: &str) -> Option<String> {
+    let (mut word, mut ended) = (String::new(), false);
+    let mut quote = None;
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if quote.is_none() && c.is_whitespace() {
+            ended = true;
+            continue;
+        }
+        if std::mem::take(&mut ended) {
+            word.clear();
+        }
+        match (quote, c) {
+            (Some(open), c) if c == open => quote = None,
+            (None, '\'' | '"') => quote = Some(c),
+            (None, '\\') => word.extend(chars.next()),
+            (Some('"'), '\\') if matches!(chars.peek(), Some('"' | '\\' | '$' | '`')) => {
+                word.extend(chars.next());
+            }
+            _ => word.push(c),
+        }
+    }
+    quote.is_none().then_some(word)
 }
 
 /// Whether `found` runs brain's `hook` for the same point as `ours`, brain being a program named
@@ -802,7 +859,7 @@ fn desktop_unpinned(home: &Path) -> Vec<String> {
 
 /// Where each tool that only reads through brain's server, or runs hooks that do not guard,
 /// records it.
-fn antigravity_hooks(home: &Path) -> PathBuf {
+pub(crate) fn antigravity_hooks(home: &Path) -> PathBuf {
     // Antigravity runs the copy it installed, not the one brain staged.
     plugin::agy_installed(home).join("hooks.json")
 }
@@ -812,7 +869,8 @@ pub(crate) fn antigravity_servers(home: &Path) -> PathBuf {
     home.join(".gemini/config/mcp_config.json")
 }
 
-fn gemini_settings(home: &Path) -> PathBuf {
+/// Where `gemini mcp add` writes the servers Gemini CLI runs.
+pub(crate) fn gemini_settings(home: &Path) -> PathBuf {
     home.join(".gemini/settings.json")
 }
 
@@ -1378,14 +1436,38 @@ fn claude(command: &mut Command) -> anyhow::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{hook_command, is_brains, merge_codex_hooks, unmerge_codex_hooks};
+    use super::{hook_command, is_brains, merge_codex_hooks, runs, unmerge_codex_hooks};
+
+    #[test]
+    fn a_hook_runs_brain_however_its_path_is_quoted() {
+        let exe = std::path::Path::new("/a b/brain");
+        for ours in [
+            "'/a b/brain' hook --door codex prompt || true",
+            "\"/a b/brain\" hook --door codex prompt",
+            r"/a\ b/brain hook --door codex prompt",
+            r#"/"a b"/brain hook --door codex prompt"#,
+            "MINE='x hook y' \"/a b/brain\" hook prompt",
+        ] {
+            assert!(runs(ours, exe), "{ours}");
+        }
+        for theirs in [
+            "'/another/brain' hook --door codex prompt",
+            "\"/another/brain\" hook --door codex prompt",
+            "/a b/brain hook --door codex prompt",
+            "'/a b/brain' mine hook prompt",
+            "'/a b/brain hook prompt",
+            "brain hook prompt",
+        ] {
+            assert!(!runs(theirs, exe), "{theirs}");
+        }
+    }
 
     #[test]
     fn removing_takes_brains_hooks_whichever_caller_they_carry() {
         let start = hook_command("/opt/brain", "session-start", false, Some("c1"));
         let prompt = hook_command("/opt/brain", "prompt", false, Some("c1"));
         let file = merge_codex_hooks(None, &start, &prompt, true).unwrap();
-        let left = unmerge_codex_hooks(&file).unwrap().unwrap();
+        let left = unmerge_codex_hooks(&file, None).unwrap().unwrap();
         assert!(!left.contains(" hook "), "{left}");
     }
 

@@ -759,6 +759,8 @@ fn update_self(dirs: &Dirs, clock: &dyn Clock, from_dir: Option<&Path>) -> Optio
         })
         .ok()
         .flatten()
+        // Let go here: an uninstall from now on ends this process, whichever release it has become.
+        .map(|installed| installed.version)
 }
 
 /// Runs the daemon until it installs a newer release, then runs that release in its place with

@@ -63,6 +63,7 @@ mod sync_http;
 mod sync_verify;
 mod take_over;
 mod tutorial;
+mod uninstall;
 mod usage;
 mod wake;
 mod work_cmd;

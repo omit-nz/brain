@@ -330,6 +330,12 @@ fn until(
     }
 }
 
+/// Ends every daemon of this brain and starts none, for `brain uninstall`.
+pub fn end_daemons(dirs: &Dirs) -> anyhow::Result<()> {
+    let lock = dirs.data.join(brain_index::files::DAEMON_LOCK);
+    end_all(|| service::daemons(&lock), service::end, [WAIT, WAIT])
+}
+
 /// Asks every daemon to end, then kills whatever is left, waiting `waits` after each.
 fn end_all(
     mut daemons: impl FnMut() -> io::Result<Vec<u32>>,

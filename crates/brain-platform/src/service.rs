@@ -4,7 +4,7 @@
 
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output};
 use std::time::Duration;
 
 use crate::fs::{Privacy, create_dir_private, write_atomic};
@@ -13,6 +13,9 @@ pub const LABEL: &str = "nz.omit.brain";
 
 /// Whether this system runs the daemon as a service.
 pub const SUPPORTED: bool = cfg!(target_os = "macos");
+
+/// Whether a test may have a stub stand in for launchd here: a debug build on any Unix.
+pub const STUBBED: bool = cfg!(all(unix, debug_assertions));
 
 /// What a "not installed" message tells a person to do: the signed package on macOS, the install
 /// script where there is no package yet.
@@ -46,7 +49,10 @@ fn load_apart() -> Duration {
 
 /// What precedes `BRAIN_HOME` in the property list, written by `plist` and read back by
 /// `Launchctl::item_home`.
-const HOME_KEY: &str = "<key>BRAIN_HOME</key>\n    <string>";
+const HOME_KEY: &str = "<key>BRAIN_HOME</key>";
+
+/// `launchctl print`'s exit status for a service it has not loaded.
+const NOT_LOADED: i32 = 113;
 
 /// What stands before the priority class in the property list: written by `plist`, read back by
 /// `raise_priority`.
@@ -65,7 +71,7 @@ pub fn plist(exe: &Path, log: &Path, brain_home: Option<&Path>) -> String {
     let s = |p: &Path| xml(&p.to_string_lossy());
     let env = brain_home.map_or(String::new(), |h| {
         format!(
-            "  <key>EnvironmentVariables</key>\n  <dict>\n    {HOME_KEY}{}</string>\n  </dict>\n",
+            "  <key>EnvironmentVariables</key>\n  <dict>\n    {HOME_KEY}\n    <string>{}</string>\n  </dict>\n",
             s(h)
         )
     });
@@ -139,6 +145,18 @@ pub fn is_another_brains(e: &io::Error) -> bool {
 
 fn agent() -> PathBuf {
     Path::new("Library/LaunchAgents").join(format!("{LABEL}.plist"))
+}
+
+/// What `Launchctl::uninstall` found.
+pub enum LoginItem {
+    Absent,
+    Removed,
+    Anothers,
+    /// This home's was deleted, and launchd left alone: what it has loaded is this other file, or
+    /// runs this other program where launchd names no file.
+    LoadedElsewhere(PathBuf),
+    /// launchd could not say whether it is loaded, for this reason, so it was kept.
+    Unasked(io::Error),
 }
 
 /// The person's one login item and the `launchctl` that loads it, named by the paths the caller
@@ -217,10 +235,15 @@ impl Launchctl {
                 read.map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", path.display())))?
             }
         };
-        let home = found
-            .split_once(HOME_KEY)
-            .and_then(|(_, rest)| rest.split_once("</string>"));
-        Ok(Some(home.map(|(home, _)| home.to_string())))
+        // An item laid out again still names its home. One that names it in a way brain cannot
+        // read names no home of this brain's, which an empty one never is.
+        let home = found.split_once(HOME_KEY).map(|(_, rest)| {
+            rest.trim_start()
+                .strip_prefix("<string>")
+                .and_then(|rest| rest.split_once("</string>"))
+                .map_or(String::new(), |(home, _)| home.to_string())
+        });
+        Ok(Some(home))
     }
 
     /// Whether `theirs`, as a login item writes it, names this brain's `BRAIN_HOME`: as paths, so
@@ -326,6 +349,72 @@ impl Launchctl {
         self.run(&["disable", &service])
     }
 
+    /// Unloads the agent if it is loaded and deletes it, unless it is another brain's. Unlike
+    /// `check_owner` it takes a home that is not the account's own, since an earlier release could
+    /// write and load an item there; launchd is then asked to unload that very file and no other.
+    pub fn uninstall(&self) -> io::Result<LoginItem> {
+        let path = self.home.join(agent());
+        if !path.try_exists()? {
+            return Ok(LoginItem::Absent);
+        }
+        // Without a `BRAIN_HOME` a `start` may take the item back, but removal leaves one
+        // written for another brain.
+        if self
+            .item_home()?
+            .is_some_and(|theirs| !self.is_mine(theirs.as_deref()))
+        {
+            return Ok(LoginItem::Anothers);
+        }
+        let service = format!("{}/{LABEL}", login()?);
+        // One label a person, so what is loaded may be the login item of another home.
+        let print = ["print", &service];
+        let loaded = Command::new(&self.program).args(print).output()?;
+        if loaded.status.success() {
+            let said = String::from_utf8_lossy(&loaded.stdout);
+            let value = |key: &str| said.lines().find_map(|line| line.trim().strip_prefix(key));
+            let unsaid = |what: &str| {
+                Ok(LoginItem::Unasked(io::Error::other(format!(
+                    "launchctl {} does not say which {what} it runs",
+                    print.join(" ")
+                ))))
+            };
+            let accounts = self.check_home().is_ok();
+            let other = match value("path = ").map(PathBuf::from) {
+                // Two files that cannot be found are not one file.
+                Some(file)
+                    if matches!(
+                        (file.canonicalize(), path.canonicalize()),
+                        (Ok(theirs), Ok(ours)) if theirs == ours
+                    ) =>
+                {
+                    None
+                }
+                Some(file) if file.exists() || !accounts => Some(file),
+                None if !accounts => return unsaid("login item"),
+                // Its file is gone, cannot be looked at or is not said, so its program says whose
+                // the job is.
+                file => {
+                    let Some(program) = value("program = ") else {
+                        return unsaid("program");
+                    };
+                    let ours = format!("<string>{}</string>", xml(program));
+                    (!std::fs::read_to_string(&path)?.contains(&ours))
+                        .then(|| file.unwrap_or_else(|| program.into()))
+                }
+            };
+            if let Some(other) = other {
+                crate::fs::remove(&path)?;
+                return Ok(LoginItem::LoadedElsewhere(other));
+            }
+            self.run(&["bootout", &service])?;
+        } else if loaded.status.code() != Some(NOT_LOADED) {
+            // It may be loaded, and the property list is how a later run finds it.
+            return Ok(LoginItem::Unasked(failed(&print, &loaded)));
+        }
+        crate::fs::remove(&path)?;
+        Ok(LoginItem::Removed)
+    }
+
     /// Restarts the agent when this home has a login item and one is loaded; `Ok(false)` when
     /// either is missing, or on a system without agents. With no login item here, nothing
     /// says that what is loaded is this home's, so it is left alone.
@@ -348,13 +437,17 @@ impl Launchctl {
         if out.status.success() {
             Ok(())
         } else {
-            Err(io::Error::other(format!(
-                "launchctl {}: {}",
-                args.join(" "),
-                String::from_utf8_lossy(&out.stderr).trim()
-            )))
+            Err(failed(args, &out))
         }
     }
+}
+
+fn failed(args: &[&str], out: &Output) -> io::Error {
+    io::Error::other(format!(
+        "launchctl {}: {}",
+        args.join(" "),
+        String::from_utf8_lossy(&out.stderr).trim()
+    ))
 }
 
 /// The `brain daemon` processes of the brain whose daemon lock is `lock`, the one holding it and
@@ -470,11 +563,23 @@ pub(crate) fn user_database_home() -> Option<PathBuf> {
 
 #[cfg(target_os = "macos")]
 fn domain() -> io::Result<String> {
-    Ok(format!("gui/{}", rustix::process::getuid().as_raw()))
+    login()
 }
 
 #[cfg(not(target_os = "macos"))]
 fn domain() -> io::Result<String> {
+    unsupported().map(|()| String::new())
+}
+
+/// The person's login, as launchd names it. Given on every Unix, so a test there can hand
+/// `uninstall` a stub.
+#[cfg(unix)]
+fn login() -> io::Result<String> {
+    Ok(format!("gui/{}", rustix::process::getuid().as_raw()))
+}
+
+#[cfg(not(unix))]
+fn login() -> io::Result<String> {
     unsupported().map(|()| String::new())
 }
 
@@ -501,6 +606,13 @@ mod tests {
     fn the_writers_that_say_daemon_are_named() {
         let found = asking(ONE_WRITER, "echo '    7 /x/brain daemon'");
         assert_eq!(found.unwrap(), [7]);
+    }
+
+    /// A look at whether a daemon runs, and a test that stands in for one, have it open to read.
+    #[test]
+    fn a_reader_is_not_named() {
+        let found = asking("printf 'p7\\nf3\\nar\\n'", "echo '    7 cargo test daemon'");
+        assert_eq!(found.unwrap(), [0u32; 0]);
     }
 
     #[test]

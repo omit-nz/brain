@@ -95,6 +95,11 @@ pub fn load_in(
 }
 
 pub fn forget_in(service: Service, dirs: &Dirs, name: &str) -> io::Result<()> {
+    forget_held(service, dirs, name).map(drop)
+}
+
+/// `forget_in`, and `true` when there was a secret and it is gone now.
+pub fn forget_held(service: Service, dirs: &Dirs, name: &str) -> io::Result<bool> {
     #[cfg(debug_assertions)]
     if file::asked() {
         return file::forget(service, dirs, name);
@@ -108,8 +113,9 @@ pub fn machine_hash() -> [u8; 32] {
 }
 
 /// The item's name and the data folder's hash. Team sync's folder is resolved, so every spelling
-/// of it names the same items. The released form hashes the folder as spelled.
-fn account(service: Service, dirs: &Dirs, name: &str) -> String {
+/// of it names the same items. The released form hashes the folder as spelled. It tells an item
+/// from another brain's, so what sends a person to delete one names it.
+pub fn account(service: Service, dirs: &Dirs, name: &str) -> String {
     let hex = |bytes: &[u8]| -> String { bytes.iter().map(|b| format!("{b:02x}")).collect() };
     match service {
         Service::Sync | Service::Feed => {
@@ -173,7 +179,7 @@ mod system {
         Err(refused())
     }
 
-    pub(super) fn forget(_service: Service, _account: &str) -> io::Result<()> {
+    pub(super) fn forget(_service: Service, _account: &str) -> io::Result<bool> {
         Err(refused())
     }
 

@@ -2,6 +2,8 @@
 //! hooks that each make one `brain hook <point>` call. Claude Code reads the folder where it is,
 //! so an update only has to rewrite it.
 
+use std::collections::BTreeSet;
+use std::ffi::OsStr;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
@@ -10,7 +12,9 @@ use std::time::{Duration, Instant};
 use anyhow::Context;
 use brain_note::floor::floors_enabled;
 use brain_platform::dirs::Dirs;
-use brain_platform::fs::{Privacy, create_dir_private, write_atomic};
+use brain_platform::fs::{
+    Privacy, create_dir_private, is_link, remove, remove_empty_dir, write_atomic,
+};
 use brain_platform::process::powershell_quote;
 
 use crate::callers::digest;
@@ -161,6 +165,62 @@ pub fn write_antigravity(dirs: &Dirs, exe: &Path, caller: Option<&str>) -> anyho
     let folder = staged(AGY_FOLDER, caller);
     stage(dirs, exe, &folder, &AGY_FILES, caller)?;
     Ok(dirs.data.join(folder).join("brain"))
+}
+
+/// Whether `path` is a marketplace `write` makes under `folder`: the shared one, or a caller's own.
+pub fn within(path: &Path, folder: &Path) -> bool {
+    path == folder || (path.parent() == Some(folder) && path.file_name().is_some_and(is_digest))
+}
+
+/// Whether `name` is one `staged` gives a caller's folder.
+fn is_digest(name: &OsStr) -> bool {
+    name.to_str().is_some_and(|name| {
+        name.len() == 16 && name.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    })
+}
+
+/// Removes the files `write` makes in `folder`, a caller's own too, and the folders that leaves
+/// empty. No link is followed, and nothing else in `folder` is touched.
+pub fn unwrite(folder: &Path) -> std::io::Result<()> {
+    unstage_all(folder, &FILES)
+}
+
+/// `unwrite`, for what `write_antigravity` makes.
+pub fn unwrite_antigravity(folder: &Path) -> std::io::Result<()> {
+    unstage_all(folder, &AGY_FILES)
+}
+
+fn unstage_all(folder: &Path, files: &[(&str, &str)]) -> std::io::Result<()> {
+    take_files(folder, files)?;
+    for entry in std::fs::read_dir(folder)? {
+        let entry = entry?;
+        // A link is no folder here.
+        if entry.file_type()?.is_dir() && is_digest(&entry.file_name()) {
+            take_files(&entry.path(), files)?;
+            remove_empty_dir(&entry.path())?;
+        }
+    }
+    Ok(())
+}
+
+fn take_files(folder: &Path, files: &[(&str, &str)]) -> std::io::Result<()> {
+    let mut folders = BTreeSet::new();
+    for (rel, _) in files {
+        let within = Path::new(rel)
+            .ancestors()
+            .skip(1)
+            .filter(|a| !a.as_os_str().is_empty());
+        if within.clone().any(|a| is_link(&folder.join(a))) {
+            continue;
+        }
+        remove(&folder.join(rel))?;
+        folders.extend(within.map(|a| folder.join(a)));
+    }
+    // Backwards, a folder comes before the one it is in.
+    folders
+        .iter()
+        .rev()
+        .try_for_each(|inner| remove_empty_dir(inner))
 }
 
 /// Takes `caller`'s staged folders away: the seat it was pinned for has been replaced.
@@ -352,6 +412,32 @@ fn bounded(mut command: Command) -> Option<(ExitStatus, Vec<u8>)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What either writes goes, a caller's own folder too; a file of the person's stays.
+    #[test]
+    fn unwrite_takes_away_all_that_write_makes() {
+        let home = tempfile::tempdir().unwrap();
+        let dirs = Dirs::from_home(home.path());
+        let exe = Path::new("/brain");
+        let folder = write(&dirs, exe, None).unwrap();
+        let own = write(&dirs, exe, Some("c1")).unwrap();
+        assert!(within(&folder, &folder) && within(&own, &folder));
+        assert!(!within(&folder.join("mine"), &folder));
+        unwrite(&folder).unwrap();
+        assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0);
+
+        write_antigravity(&dirs, exe, None).unwrap();
+        write_antigravity(&dirs, exe, Some("c1")).unwrap();
+        let folder = dirs.data.join(AGY_FOLDER);
+        write_atomic(&folder, Path::new("brain/mine"), b"mine", Privacy::Normal).unwrap();
+        unwrite_antigravity(&folder).unwrap();
+        let left: Vec<_> = std::fs::read_dir(&folder)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(left, ["brain"]);
+        assert!(folder.join("brain/mine").exists());
+    }
 
     #[test]
     fn a_command_file_names_the_exe_as_it_is() {

@@ -45,7 +45,7 @@ pub(super) fn load(service: Service, account: &str) -> io::Result<Option<Zeroizi
     load_within(TURN_WAIT, service, account)
 }
 
-pub(super) fn forget(service: Service, account: &str) -> io::Result<()> {
+pub(super) fn forget(service: Service, account: &str) -> io::Result<bool> {
     forget_within(TURN_WAIT, service, account)
 }
 
@@ -65,7 +65,7 @@ fn load_within(
     })
 }
 
-fn forget_within(limit: Duration, service: Service, account: &str) -> io::Result<()> {
+fn forget_within(limit: Duration, service: Service, account: &str) -> io::Result<bool> {
     in_turn(store_mutex()?, limit, || {
         entry::forget_probed(account, |account| item(service, account))
     })
@@ -267,7 +267,7 @@ mod tests {
             [
                 ("store", store_within(now, service, &account, b"made up")),
                 ("load", load_within(now, service, &account).map(drop)),
-                ("forget", forget_within(now, service, &account)),
+                ("forget", forget_within(now, service, &account).map(drop)),
             ]
         });
         // Clears what a store out of turn wrote.
@@ -458,7 +458,7 @@ mod tests {
         let probe = probe_account();
         for call in [
             |a: &str| load(Service::Team, a).map(drop),
-            |a: &str| forget(Service::Team, a),
+            |a: &str| forget(Service::Team, a).map(drop),
         ] {
             store(Service::Team, &probe, b"left here").unwrap();
             call(&absent).unwrap();

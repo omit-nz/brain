@@ -52,6 +52,7 @@ use crate::sessions::{self, TranscriptsAction};
 use crate::setup::{self, SetupArgs};
 use crate::share;
 use crate::slips;
+use crate::uninstall;
 use crate::usage;
 use crate::work_cmd;
 use crate::zernio;
@@ -346,6 +347,8 @@ enum Command {
     Start,
     /// Stop the daemon, and keep it from starting at login.
     Stop,
+    /// Remove brain from this computer, keeping your notes and its records (macOS). Asks first.
+    Uninstall,
     /// Check a release archive's signature against this build's release key.
     /// What Claude Code's hooks call. `main` takes it before this parser, so that nothing here
     /// can make a hook exit non-zero; it is listed so the parser knows every command.
@@ -1229,6 +1232,7 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             println!("brain's daemon is stopped and will not start at login");
             Ok(())
         }
+        Command::Uninstall => uninstall::run(dirs),
         Command::ReleaseVerify { archive } => {
             update::verify(&archive, &update::release_trust().keys)?;
             println!(
@@ -2577,12 +2581,11 @@ fn update(dirs: &Dirs, check: bool, source: impl update::Source + Clone) -> anyh
     );
     looking();
     let trust = update::release_trust();
+    // Kept to the end: it holds the update lock from before the swap until the daemon runs the new
+    // release, so no uninstall comes between.
     let newer = update::newer(|| source.clone(), &trust, &current, version)?;
-    let installed = newer.unwrap_or_else(|| version.to_string());
-    if installed == version {
-        println!("brain {version} is the newest release.");
-    } else {
-        println!("brain {installed} installed over {version}.");
+    if let Some(installed) = &newer {
+        println!("brain {} installed over {version}.", installed.version);
         let new = current.join(update::exe_name());
         if plugin::any_written(dirs)
             && let Err(e) = run_new(&new, "plugin-refresh")
@@ -2611,6 +2614,8 @@ fn update(dirs: &Dirs, check: bool, source: impl update::Source + Clone) -> anyh
                 terminal(&format!("brain's daemon did not restart: {e:#}"))
             );
         }
+    } else {
+        println!("brain {version} is the newest release.");
     }
     Ok(())
 }

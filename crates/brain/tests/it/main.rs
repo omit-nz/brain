@@ -67,6 +67,7 @@ mod take_over;
 mod throwaway;
 mod tls;
 mod tutorial;
+mod uninstall;
 mod update;
 mod usage;
 mod vault;
@@ -111,6 +112,15 @@ pub(crate) fn texts_in(dir: &Path) -> Vec<String> {
             Err(e) => panic!("{}: {e}", p.display()),
         })
         .collect()
+}
+
+/// Shell for a stub that waits for `file`, for a minute at most.
+#[cfg(unix)]
+pub(crate) fn until_there(file: &Path) -> String {
+    format!(
+        "n=0; while [ ! -e '{}' ] && [ $n -lt 600 ]; do /bin/sleep 0.1; n=$((n+1)); done",
+        file.display()
+    )
 }
 
 /// The binary under test.

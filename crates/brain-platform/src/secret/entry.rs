@@ -45,11 +45,12 @@ pub(super) fn load(
     }
 }
 
-/// `may_look` runs where there was nothing to delete, as in `load`.
-pub(super) fn forget(entry: &Entry, may_look: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
+/// `true` when there was a secret and it is gone now. `may_look` runs where there was nothing to
+/// delete, as in `load`.
+pub(super) fn forget(entry: &Entry, may_look: impl FnOnce() -> io::Result<()>) -> io::Result<bool> {
     match entry.delete_credential() {
-        Ok(()) => Ok(()),
-        Err(Error::NoEntry) => may_look(),
+        Ok(()) => Ok(true),
+        Err(Error::NoEntry) => may_look().map(|()| false),
         Err(e) => Err(refused(e)),
     }
 }
@@ -69,7 +70,7 @@ pub(super) fn load_probed(
 pub(super) fn forget_probed(
     account: &str,
     item: impl Fn(&str) -> io::Result<Entry>,
-) -> io::Result<()> {
+) -> io::Result<bool> {
     forget(&item(account)?, || reachable(&item))
 }
 
@@ -84,7 +85,7 @@ fn reachable(item: impl FnOnce(&str) -> io::Result<Entry>) -> io::Result<()> {
     let _held = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
     let probe = item(&probe_account())?;
     store(&probe, b"probe")?;
-    forget(&probe, || Ok(()))
+    forget(&probe, || Ok(())).map(drop)
 }
 
 /// An account no secret is kept under: every account of brain's own carries a folder hash.
@@ -145,7 +146,8 @@ mod tests {
         store(&entry, b"seed").unwrap();
         let held = load(&entry, may_not_look).unwrap().unwrap();
         assert_eq!(held.as_slice(), b"seed");
-        forget(&entry, may_not_look).unwrap();
+        assert!(forget(&entry, may_not_look).unwrap());
+        assert!(!forget(&entry, looks).unwrap(), "nothing was there");
         assert!(load(&entry, looks).unwrap().is_none());
     }
 
@@ -180,7 +182,7 @@ mod tests {
                 let answer = match i {
                     0 => store(&entry, b"seed"),
                     1 => load(&entry, looks).map(drop),
-                    _ => forget(&entry, looks),
+                    _ => forget(&entry, looks).map(drop),
                 };
                 assert!(answer.is_err(), "{call}: {said}");
             }
