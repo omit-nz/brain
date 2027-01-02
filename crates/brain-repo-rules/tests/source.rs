@@ -1681,7 +1681,7 @@ const RELEASED: &[(&str, &[&str])] = &[
     ("verdicts", &[]),
 ];
 
-/// The steps of the files brain 0.9.0 kept apart, which `LEGACY_*` constants keep to bring such a
+/// The steps of the files an earlier brain kept apart, which `LEGACY_*` constants keep to bring such a
 /// file up to date before it is folded: exactly these, never more.
 const LEGACY_RELEASED: &[(&str, &[&str])] = &[
     (

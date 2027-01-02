@@ -453,6 +453,30 @@ fn an_empty_graph_first_folded_after_the_upgrade_keeps_sharing() {
     assert_eq!(shared.as_deref(), Some("team"));
 }
 
+/// An earlier release ran again: what it was told since may be a no.
+#[test]
+fn a_work_db_made_after_the_upgrade_turns_sharing_off() {
+    let f = Folder::new();
+    f.start().unwrap();
+    let brain = f.open(files::BRAIN);
+    brain
+        .execute("UPDATE vaults SET shared_folder = 'team'", [])
+        .unwrap();
+    for end in ["", "-wal", "-shm"] {
+        let _ = fs::remove_file(f.at(&format!("{}{end}", files::WORK)));
+    }
+    drop(f.released());
+
+    f.start().unwrap();
+
+    let shared: Option<String> = brain
+        .query_row("SELECT shared_folder FROM vaults", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(shared, None);
+    let said = notices(&f);
+    assert!(said.contains("ran again"), "{said}");
+}
+
 /// A look that reads `work.db` twice, once for itself and once for the graph set aside.
 #[test]
 fn a_cut_work_db_beside_a_graph_set_aside_is_folded() {
