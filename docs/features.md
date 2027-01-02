@@ -13,6 +13,7 @@ brain keeps a folder of your Markdown notes searchable on your own computer, and
 - Your clients, and a week's hours per client (`brain clients`, `brain hours`). Hours turn on only on macOS for now, and are counted from the file an earlier app on this computer kept, once you name it as `[hours] old_capture` in `config.toml`: brain records no time itself yet. Your AI can put any stretch of time on a client, or take it out of the count.
 - A Claude Code plugin: a session starts with the notes due for review and the memory indexes you name. What brain reads and decides at each hook is kept on your computer ([docs/traces.md](traces.md) says what, and when it is dropped); the check of a written note keeps nothing.
 - Note guards: when Claude Code writes a note, brain says what the write put wrong and offers the fix. It never stops a save. This needs the plugin, which `brain connect claude-code` installs.
+- From the next release, a prompt to Claude Code that holds a secret (a key, a token, a card number, brain's own recovery kit) is stopped before it is sent, with the clean text left on your clipboard. It needs the same plugin, and `brain status` says whether each connected app is guarded ([limits.md](limits.md)).
 - Your past Claude Code sessions, read into a store of their own and searched after your notes ([sessions.md](sessions.md)).
 - Copies of Claude Code's auto-memory that follow their sources (`brain memory follow`), and, once you say yes, memory indexes kept short enough to load ([memory.md](memory.md)).
 - Import of a learning-loop vault.

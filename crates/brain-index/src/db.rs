@@ -377,9 +377,7 @@ const STUB_BYTES: u64 = 64 * 1024;
 /// whatever keeps it from that now is met again by the next call.
 pub(crate) fn shrink(path: &Path) {
     let size = |path: &Path| std::fs::metadata(path).map_or(0, |m| m.len());
-    let mut log = path.as_os_str().to_owned();
-    log.push("-wal");
-    if size(path) <= STUB_BYTES && size(Path::new(&log)) == 0 {
+    if size(path) <= STUB_BYTES && size(&beside(path, "-wal")) == 0 {
         return;
     }
     if let Ok(Some(conn)) = open_never_making(path) {
@@ -573,6 +571,26 @@ pub fn open_read_only(path: &Path) -> anyhow::Result<Option<Connection>> {
     opened(open_file(path, flags), path).map(Some)
 }
 
+/// `open_read_only`, leaving no log where there was none. A connection that may not write cannot
+/// take away the logs its read of a WAL database makes, so this one may: SQLite removes them as
+/// the last connection closes, and does not while another has the file open. With a log or a
+/// journal there already, what it holds stays in it, so that file is only read.
+pub(crate) fn open_to_look(path: &Path) -> anyhow::Result<Option<Connection>> {
+    for end in LOGS {
+        if std::fs::symlink_metadata(beside(path, end)).is_ok() {
+            return open_read_only(path);
+        }
+    }
+    if !path.is_file() {
+        return Ok(None);
+    }
+    let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let conn = opened(open_file(path, flags), path)?;
+    let set = conn.pragma_update(None, "query_only", "ON");
+    named(&conn, path, "PRAGMA query_only on", set)?;
+    Ok(Some(conn))
+}
+
 /// A daily copy opened to change in place, as it is: never made, migrated or switched to WAL,
 /// with deletes overwritten and a removed row's children removed with it. A copy another holds
 /// is waited for as long as rusqlite waits on any open, five seconds, and so is one that opens
@@ -700,6 +718,13 @@ pub fn seal(conn: Connection, built: &Path, to: &Path) -> anyhow::Result<()> {
 /// How the names of a database's logs end.
 pub(crate) const LOGS: [&str; 3] = ["-wal", "-shm", "-journal"];
 
+/// The file beside the database at `path` whose name ends with `end`, one of `LOGS`.
+pub(crate) fn beside(path: &Path, end: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(end);
+    PathBuf::from(name)
+}
+
 /// Removes the database at `path` and its logs.
 pub fn clear(path: &Path) -> anyhow::Result<()> {
     remove(path)?;
@@ -709,9 +734,7 @@ pub fn clear(path: &Path) -> anyhow::Result<()> {
 /// Removes the logs beside `path`.
 pub(crate) fn remove_logs(path: &Path) -> anyhow::Result<()> {
     for end in LOGS {
-        let mut name = path.as_os_str().to_owned();
-        name.push(end);
-        remove(Path::new(&name))?;
+        remove(&beside(path, end))?;
     }
     Ok(())
 }

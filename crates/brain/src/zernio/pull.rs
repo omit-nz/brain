@@ -69,15 +69,17 @@ pub(crate) enum Got {
 }
 
 impl Got {
-    /// How many numbers this is: every filled cell, a 0 among them, so one metric lost is seen.
-    pub(super) fn count(&self) -> usize {
+    /// The metrics this has a number for.
+    pub(super) fn metrics(&self) -> Vec<&'static str> {
         match self {
-            Got::Numbers(n) => [n.likes, n.comments, n.views, n.reach, n.saves]
-                .iter()
-                .filter(|m| m.is_some())
-                .count(),
-            _ => 0,
+            Got::Numbers(n) => n.metrics(),
+            _ => Vec::new(),
         }
+    }
+
+    /// How many numbers this is.
+    pub(super) fn count(&self) -> usize {
+        self.metrics().len()
     }
 }
 
@@ -91,6 +93,8 @@ pub(crate) struct Row {
     /// Its name, as shown.
     pub account: String,
     pub account_id: String,
+    /// Whether Zernio says the post is a story there.
+    pub story: bool,
     pub origin: Origin,
     pub excerpt: String,
     pub got: Got,
@@ -478,6 +482,7 @@ pub(crate) fn pull(ask: &Ask) -> anyhow::Result<Pulled> {
                 platform: t.platform.clone(),
                 account: names[t.account.as_str()].clone(),
                 account_id: t.account.clone(),
+                story: t.story,
                 origin: item.origin,
                 excerpt: excerpt(t.content.as_deref(), key),
                 got,
