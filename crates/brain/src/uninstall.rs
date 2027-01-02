@@ -1,16 +1,18 @@
 //! `brain uninstall`: takes off this Mac what an install and `brain connect` put there. Notes,
-//! brain's records and its settings are never touched. A step that fails says what to do about it
-//! and the rest still run, but brain itself stays, so that it can be run again.
+//! brain's records and its settings are never touched. A step that fails says what to do about it,
+//! and brain itself stays, so that it can be run again.
 //!
-//! This is its contract; `CONTEXT.md` only points here, because what a session loads is limited.
-//! It runs on macOS, and in a debug build on another Unix where `BRAIN_TEST_UNINSTALL=1`.
+//! This is its contract; `CONTEXT.md` points here, because what a session loads is limited, and
+//! keeps the one rule a session that adds a connect needs. It runs on macOS, and in a debug build
+//! on another Unix where `BRAIN_TEST_UNINSTALL=1`.
 //!
 //! It undoes an install and every `brain connect` after a yes at a terminal: the login item, this
 //! brain's daemons however they were started, a running `brain remote on`, what it put in Claude
 //! Code, Codex, Gemini CLI and Antigravity, a feed's and team sync's keys, `brain-meet`, the
 //! `~/.local/bin/brain` link, both PATH lines brain.pkg has written, and last the releases. Each
-//! is taken out only where it runs or leads to this install; another brain's is left and said, and
-//! where brain cannot tell it keeps the thing and says so.
+//! is taken out only where it runs or leads to this install. Another brain's login item, `brain`
+//! server, Codex hooks, Antigravity plugin or `~/.local/bin/brain` is left and said, and where brain
+//! cannot tell it keeps the thing and says so.
 //!
 //! Claude Code and Codex each see one settings folder a run, so each is asked about every folder
 //! brain knows of (`uninstall::places`: this shell's, the default, the callers' and those beside
@@ -20,16 +22,25 @@
 //! folder's name says it is a copy and its files do not name this install: it is named, and no
 //! tool runs on it.
 //!
-//! A call `brain meet` is recording refuses the whole of it. `update.lock` is held from the first
-//! removal to the last, and refuses the whole of it while an update, which keeps it until the
-//! plugins and the daemon are on the new release, has it. An update installs and starts nothing
-//! once its file or the install is gone. From `bin`, `claude-plugin` and `agy-plugin` only what
-//! brain writes goes (`update::holds_release`, `plugin::unwrite`); anything else there stays and
-//! is named.
+//! A call `brain meet` is recording or writing up refuses the whole of it, before anything goes.
+//! So does whatever keeps brain from holding `update.lock` from the first removal to the last: an
+//! update that has it, which keeps it until the plugins and the daemon are on the new release, a
+//! `bin` that is a link or cannot be listed, or a lock file that cannot be opened. With no `bin`
+//! there is no lock to hold. An update installs and starts nothing once its file or the install is
+//! gone. From `bin`, `claude-plugin` and `agy-plugin` only what brain writes goes
+//! (`update::holds_release`, `plugin::unwrite`); anything else there stays and is named.
 //!
-//! Notes, records, settings and logs stay, and nothing is written into the config. A step that
-//! fails says what to do, the other tools' steps still run, and the program stays so it can be run
-//! again. What a new install or connect writes outside the data folder belongs here too, and in
+//! Notes, records, settings and logs stay, and nothing is written into the config.
+//!
+//! After a step that fails the others still run, but for these, which the next run does:
+//! - a login item that stays keeps its daemon, which it would only start again;
+//! - what is left of one tool, in one folder of it, waits once a step of its own has failed there;
+//! - while a step before the keys has failed, brain is still in use, so the keys, `brain-meet`, the
+//!   link and the PATH lines stay;
+//! - a link that cannot go keeps the PATH lines, which stay while `~/.local/bin` holds anything;
+//! - the program goes only once nothing has failed.
+//!
+//! What a new install or connect writes outside the data folder belongs here too, and in
 //! `tests/it/uninstall/stubs/whole.rs`, which compares every file before and after.
 
 use std::io::{BufRead, ErrorKind, Write};
@@ -119,14 +130,17 @@ pub fn run(dirs: &Dirs) -> anyhow::Result<()> {
         step(tools::gemini(dirs, &home));
         step(tools::antigravity(dirs, &home))
     };
-    // brain goes last, and only once nothing above needs it run again; its program files last
-    // of all, so a step that fails here leaves them to run. Who keeps brain keeps its keys.
+    // Who keeps brain because a tool could not be dealt with keeps its keys and its link. Past
+    // that each goes whatever became of the others, and the program files last, only once nothing
+    // needs them run again.
     let kept = needed
-        || step(feed::run(dirs, config))
-        || step(team::forget(dirs))
-        || step(recorder(dirs))
-        || step(link(dirs, &home))
-        || step(path_line(&home))
+        || {
+            step(feed::run(dirs, config));
+            step(team::forget(dirs));
+            step(recorder(dirs));
+            // A link that stays would be taken for another program that needs the PATH line.
+            step(link(dirs, &home).and_then(|()| path_line(&home)))
+        }
         || step(programs(dirs));
     if !kept {
         return Ok(());
@@ -210,6 +224,7 @@ fn plan(
 It looks for Claude Code in {} and for Codex in {}.
 If you connected one while CLAUDE_CONFIG_DIR or CODEX_HOME named another folder, answer no and run
 this again with that set.{copies}
+Once it is gone, brain no longer stops a secret you paste into Claude Code.
 It keeps:
   your notes, {notes}
   brain's records and data in {}
@@ -527,7 +542,11 @@ fn claude_in(dirs: &Dirs, folder: &Path, at: &Place) -> anyhow::Result<()> {
     if listed()? {
         // Its exit is not read: it fails when they took the plugin out themselves, and removing
         // the marketplace uninstalls its plugin anyway (checked with Claude Code 2.1.358).
-        let _ = tool("claude", &["plugin", "uninstall", "brain@brain"], Some(at))?;
+        let _ = tool(
+            "claude",
+            &["plugin", "uninstall", connect::PLUGIN],
+            Some(at),
+        )?;
         worked(
             "claude",
             &["plugin", "marketplace", "remove", "brain"],
@@ -535,8 +554,9 @@ fn claude_in(dirs: &Dirs, folder: &Path, at: &Place) -> anyhow::Result<()> {
         )
         .with_context(|| {
             format!(
-                "{name}; run `{typed} plugin uninstall brain@brain` \
-                 and `{typed} plugin marketplace remove brain`"
+                "{name}; run `{typed} plugin uninstall {}` \
+                 and `{typed} plugin marketplace remove brain`",
+                connect::PLUGIN
             )
         })?;
         anyhow::ensure!(

@@ -457,6 +457,29 @@ fn another_brains_codex_hooks_are_left() {
     assert!(!left.contains(&*s.exe().to_string_lossy()), "{left}");
 }
 
+/// With no `brain` server in Codex, the hooks are all that says another brain is there.
+#[test]
+fn another_brains_codex_hooks_are_said_with_no_server_there() {
+    let theirs = Path::new("/another/brain");
+    for ours in [false, true] {
+        let s = Installed::new();
+        put(&s.tools.path().join("codex.gone"), "");
+        let file = s.h.user.path().join(".codex/hooks.json");
+        let exe = if ours { s.exe() } else { theirs.to_path_buf() };
+        let text = format!(
+            "{{\"hooks\":{{\"UserPromptSubmit\":[{{\"hooks\":[{{\"type\":\"command\",\"command\":\"'{}' hook --door codex prompt || true\"}}]}}]}}}}",
+            exe.display()
+        );
+        put(&file, &text);
+        let out = s.uninstall("y\n");
+        assert!(out.status.success(), "{}", said(&out));
+        let line = format!("Left the brain hooks in {}", file.display());
+        assert_eq!(said(&out).contains(&line), !ours, "{}", said(&out));
+        let left = fs::read_to_string(&file).ok();
+        assert_eq!(left, (!ours).then_some(text));
+    }
+}
+
 /// A person's own quoted word before the program does not hide whose the hook is.
 #[test]
 fn a_codex_hook_with_a_quoted_word_before_the_program_goes() {
@@ -621,6 +644,76 @@ fn team_syncs_keys_go_and_a_store_that_refuses_counts_only_with_a_team() {
         assert_eq!(item, joined, "{}", said(&out));
         assert_eq!(s.exe().exists(), joined);
     }
+}
+
+/// A keychain that will not give up the Zernio key keeps the program alone: all else goes, and
+/// each other failure is said too.
+#[test]
+fn a_key_that_cannot_go_stops_only_the_program() {
+    for recorder_stuck in [false, true] {
+        let s = Installed::new();
+        let config = s.h.home.path().join("config/config.toml");
+        let text = fs::read_to_string(&config).unwrap();
+        put(
+            &config,
+            &format!("{text}\n[feed.zernio]\naccounts = [\"one\"]\n"),
+        );
+        let (feed, team) = (s.data("test-secrets/Feed"), s.data("test-secrets/Team"));
+        put(&team.join("keys"), "made-up");
+        symlink("/nowhere", &feed).unwrap();
+        let recorder = s.data("plugins/meet/brain-meet");
+        put(&recorder, "program");
+        let folder = recorder.parent().unwrap();
+        let mode = |m| fs::set_permissions(folder, fs::Permissions::from_mode(m)).unwrap();
+        if recorder_stuck {
+            mode(0o500);
+        }
+        let out = s.uninstall("y\n");
+        mode(0o755);
+        assert_eq!(out.status.code(), Some(1), "{}", said(&out));
+        assert!(
+            said(&out).contains("Not done: the Zernio key"),
+            "{}",
+            said(&out)
+        );
+        assert!(!team.join("keys").exists(), "{}", said(&out));
+        let stuck = format!("Not done: delete {} yourself", recorder.display());
+        assert_eq!(
+            said(&out).contains(&stuck),
+            recorder_stuck,
+            "{}",
+            said(&out)
+        );
+        assert_eq!(recorder.exists(), recorder_stuck);
+        assert!(s.link().symlink_metadata().is_err(), "{}", said(&out));
+        assert_eq!(fs::read_to_string(s.profile()).unwrap(), "a=1\nb=2");
+        assert!(s.exe().exists(), "{}", said(&out));
+        assert!(said(&out).contains("uninstall` again"), "{}", said(&out));
+
+        fs::remove_file(&feed).unwrap();
+        let again = s.uninstall("y\n");
+        assert!(again.status.success(), "{}", said(&again));
+        assert!(!s.exe().exists() && !recorder.exists());
+    }
+}
+
+/// While brain's own link is stuck in `~/.local/bin`, nothing calls it another program.
+#[test]
+fn a_link_that_cannot_go_leaves_the_path_line_for_the_next_run() {
+    let s = Installed::new();
+    let folder = s.link().parent().unwrap().to_path_buf();
+    let mode = |m| fs::set_permissions(&folder, fs::Permissions::from_mode(m)).unwrap();
+    mode(0o500);
+    let out = s.uninstall("y\n");
+    mode(0o755);
+    assert_eq!(out.status.code(), Some(1), "{}", said(&out));
+    let way = format!("Not done: delete {} yourself", s.link().display());
+    assert!(said(&out).contains(&way), "{}", said(&out));
+    assert!(!said(&out).contains("other programs"), "{}", said(&out));
+    assert!(fs::read_to_string(s.profile()).unwrap().contains(PATH_LINE));
+    let again = s.uninstall("y\n");
+    assert!(again.status.success(), "{}", said(&again));
+    assert_eq!(fs::read_to_string(s.profile()).unwrap(), "a=1\nb=2");
 }
 
 /// A `brain remote on` that serves this brain is stopped; its key is none, so nothing else goes.

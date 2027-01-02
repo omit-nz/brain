@@ -116,6 +116,14 @@ fn the_removal_steps_say_to_write_the_data_folder_out() {
     assert!(steps.contains("with `$HOME` and never `~`"));
 }
 
+/// The guard is the plugin's hook, so it goes however brain does.
+#[test]
+fn the_removal_steps_say_a_pasted_secret_is_no_longer_stopped() {
+    let steps = include_str!("../../../../docs/install.md");
+    let (_, steps) = steps.split_once("## Removing brain").unwrap();
+    assert!(steps.contains("no longer stops a secret you paste into Claude Code"));
+}
+
 /// Each system's own way to the key's account, and every folder `brain connect` writes there.
 #[test]
 fn the_removal_steps_name_what_each_system_has() {

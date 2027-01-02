@@ -17,14 +17,23 @@ use crate::{connect, plugin};
 
 pub(super) fn codex_hooks(dirs: &Dirs, at: &Place) -> anyhow::Result<()> {
     let exe = installed(dirs);
-    if connect::remove_codex_hooks(&at.folder, Some(&exe)).with_context(|| {
+    let by_hand = || {
         format!(
             "Codex; look at hooks.json in {}, and take out the hooks that run this brain, {}",
             at.folder.display(),
             exe.display()
         )
-    })? {
+    };
+    if connect::remove_codex_hooks(&at.folder, Some(&exe)).with_context(by_hand)? {
         say(&format!("Removed brain's hooks from {}.", at.of("Codex")));
+    }
+    // Codex may have no `brain` server to say that another brain is there.
+    if connect::has_codex_hooks(&at.folder).with_context(by_hand)? {
+        say(&format!(
+            "Left the brain hooks in {}: they name another program than this brain, {}.",
+            at.folder.join("hooks.json").display(),
+            exe.display()
+        ));
     }
     Ok(())
 }
@@ -136,7 +145,7 @@ pub(super) fn gemini(dirs: &Dirs, home: &Path) -> anyhow::Result<()> {
         "Gemini CLI",
         "gemini",
         &["mcp", "remove", "--scope", "user", "brain"],
-        &home.join(".gemini/settings.json"),
+        &connect::gemini_settings(home),
         dirs,
     )
 }
@@ -151,7 +160,7 @@ fn plugin_is_ours(home: &Path, dirs: &Dirs) -> anyhow::Result<Option<bool>> {
             _ => false,
         }
     }
-    let Some(hooks) = json(&plugin::agy_installed(home).join("hooks.json"))? else {
+    let Some(hooks) = json(&connect::antigravity_hooks(home))? else {
         return Ok(None);
     };
     Ok(Some(runs(&hooks, &installed(dirs))))

@@ -24,8 +24,9 @@ use crate::config::Config;
 use crate::plugin;
 use crate::setup::resolved;
 
-/// The plugin's id in Claude Code, which `hooks` installs and the guard's status looks for.
-const PLUGIN: &str = "brain@brain";
+/// The plugin's id in Claude Code, which `hooks` installs, the guard's status looks for and an
+/// uninstall takes out.
+pub(crate) const PLUGIN: &str = "brain@brain";
 
 /// What the person said of the seat they are connecting: the tool is a caller of this kind from
 /// then on, whatever it or its model says of itself.
@@ -613,6 +614,14 @@ pub(crate) fn remove_codex_hooks(home: &Path, exe: Option<&Path>) -> anyhow::Res
     Ok(true)
 }
 
+/// Whether the `hooks.json` in Codex's folder `home` holds brain's hooks, whichever brain they run.
+pub(crate) fn has_codex_hooks(home: &Path) -> anyhow::Result<bool> {
+    match std::fs::read_to_string(home.join("hooks.json")) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        text => Ok(unmerge_codex_hooks(&text?, None)?.is_some()),
+    }
+}
+
 /// Whether the hook command `found` runs `exe`, which brain writes into it in single quotes. A
 /// person may have put a quoted word of their own before it.
 pub(crate) fn runs(found: &str, exe: &Path) -> bool {
@@ -823,7 +832,7 @@ fn desktop_unpinned(home: &Path) -> Vec<String> {
 
 /// Where each tool that only reads through brain's server, or runs hooks that do not guard,
 /// records it.
-fn antigravity_hooks(home: &Path) -> PathBuf {
+pub(crate) fn antigravity_hooks(home: &Path) -> PathBuf {
     // Antigravity runs the copy it installed, not the one brain staged.
     plugin::agy_installed(home).join("hooks.json")
 }
@@ -833,7 +842,8 @@ pub(crate) fn antigravity_servers(home: &Path) -> PathBuf {
     home.join(".gemini/config/mcp_config.json")
 }
 
-fn gemini_settings(home: &Path) -> PathBuf {
+/// Where `gemini mcp add` writes the servers Gemini CLI runs.
+pub(crate) fn gemini_settings(home: &Path) -> PathBuf {
     home.join(".gemini/settings.json")
 }
 

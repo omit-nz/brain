@@ -240,6 +240,7 @@ mod stubs {
             let home = s.h.home.path().display();
             for line in [
                 "brain uninstall removes:".to_string(),
+                "brain no longer stops a secret you paste into Claude Code".to_string(),
                 format!("brain's program files in {home}/data/bin and"),
                 format!("brain's records and data in {home}/data\n"),
                 format!("its settings in {home}/config and"),
