@@ -70,11 +70,15 @@ fn a_daemon_waiting_for_a_writer_is_running() {
     }
 }
 
-/// Holds the daemon's lock and the writer's, as a daemon that serves does.
-fn daemon_lock(h: &Home) -> [Lock; 2] {
-    use brain_index::files::{DAEMON_LOCK, WRITER_LOCK};
-    [DAEMON_LOCK, WRITER_LOCK]
-        .map(|lock| Lock::acquire(&h.home.path().join("data").join(lock)).unwrap())
+/// Holds the daemon's lock, as a running daemon does.
+fn daemon_lock(h: &Home) -> Lock {
+    Lock::acquire(
+        &h.home
+            .path()
+            .join("data")
+            .join(brain_index::files::DAEMON_LOCK),
+    )
+    .unwrap()
 }
 
 /// What a refused `brain share` said.

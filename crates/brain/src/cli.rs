@@ -28,7 +28,7 @@ use crate::capture::{self, Capture};
 use crate::clients_cmd;
 use crate::config::Config;
 use crate::connect;
-use crate::daemon::{self, writer_lock};
+use crate::daemon::{self, Daemon, writer_lock};
 use crate::filters_cmd;
 use crate::floor_cmd;
 use crate::gaps;
@@ -2043,8 +2043,14 @@ fn room_cmd(dirs: &Dirs, clock: &dyn Clock, action: RoomAction) -> anyhow::Resul
             if let Some(line) = unreached {
                 println!("{}", terminal(&line));
             }
-            if !daemon::serving(dirs) {
-                println!("nothing will be posted until brain daemon is running");
+            match daemon::look(dirs) {
+                Daemon::Serving => {}
+                Daemon::Retrying => println!(
+                    "nothing will be posted yet: brain has not started and tries again by itself"
+                ),
+                Daemon::Stopped => {
+                    println!("nothing will be posted until brain daemon is running");
+                }
             }
         }
         RoomAction::Post {
@@ -2680,7 +2686,8 @@ fn status_with_no_record(
     [setup, hours, stores]: [&[String]; 3],
     lines: &[String],
 ) -> anyhow::Result<()> {
-    let retrying = daemon::retrying(dirs);
+    let daemon = daemon::look(dirs);
+    let retrying = daemon == Daemon::Retrying;
     let why = if retrying {
         "brain has not finished updating its record of your notes".into()
     } else {
@@ -2689,7 +2696,7 @@ fn status_with_no_record(
     let version = env!("CARGO_PKG_VERSION");
     if as_json {
         let v = json!({
-            "daemon": daemon::running(dirs) && !retrying,
+            "daemon": daemon == Daemon::Serving,
             "daemon_retrying": retrying,
             "index": why,
             "setup_unreadable": setup,
@@ -2785,15 +2792,12 @@ fn status(
     let past = sessions::held(dirs, now);
     let version = env!("CARGO_PKG_VERSION");
     let runtime = std::env::var_os("ORT_DYLIB_PATH").map(PathBuf::from);
-    // Between tries of a start that fails: there, and serving nothing.
-    let retrying = daemon::retrying(dirs);
-    let daemon = !retrying && daemon::running(dirs);
-    let daemon_line = if daemon {
-        "daemon: running"
-    } else if retrying {
-        DAEMON_RETRYING
-    } else {
-        "daemon: not running"
+    let seen = daemon::look(dirs);
+    let (daemon, retrying) = (seen == Daemon::Serving, seen == Daemon::Retrying);
+    let daemon_line = match seen {
+        Daemon::Serving => "daemon: running",
+        Daemon::Retrying => DAEMON_RETRYING,
+        Daemon::Stopped => "daemon: not running",
     };
     let models = infer::status(&dirs.data);
     // `None` for a count its records cannot say.

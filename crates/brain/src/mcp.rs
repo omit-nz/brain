@@ -60,7 +60,7 @@ use crate::callers;
 use crate::calls;
 use crate::capture::{self, Capture};
 use crate::config::Config;
-use crate::daemon;
+use crate::daemon::{self, Daemon};
 use crate::import::{self, Ledger, VaultId};
 use crate::misses;
 use crate::offer;
@@ -168,13 +168,13 @@ fn rebuilding(dirs: &Dirs, other: &OtherVault) -> String {
     )
 }
 
-/// What a reply says of a daemon between tries of a start that fails.
+/// What a reply says of a daemon whose start fails.
 pub(crate) const TRIES_AGAIN: &str = "It has not started yet and tries again by itself. Do not start it, give no command, and do not offer to turn it on.";
 
 /// A reply that finds no daemon: the person is never handed a command unasked, and a daemon they
 /// stopped stays stopped until they say yes, which they are asked once.
 fn left_stopped(dirs: &Dirs, what: &str) -> String {
-    // One between tries of a start that fails is there: nothing is to be turned on.
+    // One whose start fails is there: nothing is to be turned on.
     if daemon::retrying(dirs) {
         return format!("{what} {TRIES_AGAIN}");
     }
@@ -1714,8 +1714,13 @@ impl Server {
                 if let Some(line) = unreached {
                     reply.push_str(&format!("\n{line}"));
                 }
-                if !daemon::serving(&s.dirs) {
-                    reply.push_str("\nNothing will be posted until brain's daemon is running.");
+                match daemon::look(&s.dirs) {
+                    Daemon::Serving => {}
+                    Daemon::Retrying => reply.push_str(
+                        "\nNothing will be posted yet: brain has not started and tries again by itself.",
+                    ),
+                    Daemon::Stopped => reply
+                        .push_str("\nNothing will be posted until brain's daemon is running."),
                 }
                 return Ok(reply);
             }
@@ -2028,9 +2033,10 @@ impl Server {
                 offer::decline_updating(&s.dirs.data)?;
                 return Ok("Noted: brain will not offer to turn its background updating on again. If they ask for it back, call this with agreed true.".into());
             }
-            if daemon::running(&s.dirs) {
+            let daemon = daemon::look(&s.dirs);
+            if daemon != Daemon::Stopped {
                 offer::updating_started(&s.dirs.data);
-                if daemon::retrying(&s.dirs) {
+                if daemon == Daemon::Retrying {
                     return Ok(format!(
                         "brain's background updating is on and is not running yet. Say so in plain words. {TRIES_AGAIN}"
                     ));

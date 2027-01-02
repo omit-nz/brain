@@ -331,6 +331,10 @@ fn persist_new(mut tmp: tempfile::NamedTempFile, path: &Path) -> io::Result<()> 
     }
 }
 
+/// What the name of a temporary file of brain's starts with. Letters and digits follow, new ones
+/// for each file.
+pub const TEMP_PREFIX: &str = ".brain-";
+
 /// A temporary file beside its target, created with the mode `privacy` asks for and filled by
 /// `fill`. Windows can deny creating or writing it for a moment for no cause brain can see (a
 /// capture on CI, PR 406, 21 Dec 2026), so a denial drops the file and both are tried again, as a
@@ -342,7 +346,7 @@ fn temp_in(
     fill: impl Fn(&mut fs::File) -> io::Result<()>,
 ) -> io::Result<tempfile::NamedTempFile> {
     let mut builder = tempfile::Builder::new();
-    builder.prefix(".brain-");
+    builder.prefix(TEMP_PREFIX);
     let options = new_file(privacy);
     let mut tries = 0;
     loop {

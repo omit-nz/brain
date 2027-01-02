@@ -438,4 +438,11 @@ fn a_pull_says_who_indexes_its_note_by_whether_a_daemon_runs() {
         said.contains("brain's daemon will index what was written"),
         "{said}"
     );
+    // One whose start fails has no pass to index it in yet.
+    let failing = home.dirs.data.join(brain_index::files::START_RETRY_LOCK);
+    let _failing = Lock::acquire(&failing).unwrap();
+    let said = said_unlocked(&home);
+    assert!(said.contains("has not started yet"), "{said}");
+    assert!(!said.contains("brain's daemon will index"), "{said}");
+    assert!(!said.contains("`brain index`"), "{said}");
 }

@@ -244,12 +244,16 @@ fn scheduling_with_a_daemon_that_has_not_started_says_so_and_still_holds() {
     let h = home();
     let _d = super::daemon::between_tries(&h);
     let out = ok(&h, &["room", "post", "pelicans", "--at", T1]);
-    assert!(out.contains("nothing will be posted until"), "{out}");
+    assert!(out.contains("nothing will be posted yet"), "{out}");
+    assert!(out.contains("tries again by itself"), "{out}");
+    assert!(!out.contains("brain daemon"), "{out}");
     let later = (SystemClock.now() + jiff::SignedDuration::from_hours(1)).to_string();
     let (reply, err) =
         super::mcp::Mcp::start(&h).text("room_post", json!({"text": "herons", "at": later}));
     assert!(!err, "{reply}");
-    assert!(reply.contains("Nothing will be posted until"), "{reply}");
+    assert!(reply.contains("Nothing will be posted yet"), "{reply}");
+    assert!(reply.contains("tries again by itself"), "{reply}");
+    assert!(!reply.contains("until"), "{reply}");
     assert_eq!(held(&h).len(), 2);
 }
 

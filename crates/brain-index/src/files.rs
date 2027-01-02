@@ -43,6 +43,8 @@ pub const TRUTH: [&str; 4] = [STORE, HOURS, TRANSCRIPTS, ACTIVITY];
 pub const WRITER_LOCK: &str = "writer.lock";
 /// Held by the daemon alone, for as long as it runs, serving or not.
 pub const DAEMON_LOCK: &str = "daemon.lock";
+/// Held by the daemon from a start that failed until one goes through. Always empty, and left there.
+pub const START_RETRY_LOCK: &str = "start-retry.lock";
 /// The process id of the last daemon that opened the store, or started to wait for setup, which
 /// `brain take-over` waits for.
 pub const DAEMON_UP: &str = "daemon.up";
