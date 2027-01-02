@@ -6,11 +6,10 @@ use anyhow::{Context, ensure};
 use brain_index::{Index, Shown};
 use brain_note::{Entry, Place, Vault};
 use brain_platform::dirs::Dirs;
-use brain_platform::fs::Lock;
 use jiff::civil::Date;
 
 use crate::config::Config;
-use crate::daemon::writer_lock;
+use crate::daemon;
 use crate::import;
 use crate::offer;
 use crate::sessions::{self, Recorded};
@@ -107,7 +106,7 @@ fn named(note: &Shown) -> String {
 /// Whether the daemon has something to fill an empty index with: a note the index will take, or,
 /// with none in the vault yet, a memory to copy.
 fn still_reading(dirs: &Dirs, config: &Config, vault: &Vault) -> bool {
-    if !Lock::is_held(&writer_lock(dirs)) {
+    if !daemon::writer_at_work(dirs, daemon::look(dirs)) {
         return false;
     }
     let mut notes = vault

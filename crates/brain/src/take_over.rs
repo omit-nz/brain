@@ -18,7 +18,7 @@ use brain_platform::{process, service};
 
 use crate::cli;
 use crate::config::Config;
-use crate::daemon::test_ms;
+use crate::daemon::{self, Daemon, test_ms};
 
 /// How long a daemon has to end when asked, and again once killed.
 const WAIT: Duration = Duration::from_secs(5);
@@ -93,7 +93,7 @@ pub fn run(dirs: &Dirs) -> anyhow::Result<()> {
     }
     // Nothing is ended without an installed binary, or over a config that cannot be read; with
     // none yet, the new daemon waits for setup. One that then cannot open the store stays and
-    // tries again, and is said to be still starting.
+    // tries again, and is said not to have started.
     let exe = update::install_dir(&dirs.bin).join(update::exe_name());
     ensure!(
         exe.is_file(),
@@ -127,16 +127,27 @@ pub fn run(dirs: &Dirs) -> anyhow::Result<()> {
         child.as_ref(),
         test_ms("BRAIN_TEST_TAKE_OVER_START_MS").unwrap_or(START),
     )?;
+    let refused = started == Start::Starting && daemon::look(dirs) == Daemon::Retrying;
     match started {
         Start::Up => println!("restarted the daemon"),
+        // Said below, as the failure this ends with.
+        Start::Starting if refused => {}
         Start::Starting => println!("{STILL_STARTING}"),
-        Start::Gone => bail!("the new daemon did not start; {}", log_of(&exe)),
+        Start::Gone => bail!(
+            "the new daemon did not start; {} says why",
+            by_hand(&exe, "daemon")
+        ),
     }
     if child.is_some() {
         println!(
             "it runs in the background until you log out or restart this Mac, and no brain command stops it"
         );
     }
+    ensure!(
+        !refused,
+        "the new daemon did not start, and tries again by itself; {} says why",
+        by_hand(&exe, "status")
+    );
     Ok(())
 }
 
@@ -241,9 +252,10 @@ fn watch(
     }
 }
 
-fn log_of(exe: &Path) -> String {
+/// `exe command`, for a person to run.
+fn by_hand(exe: &Path, command: &str) -> String {
     format!(
-        "`{} daemon` in a terminal says why",
+        "`{} {command}` in a terminal",
         process::shell_word(&exe.to_string_lossy())
     )
 }

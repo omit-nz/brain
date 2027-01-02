@@ -14,7 +14,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Context;
-use brain_platform::fs::Lock;
+use brain_platform::fs::{FileStamp, Lock, file_stamp};
 use self_update::http::HeaderMap;
 use self_update::http_client::{HttpClient, HttpResponse};
 use self_update::version::{bump_is_compatible, bump_is_greater, cmp_versions};
@@ -67,6 +67,33 @@ pub fn runs_from(install: &Path) -> bool {
         .ok()
         .zip(install.canonicalize().ok())
         .is_some_and(|(exe, install)| exe.starts_with(install))
+}
+
+/// The installed binary and its stamp now, where this process runs it. Asked as the process starts:
+/// once another release replaces the install, Linux names this one's binary as deleted and
+/// `runs_from` no longer finds it in the install.
+pub fn started_from(install: &Path) -> Option<(PathBuf, FileStamp)> {
+    let exe = install.join(exe_name());
+    let stamp = file_stamp(&exe).ok()?;
+    runs_from(install).then_some((exe, stamp))
+}
+
+/// The stamp of the binary installed now, where it is not the one `started` is of. None while an
+/// install is between its two renames.
+pub fn replaced(started: &(PathBuf, FileStamp)) -> Option<FileStamp> {
+    let (exe, stamp) = started;
+    file_stamp(exe).ok().filter(|now| now != stamp)
+}
+
+/// Said of a newer release that is out and could not be installed, so that a caller can tell it
+/// (`is`) from a check nothing answered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NotInstalled;
+
+impl std::fmt::Display for NotInstalled {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("a newer release is out and could not be installed")
+    }
 }
 
 /// The binary's file name inside a release folder.
@@ -170,7 +197,8 @@ pub fn check(source: impl Source, version: &str) -> anyhow::Result<Option<String
     Ok(newer.map(|r| r.version().to_string()))
 }
 
-/// The version installed over `current`, when a newer one was out.
+/// The version installed over `current`, when a newer one was out. One that was and could not be
+/// installed is a `NotInstalled`.
 pub fn newer<S: Source>(
     source: impl Fn() -> S,
     trust: &Trust,
@@ -182,7 +210,7 @@ pub fn newer<S: Source>(
     if check(source(), version)?.is_none() {
         return Ok(None);
     }
-    let v = run(source(), trust, current, version)?;
+    let v = run(source(), trust, current, version).context(NotInstalled)?;
     Ok((v != version).then_some(v))
 }
 

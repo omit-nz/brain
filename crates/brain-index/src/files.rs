@@ -44,8 +44,11 @@ pub const WRITER_LOCK: &str = "writer.lock";
 /// Held by the daemon alone, for as long as it runs, serving or not.
 pub const DAEMON_LOCK: &str = "daemon.lock";
 /// Held by the daemon from a start that failed, or that waits for its notes folder, until one goes
-/// through. Always empty, and left there.
+/// through. Always empty, made as the daemon takes its own lock, and left there.
 pub const START_RETRY_LOCK: &str = "start-retry.lock";
+/// Why the daemon has not started, for `brain status` and no AI: it can name a file of the person's.
+/// Read only while `START_RETRY_LOCK` is held, and gone once a start goes through.
+pub const START_RETRY_WHY: &str = "start-retry.txt";
 /// The process id of the last daemon that opened the store, or started to wait for setup, which
 /// `brain take-over` waits for.
 pub const DAEMON_UP: &str = "daemon.up";

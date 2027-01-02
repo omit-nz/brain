@@ -768,9 +768,9 @@ fn a_new_daemon_that_does_not_start_is_said() {
 }
 
 /// The new release takes the daemon's lock and then refuses the store, as one a newer brain made.
-/// It stays to try again, so it is there, found by its lock, and is not said to be up.
+/// It stays to try again, so it is there, found by its lock, and is said not to have started.
 #[test]
-fn a_new_daemon_that_cannot_open_the_store_is_still_starting() {
+fn a_new_daemon_that_cannot_open_the_store_did_not_start_and_tries_again() {
     let b = Brain::new();
     rusqlite::Connection::open(b.data().join("brain.db"))
         .unwrap()
@@ -783,12 +783,16 @@ fn a_new_daemon_that_cannot_open_the_store_is_still_starting() {
     let mut old = b.holder("daemon", "<>", "");
     let out = b
         .command(&b.exe())
-        .env("BRAIN_TEST_TAKE_OVER_START_MS", "3000")
+        // Long enough for its first start to fail on a busy computer.
+        .env("BRAIN_TEST_TAKE_OVER_START_MS", "10000")
         .arg("take-over")
         .output()
         .unwrap();
-    assert!(out.status.success(), "{}", said(&out));
-    assert!(said(&out).contains("still starting"), "{}", said(&out));
+    assert_eq!(out.status.code(), Some(1), "{}", said(&out));
+    for words in ["did not start, and tries again", " status` in a terminal"] {
+        assert!(said(&out).contains(words), "{words}: {}", said(&out));
+    }
+    assert!(!said(&out).contains("still starting"), "{}", said(&out));
     assert!(
         !said(&out).contains("restarted the daemon"),
         "{}",

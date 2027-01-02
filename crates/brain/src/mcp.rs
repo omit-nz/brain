@@ -33,7 +33,7 @@ use brain_note::guard::fix_dashes;
 use brain_note::{Kind, Vault};
 use brain_platform::clock::Clock;
 use brain_platform::dirs::Dirs;
-use brain_platform::fs::{FileStamp, Privacy, create_dir_private, file_stamp, write_atomic};
+use brain_platform::fs::{FileStamp, Privacy, create_dir_private, write_atomic};
 use brain_platform::process::{self, posix_word};
 use brain_platform::service;
 use brain_report::{Door, Event};
@@ -170,8 +170,9 @@ fn rebuilding(dirs: &Dirs, other: &OtherVault) -> String {
     )
 }
 
-/// What a reply says of a daemon whose start fails.
-pub(crate) const TRIES_AGAIN: &str = "It has not started yet and tries again by itself. Do not start it, give no command, and do not offer to turn it on.";
+/// What a reply says of a daemon whose start fails. Why is left to status: it can name a file of the
+/// person's.
+pub(crate) const TRIES_AGAIN: &str = "It has not started yet and tries again by itself, but it may need the person to put something right first. Tell them so in plain words. If they ask what, `brain status` says why it has not started; give no other command. Do not start it, and do not offer to turn it on.";
 
 /// A reply that has `seen` no daemon that serves: the person is never handed a command unasked, and
 /// a daemon they stopped stays stopped until they say yes, which they are asked once.
@@ -797,11 +798,11 @@ impl State {
     /// while the install is being replaced, and not once it has failed `MAX_CHILD_FAILURES` times
     /// in a row, until another update.
     fn upgrade_target(&self) -> Option<(PathBuf, FileStamp)> {
-        let (exe, started) = self.installed_exe.as_ref()?;
-        let now = file_stamp(exe).ok().filter(|now| now != started)?;
+        let started = self.installed_exe.as_ref()?;
+        let now = update::replaced(started)?;
         match *self.failures() {
             Some((stamp, n)) if stamp == now && n >= MAX_CHILD_FAILURES => None,
-            _ => Some((exe.clone(), now)),
+            _ => Some((started.0.clone(), now)),
         }
     }
 
@@ -1721,11 +1722,13 @@ impl Server {
                 }
                 match daemon::look(&s.dirs) {
                     Daemon::Serving => {}
-                    Daemon::Retrying => reply.push_str(
-                        "\nNothing will be posted yet: brain has not started and tries again by itself.",
-                    ),
-                    Daemon::Stopped => reply
-                        .push_str("\nNothing will be posted until brain's daemon is running."),
+                    Daemon::Retrying => reply.push_str(&format!(
+                        "\nNothing will be posted yet: {}.",
+                        daemon::NOT_YET
+                    )),
+                    Daemon::Stopped => {
+                        reply.push_str("\nNothing will be posted until brain's daemon is running.")
+                    }
                 }
                 return Ok(reply);
             }
@@ -2590,12 +2593,7 @@ pub fn run(
     if let Some(n) = &name {
         room::check_name(n)?;
     }
-    let install = update::install_dir(&dirs.bin);
-    let exe = install.join(update::exe_name());
-    let installed_exe = match file_stamp(&exe) {
-        Ok(stamp) if update::runs_from(&install) => Some((exe, stamp)),
-        _ => None,
-    };
+    let installed_exe = update::started_from(&update::install_dir(&dirs.bin));
     let state = open_state(
         dirs,
         clock,

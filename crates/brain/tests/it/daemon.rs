@@ -1455,10 +1455,41 @@ fn the_daemon_installs_a_newer_release_and_runs_it_in_its_place() {
     assert_runs_9_9_9(&h, d, dir.path());
 }
 
+/// Puts 9.9.9 in the install that `exe` is in, as `install.sh` does: two renames, and the release
+/// before it deleted.
+#[cfg(unix)]
+fn install_by_hand(exe: &std::path::Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let current = exe.parent().unwrap();
+    let stage = current.with_file_name(".brain-new");
+    fs::create_dir_all(stage.join("brain")).unwrap();
+    let new = stage.join("brain").join(brain::update::exe_name());
+    fs::write(
+        &new,
+        "#!/bin/sh\necho \"brain 9.9.9 $*\" > \"$BRAIN_HOME/started\"\n",
+    )
+    .unwrap();
+    fs::set_permissions(&new, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::rename(current, stage.join("old")).unwrap();
+    fs::rename(stage.join("brain"), current).unwrap();
+    fs::remove_dir_all(stage).unwrap();
+}
+
+/// What the daemon says as it starts a release it did not install itself.
+#[cfg(unix)]
+const PUT_IN: &str = "another brain was installed; starting it";
+
 /// Waits for the daemon `d` to install 9.9.9 from `releases` and become it, in the same process
 /// and with the same arguments.
 #[cfg(unix)]
-pub(crate) fn assert_runs_9_9_9(h: &Home, mut d: Reaped, releases: &std::path::Path) {
+pub(crate) fn assert_runs_9_9_9(h: &Home, d: Reaped, releases: &std::path::Path) {
+    assert_becomes_9_9_9(h, d, releases, "installed brain 9.9.9; starting it");
+}
+
+/// Waits for the daemon `d` to become 9.9.9, `saying` so, in the same process and with the same
+/// arguments.
+#[cfg(unix)]
+fn assert_becomes_9_9_9(h: &Home, mut d: Reaped, releases: &std::path::Path, saying: &str) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
     let status = loop {
         if let Some(s) = d.try_wait().unwrap() {
@@ -1470,7 +1501,7 @@ pub(crate) fn assert_runs_9_9_9(h: &Home, mut d: Reaped, releases: &std::path::P
         );
         std::thread::sleep(std::time::Duration::from_millis(100));
     };
-    stderr_with(h, "installed brain 9.9.9; starting it");
+    stderr_with(h, saying);
     assert!(status.success(), "{status}");
     assert_eq!(
         std::fs::read_to_string(h.home.path().join("started")).unwrap(),
@@ -1642,9 +1673,10 @@ fn a_refused_folder_is_byte_for_byte_the_same_after_every_try() {
         logs
     };
     let before = (stage_a::held(&data), logs());
-    let (dir, hex) = releases(8);
+    let (_, hex) = releases(8);
+    // No folder of releases is there, so nothing answers.
     let d = Reaped(
-        updating(&h, &exe, dir.path(), &hex)
+        updating(&h, &exe, &h.user.path().join("published"), &hex)
             .env("BRAIN_TEST_CHECK_RETRY_MS", "0")
             .spawn()
             .unwrap(),
@@ -1657,6 +1689,11 @@ fn a_refused_folder_is_byte_for_byte_the_same_after_every_try() {
         let names = |held: &[(PathBuf, Vec<u8>)]| -> Vec<PathBuf> {
             held.iter().map(|(path, _)| path.clone()).collect()
         };
+        // What the daemon keeps of its own for status is no part of what the release left.
+        let mut after = after;
+        after
+            .0
+            .retain(|(path, _)| !path.ends_with(files::START_RETRY_WHY));
         assert_eq!(names(&after.0), names(&before.0), "after {tries} tries");
         assert!(after == before, "changed after {tries} tries");
     }
@@ -1698,6 +1735,8 @@ fn a_daemon_whose_start_fails_lets_others_write_and_is_said_to_try_again() {
     }
     let status = h.run(&["status"]);
     assert!(status.contains("daemon: not started yet"), "{status}");
+    assert!(status.contains("Why: "), "{status}");
+    assert!(status.contains("file-damaged in store.db"), "{status}");
     assert!(!status.contains("brain start"), "{status}");
     for name in [setup, hours, notes] {
         assert!(status.contains(name), "{status}");
@@ -1705,6 +1744,8 @@ fn a_daemon_whose_start_fails_lets_others_write_and_is_said_to_try_again() {
     let status = h.json(&["status", "--json"]);
     assert_eq!(status["daemon"], false, "{status}");
     assert_eq!(status["daemon_retrying"], true, "{status}");
+    let cause = status["daemon_why"].as_str().unwrap();
+    assert!(cause.contains("file-damaged in store.db"), "{status}");
     assert_eq!(status["setup_unreadable"], json!([setup]), "{status}");
     assert_eq!(status["hours_unreadable"], json!([hours]), "{status}");
     assert_eq!(status["store_unreadable"], json!([notes]), "{status}");
@@ -1853,6 +1894,16 @@ fn a_daemon_that_starts_while_its_folder_is_away_is_said_not_to_have_started() {
             d.stderr()
         );
         assert_retrying(&h);
+        let mut status = h.command();
+        let out = status
+            .current_dir(h.home.path())
+            .args(["status", "--json"])
+            .output()
+            .unwrap();
+        let status: Value = serde_json::from_slice(&out.stdout).unwrap();
+        let why = status["daemon_why"].as_str().unwrap();
+        assert!(why.contains("is not there"), "{why}");
+        assert_eq!(why.contains("file-damaged in store.db"), refused, "{why}");
     }
 }
 
@@ -1936,6 +1987,8 @@ fn a_daemon_is_said_to_try_again_during_a_try_and_not_once_it_has_started() {
     let status = h.json(&["status", "--json"]);
     assert_eq!(status["daemon"], true, "{status}");
     assert_eq!(status["daemon_retrying"], false, "{status}");
+    assert_eq!(status["daemon_why"], Value::Null, "{status}");
+    assert!(!stage_a::data(&h).join(files::START_RETRY_WHY).exists());
 }
 
 /// Where the file that says a start fails cannot be made, as on a full disk, the daemon goes on,
@@ -2013,18 +2066,27 @@ fn a_daemon_between_tries_is_said_over_a_record_there_to_read() {
     let d = Daemon::start_with(&h, &[("BRAIN_TEST_START_RETRY_MS", "600000")]);
     wait_not_started(&d);
 
-    let status = h.run(&["status"]);
-    assert!(status.contains("daemon: not started yet"), "{status}");
     let status = h.json(&["status", "--json"]);
     assert_eq!(status["notes"], 1, "{status}");
     assert_eq!(status["daemon"], false, "{status}");
     assert_eq!(status["daemon_retrying"], true, "{status}");
+    let why = status["daemon_why"].as_str().unwrap();
+    assert!(!why.is_empty() && d.stderr().contains(why), "{why}");
+    let line = format!("daemon: not started yet; it tries again by itself. Why: {why}");
+    let status = h.run(&["status"]);
+    assert!(status.lines().any(|l| l == line), "{status}");
 
     let mut m = Mcp::start(&h);
     let (reply, _) = m.text("search_my_brain", json!({"query": "mailbox"}));
     assert!(reply.contains("tries again by itself"), "{reply}");
     assert!(!reply.contains("turn_updating_on"), "{reply}");
     assert!(!reply.contains("in a terminal"), "{reply}");
+    // The person may have to act, and the AI is given no path of theirs.
+    assert!(
+        reply.contains("may need the person to put something right"),
+        "{reply}"
+    );
+    assert!(!reply.contains(h.home.path().to_str().unwrap()), "{reply}");
     drop(m);
 
     // The shape status takes over another vault's index says it too.
@@ -2035,6 +2097,52 @@ fn a_daemon_between_tries_is_said_over_a_record_there_to_read() {
     let status = h.json(&["status", "--json"]);
     assert!(status["index"].is_string(), "{status}");
     assert_eq!(status["daemon_retrying"], true, "{status}");
+    assert_eq!(status["daemon_why"], why, "{status}");
+}
+
+/// Where the cause cannot be kept, as on a full disk, status names the command that gives it.
+#[test]
+fn a_cause_that_cannot_be_kept_is_given_by_the_command_status_names() {
+    let h = Home::new();
+    h.init();
+    h.run(&["index"]);
+    // No file is put over a folder.
+    fs::create_dir(stage_a::data(&h).join(files::START_RETRY_WHY)).unwrap();
+    let d = between_tries(&h);
+
+    let status = h.run(&["status"]);
+    assert!(status.contains("and `brain index` says why"), "{status}");
+    let out = h.brain().arg("index").output().unwrap();
+    let why = String::from_utf8(out.stderr).unwrap();
+    let why = why.trim().trim_start_matches("brain: ");
+    assert!(!why.is_empty() && d.stderr().contains(why), "{why}");
+}
+
+/// The file that says a start fails is there from the start, as a full disk could not take it
+/// later, and is held by nobody until one does.
+#[test]
+fn the_daemon_makes_its_retry_lock_before_any_start_and_does_not_hold_it() {
+    let h = Home::new();
+    let d = Daemon::start(&h);
+    d.hears("the wait for setup", |said| {
+        said.contains("waiting for setup")
+    });
+    let lock = stage_a::data(&h).join(files::START_RETRY_LOCK);
+    assert!(lock.is_file());
+    assert!(!Lock::is_held(&lock));
+}
+
+/// A daemon waiting for setup makes no record, so nothing is promised of one.
+#[test]
+fn hours_beside_a_daemon_waiting_for_setup_asks_for_setup() {
+    let h = Home::new();
+    let d = Daemon::start(&h);
+    d.hears("the wait for setup", |said| {
+        said.contains("waiting for setup")
+    });
+    let said = h.run(&["hours"]);
+    assert!(said.contains("run `brain setup`"), "{said}");
+    assert!(!said.contains("in a moment"), "{said}");
 }
 
 /// Has the config name the notes folder `vault`, as a hand edit does.
@@ -2131,8 +2239,9 @@ fn a_daemon_whose_start_fails_still_updates() {
 fn a_failing_start_is_said_once_for_each_cause_and_a_failed_check_uses_up_no_day() {
     let (h, exe) = installed_home();
     let (store, whole) = damaged_store(&h);
-    let (dir, hex) = releases(8);
-    let d = updating_daemon(&h, &exe, dir.path(), &hex);
+    let (_, hex) = releases(8);
+    // No folder of releases is there, so nothing answers.
+    let d = updating_daemon(&h, &exe, &h.user.path().join("published"), &hex);
     stderr_with(&h, "update failed");
     // Each hold is one more start, so by the fourth three have failed since the check.
     for _ in 0..4 {
@@ -2188,6 +2297,86 @@ fn a_check_that_failed_is_made_again_while_the_start_fails() {
     stderr_with(&h, "update failed");
     fs::rename(dir.path(), &published).unwrap();
     assert_runs_9_9_9(&h, d, &published);
+}
+
+/// A release that cannot be installed would be downloaded to fail again, so it waits the day.
+#[test]
+fn a_release_that_could_not_be_installed_waits_the_day_while_the_start_fails() {
+    let (h, exe) = installed_home();
+    let (store, whole) = damaged_store(&h);
+    let (dir, hex) = releases(8);
+    let d = Reaped(
+        updating(&h, &exe, dir.path(), &hex)
+            // A check nothing answered would be made again at every try.
+            .env("BRAIN_TEST_CHECK_RETRY_MS", "0")
+            .spawn()
+            .unwrap(),
+    );
+    stderr_with(&h, "update failed");
+    for _ in 0..4 {
+        next_start(&h);
+    }
+    // Nor does the start that goes through fetch it again the same day.
+    fs::write(store, whole).unwrap();
+    let_start_go(&h);
+    stderr_with(&h, "pass 1:");
+    wake_pass(&h, 2);
+    drop(d);
+    let err = said(&h);
+    assert_eq!(err.matches("update failed").count(), 1, "{err}");
+    assert_eq!(err.matches("Downloading").count(), 1, "{err}");
+}
+
+/// Off macOS nothing restarts the daemon for a release installed by hand, and the one it runs may
+/// be the one that cannot start.
+#[cfg(unix)]
+#[test]
+fn a_release_installed_by_hand_between_two_tries_is_run() {
+    let (h, exe) = installed_home();
+    damaged_store(&h);
+    let (_, hex) = releases(7);
+    // No folder of releases is there, so the daemon installs none itself.
+    let none = h.user.path().join("published");
+    let d = updating_daemon(&h, &exe, &none, &hex);
+    stderr_with(&h, NOT_STARTED);
+    next_start(&h);
+    install_by_hand(&exe);
+    let_start_go(&h);
+    assert_becomes_9_9_9(&h, d, &none, PUT_IN);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_release_installed_by_hand_while_the_folder_is_away_is_run() {
+    let (h, exe) = installed_home();
+    fs::remove_dir_all(h.vault.path()).unwrap();
+    let (_, hex) = releases(7);
+    let none = h.user.path().join("published");
+    let d = updating_daemon(&h, &exe, &none, &hex);
+    stderr_with(&h, "update failed");
+    install_by_hand(&exe);
+    assert_becomes_9_9_9(&h, d, &none, PUT_IN);
+}
+
+/// Linux names the binary of a replaced install as deleted, so a daemon that looked for itself in
+/// the install at each check would never update again.
+#[cfg(unix)]
+#[test]
+fn a_daemon_whose_install_was_replaced_still_updates() {
+    let (h, exe) = installed_home();
+    let (_, hex) = releases(7);
+    let none = h.user.path().join("published");
+    fs::write(start_gate(&h), "").unwrap();
+    let d = updating_daemon(&h, &exe, &none, &hex);
+    let waiting = start_gate(&h).with_extension("waiting");
+    until("the held start", || waiting.exists(), || said(&h));
+    install_by_hand(&exe);
+    let_start_go(&h);
+    // This start goes through, and the check after its first pass finds the release.
+    assert_becomes_9_9_9(&h, d, &none, PUT_IN);
+    let err = said(&h);
+    assert!(err.contains("pass 1:"), "{err}");
+    assert!(!err.contains("never updates itself"), "{err}");
 }
 
 #[test]
@@ -2277,11 +2466,9 @@ fn a_daemon_waiting_to_start_again_starts_over_on_a_vault_named_meanwhile() {
         || gate.with_extension("waiting").exists(),
         || d.stderr(),
     );
-    assert!(
-        d.stderr().contains("the vault has changed"),
-        "{}",
-        d.stderr()
-    );
+    d.hears("the other vault", |said| {
+        said.contains("the vault has changed")
+    });
 }
 
 #[test]
@@ -2377,8 +2564,10 @@ fn a_vault_named_during_a_start_that_fails_is_started_over_on() {
 
     next_start(&h);
 
+    d.hears("the other vault", |said| {
+        said.contains("the vault has changed")
+    });
     let err = d.stderr();
-    assert!(err.contains("the vault has changed"), "{err}");
     assert!(!err.contains(NOT_STARTED), "{err}");
 }
 
@@ -3049,6 +3238,21 @@ fn setup_again_beside_a_daemon_run_by_hand_says_it_runs_once() {
     }
 }
 
+/// A daemon whose start fails is there and is not said to run.
+#[test]
+fn setup_again_beside_a_daemon_that_has_not_started_says_so_once() {
+    let h = Home::new();
+    h.init();
+    let _daemon = [files::DAEMON_LOCK, files::START_RETRY_LOCK]
+        .map(|name| Lock::acquire(&stage_a::data(&h).join(name)).unwrap());
+    for init in [false, true] {
+        let said = set_up_by_hand(&h, init);
+        assert_eq!(said.matches("has not started yet").count(), 1, "{said}");
+        assert!(!said.contains(RUNNING), "{said}");
+        assert!(!said.contains(RUN_ONE), "{said}");
+    }
+}
+
 /// With none running, setup again says once how to run one, and nothing of a running brain.
 #[test]
 fn setup_again_with_no_daemon_says_how_to_run_one() {
@@ -3273,6 +3477,9 @@ fn a_daemon_waiting_for_its_folder_takes_a_new_one() {
         },
         || d.stderr(),
     );
+    d.hears("the other vault", |said| {
+        said.contains("the vault has changed")
+    });
 }
 
 #[test]

@@ -985,7 +985,13 @@ pub fn run(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
         Err(e) if e.chain().any(|c| c.is::<Updating>()) => {
             println!(
                 "{}",
-                daemon::updating(dirs, daemon::look(dirs), make_the_record)
+                match Config::find(dirs) {
+                    // A daemon may run and wait for setup too. Only a setup at work makes a record.
+                    Ok(None) if !Lock::is_held(&writer_lock(dirs)) => NO_SETUP.into(),
+                    _ => daemon::updating(dirs, daemon::look(dirs), |seen| {
+                        make_the_record(dirs, seen)
+                    }),
+                }
             );
             Ok(())
         }
@@ -1368,30 +1374,47 @@ pub(crate) fn after_setup(dirs: &Dirs, first: bool) {
     };
     match restarted {
         Ok(true) => println!("brain's daemon restarted."),
-        Ok(false) if daemon::running(dirs) => println!("{ALREADY_RUNNING}"),
-        Ok(false) if installed => println!(
-            "brain's daemon is not running; `brain start` starts it, now and at every login."
-        ),
-        Ok(false) => say_run_daemon(),
+        Ok(false) => match already_there(dirs) {
+            Some(said) => println!("{said}"),
+            None if installed => println!(
+                "brain's daemon is not running; `brain start` starts it, now and at every login."
+            ),
+            None => say_run_daemon(),
+        },
         Err(e) => say_left(dirs, "restart", &e),
     }
 }
 
 /// Says why the daemon did not `start` or `restart`. Where the reason ends with the advice to run
-/// one by hand and one runs already, that is said in its place.
+/// one by hand and one is there already, that is said in its place.
 fn say_left(dirs: &Dirs, what: &str, e: &anyhow::Error) {
     let why = format!("brain's daemon did not {what}: {e:#}");
-    match why.rsplit_once(service::RUN_BY_HAND) {
-        Some((why, _)) if daemon::running(dirs) => {
+    let by_hand = why.rsplit_once(service::RUN_BY_HAND);
+    match by_hand.and_then(|(why, _)| Some((why, already_there(dirs)?))) {
+        Some((why, there)) => {
             eprintln!("{}", terminal(&format!("{why}.")));
-            println!("{ALREADY_RUNNING} Do not run another.");
+            println!("{there} Do not run another.");
         }
-        _ => eprintln!("{}", terminal(&why)),
+        None => eprintln!("{}", terminal(&why)),
     }
 }
 
 /// Said where setup cannot start or restart the daemon and one is running.
 const ALREADY_RUNNING: &str = "A brain is already running; it goes on as the release it started as until it is stopped and started again.";
+
+/// What is said there of the daemon that is there, if one is.
+fn already_there(dirs: &Dirs) -> Option<String> {
+    match daemon::look(dirs) {
+        Daemon::Stopped => None,
+        Daemon::Retrying => Some(not_yet()),
+        Daemon::Serving => Some(ALREADY_RUNNING.into()),
+    }
+}
+
+/// What is said where a daemon whose start fails is there.
+fn not_yet() -> String {
+    format!("{}; `brain status` says why.", daemon::NOT_YET)
+}
 
 fn say_run_daemon() {
     println!("To keep the index up to date as notes change, run `brain daemon` in a terminal.");
@@ -1442,7 +1465,7 @@ fn reindex(dirs: &Dirs, clock: &dyn Clock) -> anyhow::Result<()> {
     let Some(_lock) = Lock::try_acquire(&writer_lock(dirs))? else {
         // During a try of a start that fails, the daemon holds the lock and keeps nothing up to date.
         let said = match daemon::look(dirs) {
-            Daemon::Retrying => make_the_record(Daemon::Retrying),
+            Daemon::Retrying => terminal(&make_the_record(dirs, Daemon::Retrying)),
             _ => "brain's daemon keeps the index up to date, or another brain command is updating it now".into(),
         };
         println!("{said}");
@@ -2048,9 +2071,9 @@ fn room_cmd(dirs: &Dirs, clock: &dyn Clock, action: RoomAction) -> anyhow::Resul
             }
             match daemon::look(dirs) {
                 Daemon::Serving => {}
-                Daemon::Retrying => println!(
-                    "nothing will be posted yet: brain has not started and tries again by itself"
-                ),
+                Daemon::Retrying => {
+                    println!("nothing will be posted yet: {}", daemon::NOT_YET);
+                }
                 Daemon::Stopped => {
                     println!("nothing will be posted until brain daemon is running");
                 }
@@ -2516,14 +2539,24 @@ pub(crate) fn start(dirs: &Dirs) -> anyhow::Result<PathBuf> {
         exe.display(),
         service::HOW_TO_INSTALL
     );
-    // The daemon's first step, taken here so a failure is said now; a writer already running
-    // has taken it. With no config the daemon waits for setup, which builds the index.
-    if let Some(config) = Config::find(dirs)?
-        && let Some(_lock) = Lock::try_acquire(&writer_lock(dirs))?
-    {
-        daemon::writer_index(dirs, &Vault::open(&config.vault)?, SystemClock.now())?;
-    }
+    first_step(dirs)?;
     load_daemon(dirs)
+}
+
+/// The daemon's first step, taken here so a failure is said now; a writer at work has taken it, but
+/// not a daemon in a try of a start that fails. With no config the daemon waits for setup, which
+/// builds the index.
+fn first_step(dirs: &Dirs) -> anyhow::Result<()> {
+    let Some(config) = Config::find(dirs)? else {
+        return Ok(());
+    };
+    match Lock::try_acquire(&writer_lock(dirs))? {
+        Some(_lock) => {
+            daemon::writer_index(dirs, &Vault::open(&config.vault)?, SystemClock.now())?;
+        }
+        None => anyhow::ensure!(daemon::look(dirs) != Daemon::Retrying, not_yet()),
+    }
+    Ok(())
 }
 
 /// Writes the login item of the installed brain and loads it. Returns the daemon's log.
@@ -2682,14 +2715,30 @@ const NOT_BUILT: &str =
 /// What is said of the record while the daemon's start fails.
 const NOT_UPDATED: &str = "brain has not finished updating its record of your notes";
 
-/// The daemon's line in status while its start fails.
-const DAEMON_RETRYING: &str = "daemon: not started yet; it tries again, and its output says why";
+/// What is said of the record before setup.
+const NO_SETUP: &str = "brain is not set up yet; run `brain setup` first";
+
+/// The daemon's line in status while its start fails, with the cause it gives. `brain index` takes
+/// the same start, or says this while a try is on.
+fn daemon_retrying(why: Option<&str>) -> String {
+    match why {
+        // A file name may hold a line break, which would pass for a line of brain's own.
+        Some(why) => format!(
+            "daemon: not started yet; it tries again by itself. Why: {}",
+            why.replace(['\n', '\r'], " ")
+        ),
+        None => {
+            "daemon: not started yet; it tries again by itself, and `brain index` says why".into()
+        }
+    }
+}
 
 /// What a person at a terminal is told when no writer is making the record: to make it, or that
 /// the daemon `seen` tries again.
-fn make_the_record(seen: Daemon) -> String {
+fn make_the_record(dirs: &Dirs, seen: Daemon) -> String {
     if seen == Daemon::Retrying {
-        return format!("{NOT_UPDATED}\n{DAEMON_RETRYING}");
+        let line = daemon_retrying(daemon::why_not_started(dirs).as_deref());
+        return format!("{NOT_UPDATED}\n{line}");
     }
     let how = if service::SUPPORTED {
         "start brain with `brain start`, or run `brain index`"
@@ -2712,13 +2761,15 @@ fn status_with_no_record(
     let why = if retrying {
         NOT_UPDATED.into()
     } else {
-        daemon::updating(dirs, daemon, make_the_record)
+        daemon::updating(dirs, daemon, |seen| make_the_record(dirs, seen))
     };
+    let cause = retrying.then(|| daemon::why_not_started(dirs)).flatten();
     let version = env!("CARGO_PKG_VERSION");
     if as_json {
         let v = json!({
             "daemon": daemon == Daemon::Serving,
             "daemon_retrying": retrying,
+            "daemon_why": cause,
             "record": why,
             "setup_unreadable": setup,
             "hours_unreadable": hours,
@@ -2732,7 +2783,8 @@ fn status_with_no_record(
     // With none retrying, the text is the one every command says.
     let text = if retrying {
         let vault = config.vault.display();
-        let said = format!("brain {version}, vault {vault}\n{why}\n{DAEMON_RETRYING}");
+        let line = daemon_retrying(cause.as_deref());
+        let said = format!("brain {version}, vault {vault}\n{why}\n{line}");
         [&[said][..], lines].concat().join("\n")
     } else {
         why
@@ -2815,10 +2867,11 @@ fn status(
     let runtime = std::env::var_os("ORT_DYLIB_PATH").map(PathBuf::from);
     let seen = daemon::look(dirs);
     let (daemon, retrying) = (seen == Daemon::Serving, seen == Daemon::Retrying);
+    let cause = retrying.then(|| daemon::why_not_started(dirs)).flatten();
     let daemon_line = match seen {
-        Daemon::Serving => "daemon: running",
-        Daemon::Retrying => DAEMON_RETRYING,
-        Daemon::Stopped => "daemon: not running",
+        Daemon::Serving => "daemon: running".into(),
+        Daemon::Retrying => daemon_retrying(cause.as_deref()),
+        Daemon::Stopped => "daemon: not running".into(),
     };
     let models = infer::status(&dirs.data);
     // `None` for a count its records cannot say.
@@ -2852,6 +2905,7 @@ fn status(
             let v = json!({
                 "daemon": daemon,
                 "daemon_retrying": retrying,
+                "daemon_why": cause,
                 "index": why,
                 "search_indexes_built": s.search_indexes_built,
                 "notices": notices,
@@ -2887,6 +2941,7 @@ fn status(
         let mut v = json!({
             "daemon": daemon,
             "daemon_retrying": retrying,
+            "daemon_why": cause,
             "shared_models": models,
             "runtime": runtime,
             "notes": s.notes,
@@ -2931,7 +2986,7 @@ fn status(
             Some(lib) => format!("ONNX Runtime: {}", lib.display()),
             None => "ONNX Runtime: none, so search uses words and links only".into(),
         },
-        daemon_line.into(),
+        daemon_line,
         match &models {
             Some(m) => format!(
                 "Shared models: ready ({} workers, reranking on {}, {} searches, {} busy)",
@@ -3315,7 +3370,7 @@ fn clear_review_dates(
                 .into(),
         );
     } else if a.apply && writer.is_none() {
-        lines.push(daemon::who_indexes(dirs).into());
+        lines.push(daemon::who_indexes(dirs));
     }
     // Only one error can end the run, so the index's trouble is said in the report when the
     // clearing stopped as well.
@@ -3350,6 +3405,33 @@ mod tests {
         include_str!("../../../docs/sessions.md"),
     ];
     const COMMANDS: &str = include_str!("../../../docs/commands.md");
+
+    /// A writer at work has taken the daemon's first step, and a try of a start that fails has not:
+    /// `brain start` loads no daemon as running over it.
+    #[test]
+    fn a_start_beside_one_that_fails_is_no_start() {
+        let home = tempfile::tempdir().unwrap();
+        let dirs = Dirs::from_home(home.path());
+        let vault = home.path().join("notes");
+        Config::update(&dirs, |_| Ok(Config::new(vault, "riley".into()))).unwrap();
+        let lock = |name| Lock::acquire(&dirs.data.join(name)).unwrap();
+        let _held = [
+            lock(brain_index::files::DAEMON_LOCK),
+            lock(brain_index::files::WRITER_LOCK),
+        ];
+        first_step(&dirs).unwrap();
+
+        let _failing = lock(brain_index::files::START_RETRY_LOCK);
+        let said = first_step(&dirs).unwrap_err().to_string();
+        assert!(said.contains("has not started yet"), "{said}");
+    }
+
+    /// A file's name may hold a line break, and a line of status is brain's own.
+    #[test]
+    fn a_cause_stays_on_its_line() {
+        let said = daemon_retrying(Some("damaged a\ndaemon: running"));
+        assert_eq!(said.lines().count(), 1, "{said}");
+    }
 
     /// Spans that name a command clap does not know: an installed extension, and `brain names`,
     /// which `main` takes before the command line is parsed.

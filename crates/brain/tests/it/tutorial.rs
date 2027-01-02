@@ -122,6 +122,16 @@ fn a_first_run_before_the_index_says_it_is_still_reading() {
     assert_eq!(reached(&h), None);
 }
 
+/// A try of a start that fails holds the writer's lock and reads nothing.
+#[test]
+fn a_daemon_that_has_not_started_is_not_still_reading() {
+    let (h, _projects) = following_a_memory();
+    let _held = ["daemon.lock", "start-retry.lock", "writer.lock"]
+        .map(|name| Lock::acquire(&h.home.path().join("data").join(name)).unwrap());
+    let said = step(&mut server(&h), None);
+    assert!(!said.contains("still reading"), "{said}");
+}
+
 /// Nothing is coming: no daemon to read it, or nothing to read.
 #[test]
 fn an_empty_brain_does_not_wait_forever() {

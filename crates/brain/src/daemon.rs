@@ -33,7 +33,10 @@ use brain_note::{Vault, mark, posted_at};
 use brain_platform::clock::Clock;
 use brain_platform::dialog::{self, Answer, Ask};
 use brain_platform::dirs::Dirs;
-use brain_platform::fs::{DirId, Lock, Privacy, TEMP_PREFIX, is_folder, write_atomic_unsynced};
+use brain_platform::fs::{
+    DirId, FileStamp, Lock, Privacy, TEMP_PREFIX, ensure_private_file, is_folder, remove,
+    write_atomic_unsynced,
+};
 use brain_platform::ipc;
 use brain_platform::process;
 use brain_report::Event;
@@ -70,8 +73,9 @@ const RETRY: Duration = Duration::from_secs(6);
 /// A start that failed is tried again this often. It may copy every record file first, so not as
 /// often as a pass.
 const START_RETRY: Duration = Duration::from_secs(60);
-/// A check for a release that failed, while no start goes through, is made again this often:
-/// there is nothing else the daemon can do, and one made before the network is up asks nobody.
+/// A check for a release that nothing answered, while no start goes through, is made again this
+/// often: there is nothing else the daemon can do, and one made before the network is up asks
+/// nobody. A release that could not be installed waits the day: fetched again, it would fail again.
 const CHECK_RETRY: Duration = Duration::from_secs(3600);
 /// How long the watcher holds an event, so what one save does in a burst (a temporary file, a
 /// rename) is one pass. It counts from the first event and never waits for quiet: a longer one
@@ -132,10 +136,19 @@ pub fn look(dirs: &Dirs) -> Daemon {
     }
 }
 
+/// What a person is told of a daemon whose start fails.
+pub const NOT_YET: &str = "brain has not started yet and tries again by itself";
+
+/// Why the daemon has not started, as it last said it. Asked only of one seen `Retrying`: the file
+/// of a daemon that was killed stays until the next start.
+pub fn why_not_started(dirs: &Dirs) -> Option<String> {
+    std::fs::read_to_string(dirs.data.join(brain_index::files::START_RETRY_WHY)).ok()
+}
+
 /// Why nothing can be left at a terminal for a daemon `seen` not to serve.
 pub fn not_serving(seen: Daemon, stopped: &str) -> String {
     if seen == Daemon::Retrying {
-        return "brain has not started yet and tries again by itself; `brain status` says when it runs, then ask again".into();
+        return format!("{NOT_YET}; `brain status` says why, and when it runs, then ask again");
     }
     stopped.into()
 }
@@ -164,14 +177,12 @@ pub fn writer_at_work(dirs: &Dirs, seen: Daemon) -> bool {
 /// running. So does one that waits for setup: every caller has read a config, which that daemon
 /// finds at its next look, and its first pass takes in all that is there. One whose start fails
 /// has no pass until a start goes through.
-pub fn who_indexes(dirs: &Dirs) -> &'static str {
+pub fn who_indexes(dirs: &Dirs) -> String {
     match look(dirs) {
-        Daemon::Serving => "brain's daemon will index what was written",
-        Daemon::Retrying => {
-            "brain has not started yet and tries again by itself; it will index what was written once it has"
-        }
+        Daemon::Serving => "brain's daemon will index what was written".into(),
+        Daemon::Retrying => format!("{NOT_YET}; it will index what was written once it has"),
         Daemon::Stopped => {
-            "with no daemon running, run `brain index` once the other brain command finishes"
+            "with no daemon running, run `brain index` once the other brain command finishes".into()
         }
     }
 }
@@ -457,15 +468,35 @@ fn cause(line: &str) -> String {
     out
 }
 
+/// Where this daemon's next release comes from.
+struct Releases<'a> {
+    /// A folder of releases, as `--from-dir` names one; else GitHub.
+    from_dir: Option<&'a Path>,
+    /// The install this process runs, as it was when it started; `None` where it runs from
+    /// anywhere else, which nothing replaces.
+    started: Option<(PathBuf, FileStamp)>,
+}
+
+impl Releases<'_> {
+    /// What to say of another release put in the install since this process started, as `brain
+    /// update` and `install.sh` do: off macOS nothing else has the daemon run it.
+    fn put_in(&self) -> Option<String> {
+        update::replaced(self.started.as_ref()?)?;
+        Some("another brain was installed".into())
+    }
+}
+
 /// What the daemon keeps of a start that fails or waits, until one goes through, and when it next
 /// looks for a release meanwhile.
 struct Failing {
     /// `START_RETRY_LOCK`, held from the first start that did not go through: what `look` tells it
     /// by.
     lock: Option<Lock>,
+    /// The cause last written for `brain status`, and whether it is there to read.
+    why: Option<String>,
     said: SaidOnce,
     next_check: Instant,
-    /// When a check last answered: it is that day's, once a start goes through too.
+    /// When a check was last answered: it is that day's, once a start goes through too.
     answered: Option<Instant>,
 }
 
@@ -473,20 +504,38 @@ impl Failing {
     fn new() -> Failing {
         Failing {
             lock: None,
+            why: None,
             said: SaidOnce::default(),
             next_check: Instant::now(),
             answered: None,
         }
     }
 
-    /// A start failed, or waits for its folder. Where the lock cannot be taken, as on a full disk,
-    /// the daemon goes on and reads as one that serves, and the next such start tries for it again.
-    fn failed(&mut self, dirs: &Dirs) {
+    /// Keeps why no start goes through, before the lock that has it read, and once for each cause.
+    /// Where it cannot be written, as on a full disk, no older cause is left to stand for it.
+    fn keep_why(&mut self, dirs: &Dirs, why: &str) {
+        let same = cause(why);
+        if self.why.as_ref() == Some(&same) {
+            return;
+        }
+        let name = Path::new(brain_index::files::START_RETRY_WHY);
+        let kept = write_atomic_unsynced(&dirs.data, name, why.as_bytes(), Privacy::Private);
+        self.why = kept.is_ok().then_some(same);
+        if kept.is_err() {
+            let _ = remove(&dirs.data.join(name));
+        }
+    }
+
+    /// A start failed for `why`, or waits for its folder. Where the lock cannot be taken, as on a
+    /// full disk, the daemon goes on and reads as one that serves, and the next such start tries for
+    /// it again.
+    fn failed(&mut self, dirs: &Dirs, why: &str) {
+        self.keep_why(dirs, why);
         if self.lock.is_some() {
             return;
         }
         let path = dirs.data.join(brain_index::files::START_RETRY_LOCK);
-        let why = match Lock::try_acquire(&path) {
+        let held = match Lock::try_acquire(&path) {
             Ok(Some(lock)) => {
                 self.lock = Some(lock);
                 return;
@@ -497,69 +546,76 @@ impl Failing {
         self.said.say_as(
             brain_index::files::START_RETRY_LOCK.into(),
             &format!(
-                "`brain status` will say brain is running though it has not started: {} could not be held: {why}",
+                "`brain status` will say brain is running though it has not started: {} could not be held: {held}",
                 path.display()
             ),
         );
     }
 
     /// A start went through, or there is none to make.
-    fn over(&mut self) {
+    fn over(&mut self, dirs: &Dirs) {
         self.lock = None;
+        self.why = None;
+        let _ = remove(&dirs.data.join(brain_index::files::START_RETRY_WHY));
         self.said = SaidOnce::default();
     }
 
-    /// Says why a start failed, once for each cause, and waits for the next try, or gives the
-    /// version of a release installed meanwhile.
+    /// Says why a start failed, once for each cause, and waits for the next try, or gives what to
+    /// say of a release installed meanwhile.
     fn wait(
         &mut self,
         dirs: &Dirs,
         clock: &dyn Clock,
-        from_dir: Option<&Path>,
+        releases: &Releases,
         why: &anyhow::Error,
     ) -> Option<String> {
         let line = format!("brain did not start, and tries again: {why:#}");
         self.said.say_as(cause(&line), &line);
-        let installed = self.update(dirs, clock, from_dir);
+        let installed = self.update(dirs, clock, releases);
         if installed.is_none() {
             std::thread::sleep(test_ms("BRAIN_TEST_START_RETRY_MS").unwrap_or(START_RETRY));
         }
         installed
     }
 
-    /// The writer's lock, or the version of a release installed before it could be taken. Taking it
-    /// makes a file, so a folder that refuses one, as on a full disk, is a start that failed.
+    /// The writer's lock, which every try takes first, or what to say of a release installed before
+    /// it could be taken. Taking it makes a file, so a folder that refuses one, as on a full disk, is
+    /// a start that failed.
     fn writer(
         &mut self,
         dirs: &Dirs,
         clock: &dyn Clock,
-        from_dir: Option<&Path>,
+        releases: &Releases,
     ) -> Result<Lock, String> {
         loop {
-            let why = match wait_for(&writer_lock(dirs)) {
+            let taken = wait_for(&writer_lock(dirs));
+            // After the wait, in which another writer may have been the release that mends the start.
+            if let Some(said) = releases.put_in() {
+                return Err(said);
+            }
+            let why = match taken {
                 Ok(lock) => return Ok(lock),
                 Err(e) => e.context("taking writer.lock"),
             };
-            self.failed(dirs);
-            if let Some(v) = self.wait(dirs, clock, from_dir, &why) {
-                return Err(v);
+            self.failed(dirs, &format!("{why:#}"));
+            if let Some(said) = self.wait(dirs, clock, releases, &why) {
+                return Err(said);
             }
         }
     }
 
-    /// The version of a release installed meanwhile, looked for at once, then once a day, and every
-    /// `CHECK_RETRY` while a check fails.
-    fn update(
-        &mut self,
-        dirs: &Dirs,
-        clock: &dyn Clock,
-        from_dir: Option<&Path>,
-    ) -> Option<String> {
+    /// What to say of a release installed meanwhile, looked for at once, then once a day, and every
+    /// `CHECK_RETRY` while nothing answers.
+    fn update(&mut self, dirs: &Dirs, clock: &dyn Clock, releases: &Releases) -> Option<String> {
         if Instant::now() < self.next_check {
             return None;
         }
-        let installed = update_self(dirs, clock, from_dir);
-        let wait = if installed.is_ok() {
+        let installed = update_self(dirs, clock, releases);
+        let answered = match &installed {
+            Ok(_) => true,
+            Err(e) => e.is::<update::NotInstalled>(),
+        };
+        let wait = if answered {
             self.answered = Some(Instant::now());
             UPDATE_EVERY
         } else {
@@ -927,20 +983,24 @@ pub fn purge(dirs: &Dirs, ids: impl Iterator<Item = String>) -> bool {
 }
 
 /// Installs a newer signed release over the install this daemon runs from, through the same
-/// checks `brain update` makes, and returns its version. A failure is said and leaves this version
-/// running; a brain run from anywhere but its install (a dev build) never replaces anything.
+/// checks `brain update` makes, and returns what to say of it. One put there already by another
+/// process is taken as it is. A failure is said and leaves this version running; a brain run from
+/// anywhere but its install (a dev build) never replaces anything.
 fn update_self(
     dirs: &Dirs,
     clock: &dyn Clock,
-    from_dir: Option<&Path>,
-) -> Result<Option<String>, ()> {
+    releases: &Releases,
+) -> anyhow::Result<Option<String>> {
+    if let Some(said) = releases.put_in() {
+        return Ok(Some(said));
+    }
     let current = update::install_dir(&dirs.bin);
-    if !update::runs_from(&current) {
+    if releases.started.is_none() {
         eprintln!("update: this brain was not run from its install, so it never updates itself");
         return Ok(None);
     }
     let version = env!("CARGO_PKG_VERSION");
-    let installed = match from_dir {
+    let installed = match releases.from_dir {
         Some(dir) => {
             let source = || update::LocalDir(dir.to_path_buf());
             update::newer(source, &update::release_trust(), &current, version)
@@ -952,20 +1012,31 @@ fn update_self(
             version,
         ),
     };
-    installed.map_err(|e| {
-        eprintln!("{}", terminal(&format!("update failed: {e:#}")));
-        usage::count(&dirs.data, clock.today(), Event::ErrorUpdate, None);
-    })
+    installed
+        .map(|v| v.map(|v| format!("installed brain {v}")))
+        .inspect_err(|e| {
+            eprintln!("{}", terminal(&format!("update failed: {e:#}")));
+            usage::count(&dirs.data, clock.today(), Event::ErrorUpdate, None);
+        })
 }
 
-/// Runs the daemon until it installs a newer release, then runs that release in its place with
-/// the same arguments: the same process under launchd, and the same terminal elsewhere.
+/// Runs the daemon until it installs a newer release or finds another put in its install, then runs
+/// that release in its place with the same arguments: the same process under launchd, and the same
+/// terminal elsewhere.
 pub fn run(dirs: &Dirs, clock: Arc<dyn Clock>, from_dir: Option<&Path>) -> anyhow::Result<()> {
+    // First: from now on the install may be replaced.
+    let releases = Releases {
+        from_dir,
+        started: update::started_from(&update::install_dir(&dirs.bin)),
+    };
     // Private before anything is written in it: the lock, the endpoint, the store.
     brain_platform::fs::create_dir_private(&dirs.data)?;
     // The daemon's own lock next, for as long as it serves: it is held while the daemon waits for
     // setup, and for the writer's.
     let daemon = wait_for(&dirs.data.join(brain_index::files::DAEMON_LOCK))?;
+    // Made now and not held: a start that fails for a full disk could not make it then. Where it
+    // cannot be made now, that start says so.
+    let _ = ensure_private_file(&dirs.data, Path::new(brain_index::files::START_RETRY_LOCK));
     // A dead daemon's socket, beside this lock, reads as a daemon too busy to answer for as long as
     // this one serves no models: through the wait for another writer, and a start that fails.
     let _ = ipc::clear(&dirs.data, ipc::INFER);
@@ -995,18 +1066,18 @@ pub fn run(dirs: &Dirs, clock: Arc<dyn Clock>, from_dir: Option<&Path>) -> anyho
     let (host, control) = start_views(dirs, &clock, CONTROL_TIMEOUT);
     let mut failing = Failing::new();
     // A `brain init` over another folder ends one service and starts the next on that vault.
-    let v = loop {
-        let update = || update_self(dirs, &*clock, from_dir).ok().flatten();
-        if let Some(v) = wait_for_config(dirs, &mut failing, update, || {
+    let next = loop {
+        let update = || update_self(dirs, &*clock, &releases).ok().flatten();
+        if let Some(said) = wait_for_config(dirs, &mut failing, update, || {
             std::thread::sleep(CONFIG_EVERY)
         }) {
-            break v;
+            break said;
         }
-        if let Some(v) = serve(dirs, &clock, from_dir, &mut failing)? {
-            break v;
+        if let Some(said) = serve(dirs, &clock, &releases, &mut failing)? {
+            break said;
         }
     };
-    eprintln!("installed brain {v}; starting it");
+    eprintln!("{next}; starting it");
     let exe = update::install_dir(&dirs.bin).join(update::exe_name());
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
     let started = hand_over(host, control, failing, daemon, || {
@@ -1058,8 +1129,8 @@ fn say_up(dirs: &Dirs) {
     );
 }
 
-/// Returns once there is a config, or one that cannot be read, which `serve` says; or with the
-/// version of an update it installed meanwhile, looked for once a day as `serve` does. No
+/// Returns once there is a config, or one that cannot be read, which `serve` says; or with what to
+/// say of an update installed meanwhile, looked for once a day as `serve` does. No
 /// `writer.lock` is held meanwhile, so a `brain setup` in a terminal builds the index itself, and a
 /// config it writes during an update is found by the release that update starts. With no config
 /// there is no start to make, so none that failed is held on to. `update` installs one, and `pause`
@@ -1074,7 +1145,7 @@ fn wait_for_config(
     let mut last_update: Option<Instant> = None;
     while matches!(Config::find(dirs), Ok(None)) {
         if !said {
-            failing.over();
+            failing.over(dirs);
             eprintln!("waiting for setup: `brain setup` chooses your notes folder");
             // There is no store to open yet.
             say_up(dirs);
@@ -1278,16 +1349,16 @@ fn chats(dirs: &Dirs) -> Option<brain_chats::supervise::Supervisor> {
 }
 
 /// The daemon's work, holding the writer lock and the vault watcher, which it lets go of when it
-/// returns: with the version it installed, or with nothing when the config names another vault.
-/// Between the tries of a start that fails it lets go of the writer lock too, and `failing` says
+/// returns: with what to say of the release to run now, or with nothing when the config names
+/// another vault. Between the tries of a start that fails it lets go of the writer lock too, and `failing` says
 /// so.
 fn serve(
     dirs: &Dirs,
     clock: &Arc<dyn Clock>,
-    from_dir: Option<&Path>,
+    releases: &Releases,
     failing: &mut Failing,
 ) -> anyhow::Result<Option<String>> {
-    let mut writer = match failing.writer(dirs, &**clock, from_dir) {
+    let mut writer = match failing.writer(dirs, &**clock, releases) {
         Ok(lock) => Some(lock),
         Err(v) => return Ok(Some(v)),
     };
@@ -1301,25 +1372,25 @@ fn serve(
     // While this waits it holds the lock a `brain init` in the folder's new place would need to take
     // up an earlier release's record, so this takes it up. One it cannot take is said, and still
     // waited with: the folder's return, or brain's next start, tries again.
+    let mut away = format!("the notes folder {} is not there", root.display());
     if !is_folder(&root)
         && let Err(e) = writer_record(dirs, clock.now())
     {
         eprintln!("{}", terminal(&format!("{e:#}")));
+        away = format!("{away}; and {e:#}");
     }
     // Whether the wait ended at a link, which is refused when it is opened.
     let mut link = false;
     while !is_folder(&root) {
         // Nothing runs until the folder is back, so nothing is left for this daemon meanwhile.
-        failing.failed(dirs);
+        failing.failed(dirs, &away);
         // Where the folder was: a link left there is not resolved, or the folder it leads to
         // would be the one already known.
         let known = match (root.parent(), root.file_name()) {
             (Some(parent), Some(name)) => resolved(parent).join(name),
             _ => root.clone(),
         };
-        if Config::load(dirs).is_ok_and(|c| c.vault != root)
-            || seek(dirs, &root, &known, &mut missing)
-        {
+        if another_vault(dirs, &root) || seek(dirs, &root, &known, &mut missing) {
             return Ok(None);
         }
         // A link brain cannot follow is the person's to sort out, and opening it says how.
@@ -1327,8 +1398,9 @@ fn serve(
             link = true;
             break;
         }
-        if let Some(v) = failing.update(dirs, &**clock, from_dir) {
-            return Ok(Some(v));
+        let put_in = releases.put_in();
+        if let Some(said) = put_in.or_else(|| failing.update(dirs, &**clock, releases)) {
+            return Ok(Some(said));
         }
         std::thread::sleep(RETRY);
     }
@@ -1337,7 +1409,7 @@ fn serve(
     // only macOS restarts the daemon, and only a running one takes the release that mends it.
     let (vault, mut idx) = loop {
         if writer.is_none() {
-            writer = match failing.writer(dirs, &**clock, from_dir) {
+            writer = match failing.writer(dirs, &**clock, releases) {
                 Ok(lock) => Some(lock),
                 Err(v) => return Ok(Some(v)),
             };
@@ -1360,7 +1432,7 @@ fn serve(
             Err(e) => e,
         };
         // Before the writer's lock goes, and before any wait: no look finds a daemon that serves.
-        failing.failed(dirs);
+        failing.failed(dirs, &format!("{e:#}"));
         // Until the next try, so another writer takes the start and says why it fails, and no
         // reader is told one is at work. The daemon's own lock stays: its host and endpoint are
         // served under it, and `brain take-over` finds the daemon by it.
@@ -1369,11 +1441,11 @@ fn serve(
         if !is_folder(&root) || another_vault(dirs, &root) {
             return Ok(None);
         }
-        if let Some(v) = failing.wait(dirs, &**clock, from_dir, &e) {
-            return Ok(Some(v));
+        if let Some(said) = failing.wait(dirs, &**clock, releases, &e) {
+            return Ok(Some(said));
         }
     };
-    failing.over();
+    failing.over(dirs);
     let mut last_update = failing.answered;
     let (provider, reranker) = load_models();
     // Not before the store is open.
@@ -1622,8 +1694,8 @@ fn serve(
                 && last_update.is_none_or(|t: Instant| t.elapsed() >= UPDATE_EVERY)
             {
                 last_update = Some(Instant::now());
-                if let Ok(Some(v)) = update_self(dirs, &**clock, from_dir) {
-                    return Ok(Some(v));
+                if let Ok(Some(said)) = update_self(dirs, &**clock, releases) {
+                    return Ok(Some(said));
                 }
             }
         }
@@ -2547,16 +2619,28 @@ mod tests {
         // No file can be made where a folder is.
         create_dir_private(&lock).unwrap();
         let mut failing = Failing::new();
-        failing.failed(&dirs);
+        failing.failed(&dirs, "a full disk");
         assert!(failing.lock.is_none());
         assert_eq!(failing.said.0.lock().unwrap().len(), 1);
 
         let name = Path::new(brain_index::files::START_RETRY_LOCK);
         rename_within(&dirs.data, name, Path::new("aside")).unwrap();
-        failing.failed(&dirs);
+        failing.failed(&dirs, "a damaged file");
         assert!(Lock::is_held(&lock));
+        assert_eq!(why_not_started(&dirs).unwrap(), "a damaged file");
 
-        failing.over();
+        // Where the cause cannot be kept, no older one stands for it. No file is put over a folder.
+        let why = dirs.data.join(brain_index::files::START_RETRY_WHY);
+        std::fs::remove_file(&why).unwrap();
+        create_dir_private(&why).unwrap();
+        failing.failed(&dirs, "another");
+        assert_eq!(why_not_started(&dirs), None);
+        std::fs::remove_dir(&why).unwrap();
+        failing.failed(&dirs, "another");
+        assert_eq!(why_not_started(&dirs).unwrap(), "another");
+
+        failing.over(&dirs);
+        assert_eq!(why_not_started(&dirs), None);
         assert!(!Lock::is_held(&lock));
         assert!(failing.said.0.lock().unwrap().is_empty());
     }
@@ -2951,7 +3035,7 @@ mod tests {
         assert_eq!(views(&dirs), Some(Views::On(port)));
         let retry_path = dirs.data.join(brain_index::files::START_RETRY_LOCK);
         let mut failing = Failing::new();
-        failing.failed(&dirs);
+        failing.failed(&dirs, "a damaged file");
         assert!(Lock::is_held(&retry_path));
         let free = hand_over(host, control, failing, lock, || {
             (
