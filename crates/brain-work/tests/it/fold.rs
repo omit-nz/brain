@@ -369,10 +369,12 @@ fn a_graph_left_unmerged_is_left_once_and_keeps_sharing() {
 
     f.start().unwrap();
 
-    let shared: String = brain
-        .query_row("SELECT shared_folder FROM vaults", [], |r| r.get(0))
-        .unwrap();
-    assert_eq!(shared, "team");
+    let shared = || -> Option<String> {
+        brain
+            .query_row("SELECT shared_folder FROM vaults", [], |r| r.get(0))
+            .unwrap()
+    };
+    assert_eq!(shared().as_deref(), Some("team"));
 
     // As a run cut before its stub leaves it.
     for end in ["-wal", "-shm"] {
@@ -383,6 +385,7 @@ fn a_graph_left_unmerged_is_left_once_and_keeps_sharing() {
 
     let said = notices(&f);
     assert!(!said.contains("ran again"), "{said}");
+    assert_eq!(shared().as_deref(), Some("team"));
 }
 
 #[test]

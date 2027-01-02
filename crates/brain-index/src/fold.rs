@@ -259,7 +259,8 @@ fn fold(
         // replaced.
         let own_graph = l.file == files::WORK && has_batches(&tx)?;
         let unmerged = upgraded && own_graph && !folded.iter().any(|f| f == l.file);
-        heard |= !unmerged;
+        // A graph of brain.db's own, not yet left or left as it is now, is no news.
+        heard |= !(own_graph && (unmerged || meta(&tx, &read)?.as_ref() == Some(holds)));
         if upgraded && (folded.iter().any(|f| f == l.file) || own_graph) {
             // Its rows stay in the archive.
             let (read_fences, all) = fences(&tx, |fence| {
