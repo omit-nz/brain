@@ -181,41 +181,53 @@ pub fn check(source: impl Source, version: &str) -> anyhow::Result<Option<String
     Ok(newer.map(|r| r.version().to_string()))
 }
 
-/// The version installed over `current`, when a newer one was out.
+/// A release put in place, with the update lock still held. `brain uninstall` removes nothing while
+/// it is, so whoever goes on with what an update does (the plugin files, the daemon) keeps this
+/// until that is done: let go between, an uninstall that failed part way would have all of it put
+/// back.
+#[derive(Debug)]
+pub struct Installed {
+    pub version: String,
+    _held: Lock,
+}
+
+/// What was installed over `current`, when a newer release was out.
 pub fn newer<S: Source>(
     source: impl Fn() -> S,
     trust: &Trust,
     current: &Path,
     version: &str,
-) -> anyhow::Result<Option<String>> {
+) -> anyhow::Result<Option<Installed>> {
     // A build that can check nothing says so before it asks anyone anything.
     require(&trust.keys)?;
     if check(source(), version)?.is_none() {
         return Ok(None);
     }
-    let v = run(source(), trust, current, version)?;
-    Ok((v != version).then_some(v))
+    let installed = run(source(), trust, current, version)?;
+    Ok((installed.version != version).then_some(installed))
 }
 
 /// Installs the release `check` names over `current`, the install's `brain-current`
-/// folder, once it meets `trust`. Returns the version now installed.
+/// folder, once it meets `trust`. Returns the version now installed, and the lock it was under.
 pub fn run(
     source: impl Source,
     trust: &Trust,
     current: &Path,
     version: &str,
-) -> anyhow::Result<String> {
+) -> anyhow::Result<Installed> {
     require(&trust.keys)?;
-    let _lock = hold(current)?;
+    let held = hold(current)?;
     // Said once the lock is held, so a wait is never called a download.
     eprintln!("Downloading the newer release and checking it...");
     let status = configure(source, trust, current, version)?.update()?;
-    Ok(status.version().to_string())
+    Ok(Installed {
+        version: status.version().to_string(),
+        _held: held,
+    })
 }
 
-/// The update lock of the install `current`, waited for. `brain uninstall` removes nothing while it
-/// is held, so what follows an update (the plugin files, the daemon) is done under it too.
-pub fn hold(current: &Path) -> anyhow::Result<Lock> {
+/// The update lock of the install `current`, waited for.
+fn hold(current: &Path) -> anyhow::Result<Lock> {
     let install = current
         .parent()
         .context("the install folder has no parent")?;

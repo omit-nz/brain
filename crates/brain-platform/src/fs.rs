@@ -736,6 +736,7 @@ pub fn archive_name(
 
 /// An exclusive lock on an owner-only file, held until it is dropped or its process dies (`flock`
 /// on Unix, `LockFileEx` on Windows). One process writes the index; others only probe.
+#[derive(Debug)]
 pub struct Lock {
     _file: fs::File,
 }

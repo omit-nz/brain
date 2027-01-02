@@ -132,6 +132,67 @@ fn a_folder_brain_has_on_record_is_cleaned() {
     nothing_of_brains_is_left(&p, &before, &out);
 }
 
+/// Claude Code keeps two sets of servers for its default folder, by how it is told of it, and one of
+/// plugins. Both sets go, and the folder is named once.
+#[test]
+fn the_default_folder_told_both_ways_is_one_folder() {
+    let named = Some([".claude", ".codex"]);
+    for shell in [None, named] {
+        let (p, before) = person(false);
+        connected(&p, None);
+        connected(&p, named);
+        let out = uninstalled(&p, shell);
+        let home = p.user().display();
+        let looks = format!("for Claude Code in {home}/.claude and for Codex in {home}/.codex.");
+        assert!(said(&out).contains(&looks), "{}", said(&out));
+        assert!(!said(&out).contains("Left "), "{}", said(&out));
+        nothing_of_brains_is_left(&p, &before, &out);
+    }
+}
+
+/// A store brain cannot read holds up neither tool's folders twice.
+#[test]
+fn a_store_that_cannot_be_read_is_said_once() {
+    let (p, _) = person(true);
+    let vault = p.h.vault.path().to_str().unwrap();
+    p.runs(&["init", "--me", "riley", "--vault", vault]);
+    let data = p.folders().0;
+    put(
+        &data.join("brain.db"),
+        "not a database, and long enough to be read as one",
+    );
+    let out = uninstalled(&p, None);
+    let line = "brain could not read which folders it was connected in";
+    assert_eq!(said(&out).matches(line).count(), 1, "{}", said(&out));
+}
+
+/// Hooks that will not go in one Codex folder keep the rest of that folder, and no other's.
+#[test]
+fn a_codex_folder_whose_hooks_stay_keeps_its_server_and_block() {
+    let (p, before) = person(false);
+    connected(&p, None);
+    connected(&p, WORK);
+    let hooks = p.user().join(".codex/hooks.json");
+    let real = p.user().join("dotfiles/hooks.json");
+    fs::create_dir(real.parent().unwrap()).unwrap();
+    fs::rename(&hooks, &real).unwrap();
+    symlink(&real, &hooks).unwrap();
+    let held = tree(&p.user().join(".codex"), &[]);
+    let out = uninstalled(&p, None);
+    assert_eq!(out.status.code(), Some(1), "{}", said(&out));
+    assert_eq!(tree(&p.user().join(".codex"), &[]), held, "{}", said(&out));
+    for gone in ["config.toml", "hooks.json", "AGENTS.md"] {
+        let gone = p.user().join(".codex-work").join(gone);
+        assert!(!gone.exists(), "{}: {}", gone.display(), said(&out));
+    }
+
+    fs::remove_file(&hooks).unwrap();
+    fs::rename(&real, &hooks).unwrap();
+    fs::remove_dir(real.parent().unwrap()).unwrap();
+    let out = uninstalled(&p, None);
+    nothing_of_brains_is_left(&p, &before, &out);
+}
+
 /// Where brain looks is said before the yes, with what to do about a folder it does not name.
 #[test]
 fn the_folders_looked_in_are_named_before_the_yes() {

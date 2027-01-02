@@ -2581,15 +2581,11 @@ fn update(dirs: &Dirs, check: bool, source: impl update::Source + Clone) -> anyh
     );
     looking();
     let trust = update::release_trust();
+    // Kept to the end: it holds the update lock from before the swap until the daemon runs the new
+    // release, so no uninstall comes between.
     let newer = update::newer(|| source.clone(), &trust, &current, version)?;
-    let installed = newer.unwrap_or_else(|| version.to_string());
-    if installed == version {
-        println!("brain {version} is the newest release.");
-    } else {
-        println!("brain {installed} installed over {version}.");
-        // Until the daemon runs the new release. An uninstall that came first has taken the
-        // install, and then nothing of it is written or started again.
-        let _held = update::hold(&current)?;
+    if let Some(installed) = &newer {
+        println!("brain {} installed over {version}.", installed.version);
         let new = current.join(update::exe_name());
         if plugin::any_written(dirs)
             && let Err(e) = run_new(&new, "plugin-refresh")
@@ -2618,6 +2614,8 @@ fn update(dirs: &Dirs, check: bool, source: impl update::Source + Clone) -> anyh
                 terminal(&format!("brain's daemon did not restart: {e:#}"))
             );
         }
+    } else {
+        println!("brain {version} is the newest release.");
     }
     Ok(())
 }

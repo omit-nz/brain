@@ -457,7 +457,27 @@ fn another_brains_codex_hooks_are_left() {
     assert!(!left.contains(&*s.exe().to_string_lossy()), "{left}");
 }
 
-/// With no `brain` server in Codex, the hooks are all that says another brain is there.
+/// A hook of this brain's that a person edited: double quotes round the path, or none.
+#[test]
+fn a_codex_hook_quoted_another_way_is_this_brains() {
+    for quote in ["\"", ""] {
+        let s = Installed::new();
+        let file = s.h.user.path().join(".codex/hooks.json");
+        let command = codex_hook(&s.exe()).replace('\'', quote);
+        put(&file, &hooks(&[&command]));
+        let out = s.uninstall("y\n");
+        assert!(out.status.success(), "{}", said(&out));
+        assert!(!file.exists(), "{command}: {}", said(&out));
+        assert!(
+            !said(&out).contains("Left the brain hooks"),
+            "{}",
+            said(&out)
+        );
+    }
+}
+
+/// With no `brain` server in Codex, the hooks are all that says another brain is there. A hook of
+/// the person's own beside them is no brain's, and stays.
 #[test]
 fn another_brains_codex_hooks_are_said_with_no_server_there() {
     let theirs = Path::new("/another/brain");
@@ -466,17 +486,17 @@ fn another_brains_codex_hooks_are_said_with_no_server_there() {
         put(&s.tools.path().join("codex.gone"), "");
         let file = s.h.user.path().join(".codex/hooks.json");
         let exe = if ours { s.exe() } else { theirs.to_path_buf() };
-        let text = format!(
-            "{{\"hooks\":{{\"UserPromptSubmit\":[{{\"hooks\":[{{\"type\":\"command\",\"command\":\"'{}' hook --door codex prompt || true\"}}]}}]}}}}",
-            exe.display()
-        );
+        let mine = "/mine hook";
+        let text = hooks(&[mine, &codex_hook(&exe)]);
         put(&file, &text);
         let out = s.uninstall("y\n");
         assert!(out.status.success(), "{}", said(&out));
         let line = format!("Left the brain hooks in {}", file.display());
         assert_eq!(said(&out).contains(&line), !ours, "{}", said(&out));
-        let left = fs::read_to_string(&file).ok();
-        assert_eq!(left, (!ours).then_some(text));
+        let read = |text: &str| serde_json::from_str::<serde_json::Value>(text).unwrap();
+        let left = fs::read_to_string(&file).unwrap();
+        let kept = if ours { hooks(&[mine]) } else { text };
+        assert_eq!(read(&left), read(&kept));
     }
 }
 
@@ -528,6 +548,71 @@ fn a_codex_hooks_file_brain_cannot_deal_with_is_not_done() {
         }
         assert_eq!(fs::read_to_string(&file).unwrap(), text);
         assert!(s.exe().exists());
+        // What is left of Codex waits for the hooks.
+        assert!(!s.calls("codex").contains("mcp remove"), "{}", said(&out));
+        let agents = fs::read_to_string(s.agents()).unwrap();
+        assert!(agents.contains("brain:begin"), "{}", said(&out));
+    }
+}
+
+/// Brain's own hooks wait for a word on the server.
+#[test]
+fn a_codex_that_cannot_say_what_its_server_runs_keeps_its_hooks() {
+    let s = Installed::new();
+    s.tool("codex", &s.exe(), "'mcp get') exit 2 ;;");
+    let file = s.h.user.path().join(".codex/hooks.json");
+    let text = hooks(&[&codex_hook(&s.exe())]);
+    put(&file, &text);
+    let out = s.uninstall("y\n");
+    assert_eq!(out.status.code(), Some(1), "{}", said(&out));
+    assert!(
+        said(&out).contains("mcp get brain failed"),
+        "{}",
+        said(&out)
+    );
+    assert_eq!(fs::read_to_string(&file).unwrap(), text);
+}
+
+/// A command a person is told to run works as it is typed, with a space in the program's path.
+#[test]
+fn a_program_with_a_space_in_its_path_is_quoted_in_what_to_run() {
+    let s = Installed::new();
+    let apps = s.h.user.path().join("my apps");
+    let codex = apps.join("ChatGPT.app/Contents/Resources/codex-cli/bin/codex");
+    s.tool("codex", &s.exe(), "'mcp remove') exit 3 ;;");
+    fs::create_dir_all(codex.parent().unwrap()).unwrap();
+    fs::rename(s.tools.path().join("codex"), &codex).unwrap();
+    let agy = apps.join("agy");
+    script(&agy, "exit 3");
+    let user = s.h.user.path();
+    let server = user.join(".gemini/config/mcp_config.json");
+    let plugin = user.join(".gemini/config/plugins/brain/hooks.json");
+    put(&plugin, &format!("[\"'{}' hook stop\"]", s.exe().display()));
+    for (file, way) in [
+        (
+            Some(&server),
+            format!("run `'{}' mcp remove brain`", agy.display()),
+        ),
+        (
+            None,
+            format!("run `'{}' plugin uninstall brain`", agy.display()),
+        ),
+    ] {
+        match file {
+            Some(file) => put(file, &servers(&s.exe())),
+            None => fs::remove_file(&server).unwrap(),
+        }
+        let out = s
+            .command("empty")
+            .env("BRAIN_APPLICATIONS", &apps)
+            .env("BRAIN_AGY", &agy)
+            .write_stdin("y\n")
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1), "{}", said(&out));
+        assert!(said(&out).contains(&way), "{way}: {}", said(&out));
+        let way = format!("run `'{}' mcp remove brain`", codex.display());
+        assert!(said(&out).contains(&way), "{way}: {}", said(&out));
     }
 }
 
@@ -711,6 +796,7 @@ fn a_link_that_cannot_go_leaves_the_path_line_for_the_next_run() {
     assert!(said(&out).contains(&way), "{}", said(&out));
     assert!(!said(&out).contains("other programs"), "{}", said(&out));
     assert!(fs::read_to_string(s.profile()).unwrap().contains(PATH_LINE));
+    assert!(s.exe().exists(), "{}", said(&out));
     let again = s.uninstall("y\n");
     assert!(again.status.success(), "{}", said(&again));
     assert_eq!(fs::read_to_string(s.profile()).unwrap(), "a=1\nb=2");

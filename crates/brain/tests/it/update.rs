@@ -208,7 +208,7 @@ fn install_and_update_with(
         &current,
         "0.1.0",
     );
-    (root, r)
+    (root, r.map(|installed| installed.version))
 }
 
 fn installed(root: &Path) -> (String, String) {
@@ -389,7 +389,7 @@ fn an_update_installs_what_check_names() {
     let named = update::check(source(), "0.2.8").unwrap().unwrap();
     assert_eq!(named, "0.2.10");
     let done = update::newer(source, &trusting(&[public(&key(1))]), &current, "0.2.8").unwrap();
-    assert_eq!(done, Some(named));
+    assert_eq!(done.map(|installed| installed.version), Some(named));
     assert_eq!(installed(root.path()).0, "binary 0.2.10");
 }
 
@@ -557,7 +557,7 @@ fn update_picks_the_host_archive_among_every_asset() {
         &current,
         "0.1.0",
     );
-    assert_eq!(r.unwrap(), NEW);
+    assert_eq!(r.unwrap().version, NEW);
     assert_eq!(
         installed(root.path()),
         (format!("binary {NEW}"), format!("runtime {NEW}"))
@@ -699,7 +699,7 @@ fn an_update_waits_for_one_already_running() {
             &target,
             "0.1.0",
         );
-        let _ = tx.send(r.map_err(|e| e.to_string()));
+        let _ = tx.send(r.map(|i| i.version).map_err(|e| e.to_string()));
     });
     assert!(
         rx.recv_timeout(std::time::Duration::from_secs(2)).is_err(),
@@ -724,7 +724,7 @@ fn waiting_update_child() {
         "0.1.0",
     );
     let (name, text) = match done {
-        Ok(version) => ("installed", version),
+        Ok(installed) => ("installed", installed.version),
         Err(e) => ("refused", e.to_string()),
     };
     fs::write(folder("BRAIN_TEST_RELEASES").join(name), text).unwrap();
@@ -1118,6 +1118,85 @@ fn brain_update_says_what_it_is_waiting_for() {
     assert!(done.status.success());
     let out = said(&done.stdout);
     assert!(out.starts_with("brain 99.0.0 installed over "), "{out}");
+}
+
+/// An uninstall that came between the swap and what follows it, and failed part way, had its plugins
+/// and its daemon put back. Each thing the update does after the swap is held up here in turn: its
+/// first line by an output nobody reads, and the new release's work by a file it waits for.
+#[cfg(unix)]
+#[test]
+fn an_update_holds_its_lock_from_the_swap_to_its_end() {
+    use std::os::unix::net::UnixStream;
+    use std::time::{Duration, Instant};
+
+    let h = super::Home::new();
+    h.init();
+    let current = PathBuf::from(h.run(&["install-dir"]).trim_end());
+    fs::create_dir_all(current.join("lib")).unwrap();
+    let exe = current.join(update::exe_name());
+    fs::write(&exe, "binary old").unwrap();
+    // A plugin to refresh, which the new release is run for.
+    fs::create_dir_all(h.home.path().join("data/claude-plugin")).unwrap();
+    let steps = tempfile::tempdir().unwrap();
+    let (asked, go) = (steps.path().join("asked"), steps.path().join("go"));
+    let release = format!(
+        "#!/bin/sh\n[ \"$1\" = plugin-refresh ] || exit 1\n: > '{}'\n{}\n",
+        asked.display(),
+        crate::until_there(&go)
+    );
+    let releases = tempfile::tempdir().unwrap();
+    archive_holding(releases.path(), "99.0.0", &[key(7)], &release);
+    let hex: String = public(&key(7)).iter().map(|b| format!("{b:02x}")).collect();
+
+    let (mut full, mut read) = UnixStream::pair().unwrap();
+    full.set_nonblocking(true).unwrap();
+    for size in [4096, 1] {
+        while full.write(&vec![b' '; size]).is_ok() {}
+    }
+    full.set_nonblocking(false).unwrap();
+    let mut child = h
+        .command()
+        .env("BRAIN_TEST_RELEASE_KEY", &hex)
+        .env("BRAIN_LAUNCHCTL", "no-launchctl")
+        .args(["update", "--from-dir"])
+        .arg(releases.path())
+        .stdout(std::os::fd::OwnedFd::from(full))
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let wait = |child: &mut std::process::Child, done: &dyn Fn() -> bool| {
+        let started = Instant::now();
+        while !done() {
+            assert!(child.try_wait().unwrap().is_none(), "the update ended");
+            assert!(started.elapsed() < Duration::from_secs(60), "it never came");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    let held = || brain_platform::fs::Lock::is_held(&current.with_file_name("update.lock"));
+    wait(&mut child, &|| {
+        fs::read_to_string(&exe).is_ok_and(|text| text == release)
+    });
+    // The swap is made and its line cannot be written yet: time enough to let go, if it does.
+    let started = Instant::now();
+    let mut kept = true;
+    while kept && started.elapsed() < Duration::from_secs(2) {
+        kept = held();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let reader = std::thread::spawn(move || {
+        let mut said = String::new();
+        read.read_to_string(&mut said).unwrap();
+        said
+    });
+    wait(&mut child, &|| asked.exists());
+    let kept_on = held();
+    fs::write(&go, "").unwrap();
+    assert!(child.wait().unwrap().success());
+    let said = reader.join().unwrap();
+    assert!(said.contains("brain 99.0.0 installed over "), "{said}");
+    assert!(kept, "the lock was let go after the swap");
+    assert!(kept_on, "the lock was let go before the plugins");
+    assert!(!held());
 }
 
 /// A build that can check nothing says so before it asks anyone anything.

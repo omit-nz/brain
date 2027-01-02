@@ -9,9 +9,10 @@ fn uninstall_points_to_the_written_steps() {
     assert!(String::from_utf8_lossy(&out.stderr).contains("docs/install.md"));
 }
 
-/// Every Unix runs these, against stubs. Only a Mac has the `lsof` brain asks for its daemons, so
-/// what ends one is tested there alone.
-#[cfg(unix)]
+/// A debug build on every Unix runs these, against stubs: a release build reads no stand-in for the
+/// terminal or the keychain. Only a Mac has the `lsof` brain asks for its daemons, so what ends one
+/// is tested there alone.
+#[cfg(all(unix, debug_assertions))]
 mod stubs {
     use std::fs;
     use std::os::unix::fs::{PermissionsExt, symlink};
@@ -222,6 +223,18 @@ mod stubs {
         fs::write(path, text).unwrap();
     }
 
+    /// A hook command of Codex's that runs `exe`, as brain writes it.
+    fn codex_hook(exe: &Path) -> String {
+        format!("'{}' hook --door codex prompt || true", exe.display())
+    }
+
+    /// A `hooks.json` that runs `commands` at a prompt.
+    fn hooks(commands: &[&str]) -> String {
+        let entry = |command: &&str| serde_json::json!({"hooks": [{"type": "command", "command": command}]});
+        let all: Vec<_> = commands.iter().map(entry).collect();
+        serde_json::json!({"hooks": {"UserPromptSubmit": all}}).to_string()
+    }
+
     fn said(out: &Output) -> String {
         format!(
             "{}{}",
@@ -369,6 +382,32 @@ mod stubs {
                     .unwrap()
                     .contains("brain:begin")
             );
+        }
+    }
+
+    /// Without its block in AGENTS.md, the hooks or the server's own entry say brain is connected.
+    /// Nothing goes, since the server cannot.
+    #[test]
+    fn codex_missing_with_hooks_or_a_server_and_no_block_takes_nothing() {
+        for rel in ["hooks.json", "config.toml"] {
+            let s = Installed::new();
+            fs::remove_file(s.tools.path().join("codex")).unwrap();
+            fs::remove_file(s.agents()).unwrap();
+            let file = s.h.user.path().join(".codex").join(rel);
+            let text = match rel {
+                // Through the link, so that only the hook itself says whose it is.
+                "hooks.json" => hooks(&[&codex_hook(&s.link())]),
+                _ => format!("[mcp_servers.brain]\ncommand = \"{}\"\n", s.exe().display()),
+            };
+            put(&file, &text);
+            for _ in 0..2 {
+                let out = s.uninstall("y\n");
+                assert_eq!(out.status.code(), Some(1), "{rel}: {}", said(&out));
+                let way = "Not done: Codex: codex is not on PATH; put it there";
+                assert!(said(&out).contains(way), "{rel}: {}", said(&out));
+                assert_eq!(fs::read_to_string(&file).unwrap(), text, "{rel}");
+                assert!(s.exe().exists(), "{rel}: {}", said(&out));
+            }
         }
     }
 

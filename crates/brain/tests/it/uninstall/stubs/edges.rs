@@ -334,6 +334,24 @@ fn a_linked_plugin_folder_is_only_unlinked() {
     assert!(real.join(".claude-plugin/marketplace.json").exists());
 }
 
+/// A link whose folder is gone is still there to take away.
+#[test]
+fn a_linked_plugin_folder_that_leads_nowhere_goes() {
+    let s = Installed::new();
+    fs::remove_dir_all(s.data("claude-plugin")).unwrap();
+    symlink(s.h.user.path().join("gone"), s.data("claude-plugin")).unwrap();
+    let out = s.uninstall("y\n");
+    assert!(out.status.success(), "{}", said(&out));
+    assert!(
+        s.data("claude-plugin").symlink_metadata().is_err(),
+        "{}",
+        said(&out)
+    );
+    // Claude Code still lists the plugin from there.
+    let claude = s.calls("claude");
+    assert!(claude.contains("marketplace remove brain\n"), "{claude}");
+}
+
 #[test]
 fn a_link_inside_the_plugin_folder_is_not_followed() {
     let s = Installed::new();

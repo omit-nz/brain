@@ -34,7 +34,11 @@
 //!
 //! After a step that fails the others still run, but for these, which the next run does:
 //! - a login item that stays keeps its daemon, which it would only start again;
-//! - what is left of one tool, in one folder of it, waits once a step of its own has failed there;
+//! - what is left of one tool, in one folder of it, waits once a step of its own has failed there:
+//!   of Codex the hooks, the server and the block, in that order, and none of them goes where there
+//!   is no Codex to ask about the server;
+//! - brain's `claude-plugin` folder, which every Claude Code folder reads, waits once any of those
+//!   has failed;
 //! - while a step before the keys has failed, brain is still in use, so the keys, `brain-meet`, the
 //!   link and the PATH lines stay;
 //! - a link that cannot go keeps the PATH lines, which stay while `~/.local/bin` holds anything;
@@ -90,7 +94,7 @@ pub fn run(dirs: &Dirs) -> anyhow::Result<()> {
     );
     let home = std::env::home_dir().context("no home folder")?;
     let config = Config::find(dirs);
-    let (claudes, codexes) = (places::claude(dirs, &home)?, places::codex(dirs, &home)?);
+    let [claudes, codexes] = places::all(dirs, &home)?;
     say(&plan(
         dirs,
         config.as_ref().ok().and_then(Option::as_ref),
@@ -125,7 +129,6 @@ pub fn run(dirs: &Dirs) -> anyhow::Result<()> {
         }
         step(unreachable(dirs));
         step(claude(dirs, &claudes));
-        step(each(&codexes, |at| tools::codex_hooks(dirs, at)));
         step(each(&codexes, |at| codex(dirs, &home, &codexes, at)));
         step(tools::gemini(dirs, &home));
         step(tools::antigravity(dirs, &home))
@@ -168,7 +171,7 @@ fn not_done(e: &anyhow::Error) {
 
 /// `take_out` for each of `places`, whatever became of the others. Every failure but the last is
 /// said here.
-fn each(places: &[Place], take_out: impl Fn(&Place) -> anyhow::Result<()>) -> anyhow::Result<()> {
+fn each<T>(places: &[T], take_out: impl Fn(&T) -> anyhow::Result<()>) -> anyhow::Result<()> {
     let mut failed = Ok(());
     for place in places {
         if let Err(e) = take_out(place)
@@ -200,7 +203,10 @@ fn plan(
         let all: Vec<_> = folders.map(|folder| folder.display().to_string()).collect();
         all.join(", ")
     };
-    let folders = |places: &[Place]| list(&mut places.iter().map(|place| &place.folder));
+    let folders = |places: &[Place]| {
+        let once = places::by_folder(places);
+        list(&mut once.iter().map(|same| &same[0].folder))
+    };
     let copies = match copies {
         [] => String::new(),
         copies => format!(
@@ -473,30 +479,43 @@ fn names(said: &str, folder: &Path) -> bool {
     })
 }
 
+/// Whether brain's plugin for Claude Code is there, or a link in its place, which may lead nowhere.
+fn plugin_there(dirs: &Dirs) -> bool {
+    plugin::written(dirs) || is_link(&plugin::shared_folder(dirs))
+}
+
 /// Every folder first, and the plugin's own files once none of them reads those any more.
 fn claude(dirs: &Dirs, places: &[Place]) -> anyhow::Result<()> {
     let folder = plugin::shared_folder(dirs);
-    each(places, |at| claude_in(dirs, &folder, at))?;
-    if !plugin::written(dirs) {
+    each(&places::by_folder(places), |same| {
+        for at in same {
+            if !claude_server(dirs, &folder, at)? {
+                return Ok(());
+            }
+        }
+        // One set of plugins however Claude Code is told of the folder, so it is asked once.
+        claude_plugin(dirs, &folder, same[0])
+    })?;
+    if !plugin_there(dirs) {
         return Ok(());
     }
     unwritten(&folder, plugin::unwrite).context("Claude Code")
 }
 
-/// The MCP server, then the plugin and its marketplace when that is this brain's own folder.
-/// Each piece of advice sits on the call it is for, so none is given before brain has looked.
-fn claude_in(dirs: &Dirs, folder: &Path, at: &Place) -> anyhow::Result<()> {
+/// Takes the MCP server out, and says whether there is a Claude Code to ask for more. Each piece
+/// of advice sits on the call it is for, so none is given before brain has looked.
+fn claude_server(dirs: &Dirs, folder: &Path, at: &Place) -> anyhow::Result<bool> {
     let (name, typed) = (at.of("Claude Code"), at.typed("claude"));
     match server("claude", dirs, at)? {
         Server::NoTool => {
             anyhow::ensure!(
-                !plugin::written(dirs),
+                !plugin_there(dirs),
                 "{name}: claude is not on PATH; put it there and run this again, \
                  or, if you have removed Claude Code, delete {}",
                 folder.display()
             );
             unchecked(dirs, &name, "claude");
-            return Ok(());
+            return Ok(false);
         }
         Server::Ours => {
             worked(
@@ -515,9 +534,15 @@ fn claude_in(dirs: &Dirs, folder: &Path, at: &Place) -> anyhow::Result<()> {
         )),
         Server::Absent => {}
     }
-    if !plugin::written(dirs) {
+    Ok(true)
+}
+
+/// Takes the plugin and its marketplace out when that is this brain's own folder.
+fn claude_plugin(dirs: &Dirs, folder: &Path, at: &Place) -> anyhow::Result<()> {
+    if !plugin_there(dirs) {
         return Ok(());
     }
+    let (name, typed) = (at.of("Claude Code"), at.typed("claude"));
     // A list that names the folder in a way brain cannot read is not one without it.
     let listed = || -> anyhow::Result<bool> {
         let said =
@@ -622,12 +647,37 @@ fn block_in_use(
         })
 }
 
-/// The MCP server and the block in AGENTS.md, both left when the server is another brain's.
+/// The hooks, the MCP server and the block in AGENTS.md, in that order, so that what fails leaves
+/// what comes after it. The server is asked about first, before anything goes: with no Codex to
+/// take it out, all three stay. The server and the block are left when it is another brain's.
 fn codex(dirs: &Dirs, home: &Path, places: &[Place], at: &Place) -> anyhow::Result<()> {
     let program = connect::codex_program();
     let program = &*program.to_string_lossy();
     let (name, typed, folder) = (at.of("Codex"), at.typed(program), at.folder.display());
-    match server(program, dirs, at)? {
+    let whose = server(program, dirs, at)?;
+    if whose == Server::NoTool {
+        let exe = installed(dirs);
+        let connected = || -> anyhow::Result<bool> {
+            Ok(codex_agents::connected(&at.folder)?
+                || connect::has_codex_hooks(&at.folder, Some(&exe))?
+                || places::codex_names_install(&at.folder, dirs))
+        };
+        // What is there is all that says the server may be too, so none of it goes alone.
+        anyhow::ensure!(
+            !connected().with_context(|| format!(
+                "{name}: codex is not on PATH, and brain could not check AGENTS.md and hooks.json \
+                 in {folder}; look at them, then run this again"
+            ))?,
+            "{name}: codex is not on PATH; put it there and run this again, or, if you have \
+             removed Codex, take brain's block out of AGENTS.md in {folder}, and what runs this \
+             brain, {}, out of hooks.json and config.toml there",
+            exe.display()
+        );
+        unchecked(dirs, &name, "codex");
+    }
+    tools::codex_hooks(dirs, at)?;
+    match whose {
+        Server::NoTool => return Ok(()),
         Server::Theirs => {
             say(&format!(
                 "Left {name}'s brain server: it runs another program."
@@ -645,19 +695,6 @@ fn codex(dirs: &Dirs, home: &Path, places: &[Place], at: &Place) -> anyhow::Resu
                 )
             })?;
             say(&format!("Removed brain's MCP server from {name}."));
-        }
-        // The block stays: it is all that says the server may still be there.
-        Server::NoTool => {
-            anyhow::ensure!(
-                !codex_agents::connected(&at.folder).with_context(|| format!(
-                    "{name}: codex is not on PATH, and brain could not check AGENTS.md in \
-                     {folder}; look at it, then run this again"
-                ))?,
-                "{name}: codex is not on PATH; put it there and run this again, \
-                 or, if you have removed Codex, take brain's block out of AGENTS.md in {folder}"
-            );
-            unchecked(dirs, &name, "codex");
-            return Ok(());
         }
         Server::Absent => {}
     }

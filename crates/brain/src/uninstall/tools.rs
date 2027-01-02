@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Context;
 use brain_platform::dirs::Dirs;
+use brain_platform::process::shell_word;
 use serde_json::Value;
 
 use super::places::Place;
@@ -15,6 +16,7 @@ use super::{Server, found, installed, say, unwritten, worked};
 use crate::setup::resolved;
 use crate::{connect, plugin};
 
+/// Takes this brain's hooks out of `hooks.json`, and says which brain hooks stay there.
 pub(super) fn codex_hooks(dirs: &Dirs, at: &Place) -> anyhow::Result<()> {
     let exe = installed(dirs);
     let by_hand = || {
@@ -28,9 +30,10 @@ pub(super) fn codex_hooks(dirs: &Dirs, at: &Place) -> anyhow::Result<()> {
         say(&format!("Removed brain's hooks from {}.", at.of("Codex")));
     }
     // Codex may have no `brain` server to say that another brain is there.
-    if connect::has_codex_hooks(&at.folder).with_context(by_hand)? {
+    if connect::has_codex_hooks(&at.folder, None).with_context(by_hand)? {
         say(&format!(
-            "Left the brain hooks in {}: they name another program than this brain, {}.",
+            "Left the brain hooks in {}: as far as brain can tell, they run another program than \
+             this brain, {}. If one of them runs it, take that one out.",
             at.folder.join("hooks.json").display(),
             exe.display()
         ));
@@ -123,8 +126,9 @@ fn take_out(
         Server::Ours => {
             worked(program, args, None).with_context(|| {
                 format!(
-                    "{name}; run `{program} {}`, or, if you have removed {name}, \
+                    "{name}; run `{} {}`, or, if you have removed {name}, \
                      take `brain` out of mcpServers in {}",
+                    shell_word(program),
                     args.join(" "),
                     file.display()
                 )
@@ -184,8 +188,9 @@ pub(super) fn antigravity(dirs: &Dirs, home: &Path) -> anyhow::Result<()> {
         Some(true) => {
             worked(agy, &["plugin", "uninstall", "brain"], None).with_context(|| {
                 format!(
-                    "Antigravity; run `{agy} plugin uninstall brain`, or, if you have removed \
+                    "Antigravity; run `{} plugin uninstall brain`, or, if you have removed \
                      Antigravity, delete {}",
+                    shell_word(agy),
                     plugin::agy_installed(home).display()
                 )
             })?;

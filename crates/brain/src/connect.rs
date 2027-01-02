@@ -614,21 +614,48 @@ pub(crate) fn remove_codex_hooks(home: &Path, exe: Option<&Path>) -> anyhow::Res
     Ok(true)
 }
 
-/// Whether the `hooks.json` in Codex's folder `home` holds brain's hooks, whichever brain they run.
-pub(crate) fn has_codex_hooks(home: &Path) -> anyhow::Result<bool> {
+/// Whether the `hooks.json` in Codex's folder `home` holds brain's hooks, whichever brain they run,
+/// or with `exe` any that run it.
+pub(crate) fn has_codex_hooks(home: &Path, exe: Option<&Path>) -> anyhow::Result<bool> {
     match std::fs::read_to_string(home.join("hooks.json")) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        text => Ok(unmerge_codex_hooks(&text?, None)?.is_some()),
+        text => Ok(unmerge_codex_hooks(&text?, exe)?.is_some()),
     }
 }
 
-/// Whether the hook command `found` runs `exe`, which brain writes into it in single quotes. A
-/// person may have put a quoted word of their own before it.
+/// Whether the hook command `found` runs `exe`. brain writes it in single quotes; a person who
+/// edits it may use double ones or none, and may put a quoted word of their own before it.
 pub(crate) fn runs(found: &str, exe: &Path) -> bool {
-    let program = found
-        .split_once("' hook ")
-        .and_then(|(before, _)| before.rsplit_once('\''));
-    program.is_some_and(|(_, program)| resolved(Path::new(program)) == resolved(exe))
+    found.match_indices(" hook ").any(|(at, _)| {
+        last_word(&found[..at])
+            .is_some_and(|program| resolved(Path::new(&program)) == resolved(exe))
+    })
+}
+
+/// The last word of `text` as a POSIX shell reads it; `None` where a quote is left open.
+fn last_word(text: &str) -> Option<String> {
+    let (mut word, mut ended) = (String::new(), false);
+    let mut quote = None;
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if quote.is_none() && c.is_whitespace() {
+            ended = true;
+            continue;
+        }
+        if std::mem::take(&mut ended) {
+            word.clear();
+        }
+        match (quote, c) {
+            (Some(open), c) if c == open => quote = None,
+            (None, '\'' | '"') => quote = Some(c),
+            (None, '\\') => word.extend(chars.next()),
+            (Some('"'), '\\') if matches!(chars.peek(), Some('"' | '\\' | '$' | '`')) => {
+                word.extend(chars.next());
+            }
+            _ => word.push(c),
+        }
+    }
+    quote.is_none().then_some(word)
 }
 
 /// Whether `found` runs brain's `hook` for the same point as `ours`, brain being a program named
@@ -1409,7 +1436,31 @@ fn claude(command: &mut Command) -> anyhow::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{hook_command, is_brains, merge_codex_hooks, unmerge_codex_hooks};
+    use super::{hook_command, is_brains, merge_codex_hooks, runs, unmerge_codex_hooks};
+
+    #[test]
+    fn a_hook_runs_brain_however_its_path_is_quoted() {
+        let exe = std::path::Path::new("/a b/brain");
+        for ours in [
+            "'/a b/brain' hook --door codex prompt || true",
+            "\"/a b/brain\" hook --door codex prompt",
+            r"/a\ b/brain hook --door codex prompt",
+            r#"/"a b"/brain hook --door codex prompt"#,
+            "MINE='x hook y' \"/a b/brain\" hook prompt",
+        ] {
+            assert!(runs(ours, exe), "{ours}");
+        }
+        for theirs in [
+            "'/another/brain' hook --door codex prompt",
+            "\"/another/brain\" hook --door codex prompt",
+            "/a b/brain hook --door codex prompt",
+            "'/a b/brain' mine hook prompt",
+            "'/a b/brain hook prompt",
+            "brain hook prompt",
+        ] {
+            assert!(!runs(theirs, exe), "{theirs}");
+        }
+    }
 
     #[test]
     fn removing_takes_brains_hooks_whichever_caller_they_carry() {

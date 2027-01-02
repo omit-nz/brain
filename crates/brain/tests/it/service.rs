@@ -46,7 +46,7 @@ impl Stub {
     }
 
     /// Has `print` say, as the real one does, the login item's file and the program it runs.
-    #[cfg(unix)]
+    #[cfg(all(unix, debug_assertions))]
     pub(crate) fn loads(&self, file: &Path, program: &Path) {
         let (file, program) = (file.display(), program.display());
         let text = format!("\tpath = {file}\n\tprogram = {program}\n");

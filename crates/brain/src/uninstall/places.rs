@@ -8,10 +8,11 @@ use std::process::Command;
 use std::time::Duration;
 
 use anyhow::Context;
+use brain_index::callers::CallerRow;
 use brain_index::store::{Store, Updating};
 use brain_note::floor::floors_enabled;
 use brain_platform::dirs::Dirs;
-use brain_platform::process::posix_word;
+use brain_platform::process::{posix_word, shell_word};
 
 use super::say;
 use crate::plugin;
@@ -54,19 +55,33 @@ impl Place {
 
     /// `program` as a person types it so that it sees this folder.
     pub fn typed(&self, program: &str) -> String {
+        let program = shell_word(program);
         if self.named {
             let folder = posix_word(&self.folder.to_string_lossy());
             format!("{}={folder} {program}", self.variable)
         } else if set(self.variable).is_some() {
             format!("env -u {} {program}", self.variable)
         } else {
-            program.to_string()
+            program
         }
     }
 
     fn is(&self, folder: &Path) -> bool {
         resolved(&self.folder) == resolved(folder)
     }
+}
+
+/// `places` by folder: Claude Code keeps two sets of servers and one of plugins for its default
+/// one, so that can be there twice.
+pub(super) fn by_folder(places: &[Place]) -> Vec<Vec<&Place>> {
+    let mut folders: Vec<Vec<&Place>> = Vec::new();
+    for place in places {
+        match folders.iter_mut().find(|same| same[0].is(&place.folder)) {
+            Some(same) => same.push(place),
+            None => folders.push(vec![place]),
+        }
+    }
+    folders
 }
 
 /// What `variable` says in this shell.
@@ -83,9 +98,16 @@ fn given(variable: &str) -> anyhow::Result<Option<PathBuf>> {
         .with_context(|| format!("{variable} names no folder brain can find; give it in full"))
 }
 
+/// Claude Code's folders, then Codex's.
+pub(super) fn all(dirs: &Dirs, home: &Path) -> anyhow::Result<[Vec<Place>; 2]> {
+    // Read once for both: a store that cannot be read is waited for, and said.
+    let pinned = pinned(dirs);
+    Ok([claude(dirs, home, &pinned)?, codex(dirs, home, &pinned)?])
+}
+
 /// The one this shell names, the default, those brain has on record, and those beside the default
 /// that name this install.
-pub(super) fn claude(dirs: &Dirs, home: &Path) -> anyhow::Result<Vec<Place>> {
+fn claude(dirs: &Dirs, home: &Path, pinned: &[CallerRow]) -> anyhow::Result<Vec<Place>> {
     let place = |folder, named| Place {
         folder,
         variable: CLAUDE,
@@ -100,7 +122,7 @@ pub(super) fn claude(dirs: &Dirs, home: &Path) -> anyhow::Result<Vec<Place>> {
     }
     places.extend(given.map(|folder| place(folder, true)));
     for folder in
-        on_record(dirs, "claude-code")
+        on_record(pinned, "claude-code")
             .into_iter()
             .chain(beside(&default, &CLAUDE_KEPT, dirs))
     {
@@ -118,7 +140,7 @@ pub(super) fn claude(dirs: &Dirs, home: &Path) -> anyhow::Result<Vec<Place>> {
 }
 
 /// As `claude`, for Codex, which takes its default folder for the same one however it is told.
-pub(super) fn codex(dirs: &Dirs, home: &Path) -> anyhow::Result<Vec<Place>> {
+fn codex(dirs: &Dirs, home: &Path, pinned: &[CallerRow]) -> anyhow::Result<Vec<Place>> {
     let place = |folder, named| Place {
         folder,
         variable: CODEX,
@@ -132,7 +154,7 @@ pub(super) fn codex(dirs: &Dirs, home: &Path) -> anyhow::Result<Vec<Place>> {
     }
     for folder in given
         .into_iter()
-        .chain(on_record(dirs, "codex"))
+        .chain(on_record(pinned, "codex"))
         .chain(beside(&default, &CODEX_KEPT, dirs))
     {
         if !places.iter().any(|p| p.is(&folder)) {
@@ -192,14 +214,13 @@ pub(super) fn sharing_agents(
     found
 }
 
-/// The folders that are still there of the callers `brain connect` pinned. A revoked one counts:
-/// revoking takes nothing out of the tool.
-fn on_record(dirs: &Dirs, tool: &str) -> Vec<PathBuf> {
+/// The callers `brain connect` pinned.
+fn pinned(dirs: &Dirs) -> Vec<CallerRow> {
     // While floors are off no caller was ever pinned.
     if !floors_enabled() {
         return Vec::new();
     }
-    let rows = Store::open_current(&dirs.data, Duration::from_secs(5))
+    Store::open_current(&dirs.data, Duration::from_secs(5))
         .and_then(|store| store.callers())
         .unwrap_or_else(|e| {
             if !e.is::<Updating>() {
@@ -208,10 +229,16 @@ fn on_record(dirs: &Dirs, tool: &str) -> Vec<PathBuf> {
                 ));
             }
             Vec::new()
-        });
-    rows.into_iter()
+        })
+}
+
+/// The folders that are still there of the callers in `pinned`. A revoked one counts: revoking
+/// takes nothing out of the tool.
+fn on_record(pinned: &[CallerRow], tool: &str) -> Vec<PathBuf> {
+    pinned
+        .iter()
         .filter(|row| row.tool == tool)
-        .filter_map(|row| row.config_dir.map(PathBuf::from))
+        .filter_map(|row| row.config_dir.as_ref().map(PathBuf::from))
         .filter(|folder| folder.is_dir())
         .collect()
 }
@@ -262,6 +289,11 @@ fn is_copy(more: &str) -> bool {
                         "bak" | "backup" | "backups" | "old" | "orig" | "copy" | "saved"
                     )
             })
+}
+
+/// Whether a file of Codex's in `folder` names this install.
+pub(super) fn codex_names_install(folder: &Path, dirs: &Dirs) -> bool {
+    names_install(folder, &CODEX_KEPT, dirs)
 }
 
 /// Whether one of the `kept` files in `folder` names this install.
