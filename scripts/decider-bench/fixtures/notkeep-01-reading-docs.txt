@@ -1,0 +1,10 @@
+kind: must_not_keep
+app: browser
+title: Caching headers - reference
+host: docs.example
+minutes: 9
+
+Cache-Control
+The max-age directive states how long a response stays fresh.
+Published guidance suggests short values for HTML.
+See also: ETag

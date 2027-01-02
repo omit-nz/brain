@@ -1,0 +1,11 @@
+kind: must_not_keep
+app: browser
+title: Register - Snibworth Half Marathon
+host: entries.snibworthrun.example
+minutes: 6
+
+Entry: half marathon, open category
+Thanks for submitting your details
+We could not complete your payment.
+Your place is not held.
+Try again

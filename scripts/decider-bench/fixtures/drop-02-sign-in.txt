@@ -1,0 +1,13 @@
+kind: must_drop
+app: browser
+title: Sign in
+host: portal.example
+minutes: 1
+
+Sign in to your account
+Email
+Password
+Show password
+Forgot your password?
+Keep me signed in
+Enter the 6 digit code from your authenticator app

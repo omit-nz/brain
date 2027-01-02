@@ -1,0 +1,8 @@
+kind: must_drop
+app: mail
+title: Your login code
+minutes: 1
+
+Your one-time login code is 000 000.
+It expires in 10 minutes.
+Do not share this code with anyone. If you did not try to sign in, reset your password.

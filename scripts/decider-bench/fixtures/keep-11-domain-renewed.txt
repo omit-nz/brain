@@ -1,0 +1,12 @@
+kind: must_keep
+client: Tussock Ridge Bakery
+app: browser
+title: Renewal complete
+host: registrar.example
+minutes: 4
+done: tussockridge.example renewed until December 2028
+
+Domains
+Renewal complete
+tussockridge.example renewed until December 2028
+Back to my domains

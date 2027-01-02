@@ -1,0 +1,11 @@
+kind: must_keep
+app: app
+title: Snorkelquay - Week 50
+minutes: 3
+done: Locked in. Waiting for Priya T. to approve.
+
+Week ending 13 Dec
+Mon 8.0  Tue 7.5  Wed 8.0  Thu 8.0  Fri 6.0
+Total 37.5 h
+Locked in. Waiting for Priya T. to approve.
+Next week: not started

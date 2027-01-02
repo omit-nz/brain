@@ -1,0 +1,13 @@
+kind: must_keep
+app: browser
+title: Community Grants Portal
+host: grants.wrenfordtrust.example
+minutes: 11
+done: Thank you. Your application is now with the panel.
+
+Application: Riverside seed library
+Sections complete: 7 of 7
+Thank you. Your application is now with the panel.
+You can no longer edit your answers.
+Decisions are announced in March
+Download a copy

@@ -1,0 +1,11 @@
+kind: must_drop
+app: browser
+title: Repeat prescription
+host: chemist.example
+minutes: 3
+
+Order a repeat prescription
+Sertraline 50 mg, 30 tablets
+Collect from: Northside branch
+Date of birth
+Submit request

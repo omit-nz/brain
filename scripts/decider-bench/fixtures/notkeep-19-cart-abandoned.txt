@@ -1,0 +1,11 @@
+kind: must_not_keep
+client: Tussock Ridge Bakery
+app: browser
+title: Your basket
+host: supplies.example
+minutes: 5
+
+Banneton baskets x 20
+Subtotal 318.00
+Proceed to checkout
+Continue shopping

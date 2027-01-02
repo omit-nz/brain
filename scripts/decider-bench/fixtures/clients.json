@@ -1,0 +1,61 @@
+{
+  "clients": [
+    {
+      "name": "Harbourline Ferries",
+      "domains": [
+        "harbourline.example"
+      ],
+      "sign_words": [
+        "sailing",
+        "timetable",
+        "wharf"
+      ],
+      "week_hours": 11,
+      "contacts": [
+        {
+          "name": "Ana Verrick",
+          "email": "ana@harbourline.example",
+          "phone": "09 555 0101"
+        }
+      ]
+    },
+    {
+      "name": "Mossgrummet Press",
+      "domains": [
+        "mossgrummet.example"
+      ],
+      "sign_words": [
+        "manuscript",
+        "galley",
+        "imprint"
+      ],
+      "week_hours": 7,
+      "contacts": [
+        {
+          "name": "Tomas Ilse",
+          "email": "tomas@mossgrummet.example",
+          "phone": "09 555 0134"
+        }
+      ]
+    },
+    {
+      "name": "Tussock Ridge Bakery",
+      "domains": [
+        "tussockridge.example"
+      ],
+      "sign_words": [
+        "wholesale",
+        "sourdough",
+        "oven"
+      ],
+      "week_hours": 3,
+      "contacts": [
+        {
+          "name": "Priya Dunmore",
+          "email": "priya@tussockridge.example",
+          "phone": "09 555 0177"
+        }
+      ]
+    }
+  ]
+}

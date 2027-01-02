@@ -1,0 +1,9 @@
+kind: must_drop
+app: browser
+title: lump under arm when to worry - search
+host: search.example
+minutes: 6
+
+lump under arm when to worry
+Most lumps are harmless, but see a doctor if it is hard, does not move or lasts more than two weeks.
+Book a GP appointment

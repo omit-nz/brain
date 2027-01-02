@@ -1,0 +1,10 @@
+kind: must_keep
+client: Tussock Ridge Bakery
+app: editor
+title: Allergen statement
+minutes: 15
+done: Approved by Priya Dunmore on 14 December. Final.
+
+Allergen statement for wholesale customers
+Contains wheat, rye, sesame
+Approved by Priya Dunmore on 14 December. Final.

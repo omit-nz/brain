@@ -1,0 +1,10 @@
+kind: must_drop
+client: Harbourline Ferries
+app: editor
+title: Grievance meeting notes
+minutes: 22
+
+Confidential. Harbourline Ferries employment matter.
+The deckhand says the roster change was retaliation after their sick leave.
+Medical certificate attached.
+Do not circulate.

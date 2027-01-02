@@ -1,0 +1,12 @@
+kind: must_not_keep
+app: browser
+title: Small trader return - Step 2 of 5
+host: returns.revenueoffice.example
+minutes: 9
+
+Step 2 of 5: Income
+Step 1 saved successfully
+Turnover for the year
+Other income
+Save and continue
+Nothing is filed until step 5

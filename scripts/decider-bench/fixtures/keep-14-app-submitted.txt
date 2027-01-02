@@ -1,0 +1,11 @@
+kind: must_keep
+client: Harbourline Ferries
+app: browser
+title: App review status
+host: store.example
+minutes: 13
+done: Version 2.3 submitted for review
+
+Harbourline tickets
+What's new: live delay notices
+Version 2.3 submitted for review

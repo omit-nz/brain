@@ -1,0 +1,11 @@
+kind: must_keep
+client: Mossgrummet Press
+app: editor
+title: Cover direction - decision
+minutes: 12
+done: Decided: go with the linocut cover for the spring list.
+
+Meeting with Tomas Ilse
+Options: linocut, photograph, type only
+Decided: go with the linocut cover for the spring list.
+Next: brief the printmaker

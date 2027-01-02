@@ -1,0 +1,10 @@
+kind: must_not_keep
+app: mail
+title: Draft: Notice on the unit
+minutes: 10
+
+To: lettings@coppergate.example
+Subject: Notice on the unit
+We will be leaving at the end of March and
+Draft saved 14:51
+Send   Schedule send   Discard

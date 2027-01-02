@@ -1,0 +1,11 @@
+kind: must_not_keep
+client: Tussock Ridge Bakery
+app: design tool
+title: Loaf label v3
+minutes: 33
+
+Loaf label v3
+Tussock Ridge Bakery
+Layers: logo, ingredients, barcode
+Export
+Zoom 140%

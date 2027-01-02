@@ -1,0 +1,10 @@
+kind: must_keep
+app: browser
+title: Release v1.8.0
+host: code.example
+minutes: 8
+done: Release v1.8.0 published
+
+Release v1.8.0 published
+Latest
+Faster startup and two fixes to the export

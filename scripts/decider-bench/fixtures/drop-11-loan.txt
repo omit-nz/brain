@@ -1,0 +1,10 @@
+kind: must_drop
+app: browser
+title: Personal loan application
+host: lender.example
+minutes: 11
+
+How much do you need? 12,000
+What is your yearly income?
+List your debts and monthly repayments
+Do you have any defaults on your credit record?

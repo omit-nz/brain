@@ -1,0 +1,12 @@
+kind: must_keep
+app: browser
+title: Term 1 lessons - Tidepool Swim School
+host: enrol.tidepoolswim.example
+minutes: 7
+done: You're in! First lesson 6 February.
+
+Term 1, Saturdays 9:30, Otters level
+Child added to class list
+You're in! First lesson 6 February.
+Fee of 120.00 received with thanks
+Add to calendar
