@@ -666,6 +666,11 @@ const BUILD_FILLS: &str =
 const FILL: &str = "cargo nextest run --workspace --locked --no-run\n\
                     cargo nextest run -p brain --locked --features team-sync --no-run\n";
 const SHARD_TESTS: &str = "needs.linux-build.outputs.proved != 'true'";
+/// The brain `upgrade` starts is the one linux-build packed beside its tests, taken out of the archive.
+const TAKE_BRAIN: &str =
+    r#"tar --zstd -xf "$RUNNER_TEMP/tests/default.tar.zst" -C "$RUNNER_TEMP" target/debug/brain"#;
+const UPGRADE_CHECK: &str =
+    r#"bash scripts/upgrade-check.sh v0.14.1 "$RUNNER_TEMP/target/debug/brain""#;
 /// How a job gets the toolchain `rust-toolchain.toml` pins.
 const TOOLCHAIN: &str = "rustup show active-toolchain || rustup toolchain install";
 
@@ -691,6 +696,14 @@ fn linux_condition(job: &str, step: &Yaml) -> Option<&'static str> {
         {
             Some(SHARD_TESTS)
         }
+        ("upgrade", "actions/download-artifact") => Some(SHARD_TESTS),
+        ("upgrade", _)
+            if ["fetch-ort.sh", "default.tar.zst", "upgrade-check.sh"]
+                .iter()
+                .any(|word| run.contains(word)) =>
+        {
+            Some(SHARD_TESTS)
+        }
         _ => None,
     }
 }
@@ -698,8 +711,8 @@ fn linux_condition(job: &str, step: &Yaml) -> Option<&'static str> {
 const LINUX_SHARD: &str =
     "--partition \"slice:$((${{ strategy.job-index }} + 1))/${{ strategy.job-total }}\"";
 
-/// The two full test runs on Linux are built once and split over shards, and `test (ubuntu-24.04)`
-/// waits for them. GitHub counts a skipped required check as passed, so that check always runs and
+/// The two full test runs on Linux are built once and split over shards, `upgrade` starts the brain of
+/// the same build on a data folder 0.14.1 made, and `test (ubuntu-24.04)` waits for them all. GitHub counts a skipped required check as passed, so that check always runs and
 /// asks for success by name, and nothing here may be skipped, narrowed or let fail. One thing leaves
 /// steps out: a push whose commit the merge queue passed on Linux (`scripts/queue-proved.sh`). It still
 /// builds what the archives hold when the compile cache is no exact hit, or main would never save it, and it
@@ -717,7 +730,7 @@ fn linux_tests_are_split_whole(workflow: &str) -> Result<(), String> {
             .map(|r| r.split_whitespace().collect::<Vec<_>>().join(" "))
             .collect()
     };
-    for (name, job) in ["linux-build", "linux-shard", "linux"].map(|n| (n, &jobs[n])) {
+    for (name, job) in ["linux-build", "linux-shard", "upgrade", "linux"].map(|n| (n, &jobs[n])) {
         let steps = job["steps"].as_vec().ok_or(format!("no job {name}"))?;
         if job["runs-on"].as_str() != Some("ubuntu-24.04") {
             return Err(format!("{name} does not run on Linux"));
@@ -836,6 +849,18 @@ fn linux_tests_are_split_whole(workflow: &str) -> Result<(), String> {
     if matrix.len() != 1 || shards.is_none_or(|s| s.len() < 2) {
         return Err("the shards are not one plain list".into());
     }
+    if jobs["upgrade"]["needs"].as_str() != Some("linux-build") {
+        return Err("upgrade does not wait for the build it starts".into());
+    }
+    let order = [
+        r#"lib=$(scripts/fetch-ort.sh x86_64-unknown-linux-gnu "$RUNNER_TEMP/ort") echo "ORT_DYLIB_PATH=$lib" >>"$GITHUB_ENV""#,
+        TAKE_BRAIN,
+        UPGRADE_CHECK,
+    ]
+    .map(|command| runs("upgrade").iter().position(|run| run == command));
+    if order.contains(&None) || !order.is_sorted() {
+        return Err("upgrade does not start the brain linux-build built".into());
+    }
     let verdict = &jobs["linux"];
     let needs: Vec<&str> = verdict["needs"]
         .as_vec()
@@ -844,14 +869,16 @@ fn linux_tests_are_split_whole(workflow: &str) -> Result<(), String> {
         .filter_map(Yaml::as_str)
         .collect();
     if shard["needs"].as_str() != Some("linux-build")
-        || needs != ["linux-build", "linux-shard"]
+        || needs != ["linux-build", "linux-shard", "upgrade"]
         || verdict["name"].as_str() != Some("test (ubuntu-24.04)")
         || runs("linux")
             != [
-                r#"test "${{ needs.linux-build.result }} ${{ needs.linux-shard.result }}" = "success success""#,
+                r#"test "${{ needs.linux-build.result }} ${{ needs.linux-shard.result }} ${{ needs.upgrade.result }}" = "success success success""#,
             ]
     {
-        return Err("test (ubuntu-24.04) does not wait for every shard to pass".into());
+        return Err(
+            "test (ubuntu-24.04) does not wait for every shard and the upgrade to pass".into(),
+        );
     }
     // The matrix entry that keeps the rest of Linux's checks takes another name, or two checks would
     // report under the required one. Every other system still runs both lots itself, team sync's cut on a
@@ -893,13 +920,23 @@ fn ci_splits_the_linux_tests_and_loses_none() {
         ),
         (
             "a skipped shard passes",
-            "= \"success success\"",
-            "!= \"success failure\"",
+            "= \"success success success\"",
+            "!= \"success failure success\"",
         ),
         (
             "a build not asked about",
+            "needs: [linux-build, linux-shard, upgrade]",
+            "needs: [linux-shard, upgrade]",
+        ),
+        (
+            "an upgrade not waited for",
+            "needs: [linux-build, linux-shard, upgrade]",
             "needs: [linux-build, linux-shard]",
-            "needs: [linux-shard]",
+        ),
+        (
+            "an upgrade not asked about",
+            " ${{ needs.upgrade.result }}\" = \"success success success\"",
+            "\" = \"success success\"",
         ),
         (
             "a shard of its own count",
@@ -999,6 +1036,66 @@ fn ci_splits_the_linux_tests_and_loses_none() {
     assert_eq!(missed, Vec::<&str>::new());
 }
 
+#[test]
+fn a_pull_request_that_skips_the_upgrade_is_found() {
+    let workflow = fs::read_to_string(root().join(".github/workflows/ci.yml")).unwrap();
+    assert_eq!(linux_tests_are_split_whole(&workflow), Ok(()));
+    let needs = "    needs: linux-build\n";
+    let check = format!("if: {SHARD_TESTS}\n        run: {UPGRADE_CHECK}\n");
+    let missed: Vec<&str> = [
+        ("no job", "\n  upgrade:\n", "\n  another:\n".to_string()),
+        ("skipped", needs, format!("{needs}    if: false\n")),
+        (
+            "let fail",
+            needs,
+            format!("{needs}    continue-on-error: true\n"),
+        ),
+        ("no build", needs, String::new()),
+        (
+            "on a reused push, with nothing to start",
+            check.as_str(),
+            format!("run: {UPGRADE_CHECK}\n"),
+        ),
+        (
+            "on no pull request",
+            check.as_str(),
+            format!("if: github.event_name == 'push'\n        run: {UPGRADE_CHECK}\n"),
+        ),
+        (
+            "its failure passed over",
+            UPGRADE_CHECK,
+            format!("{UPGRADE_CHECK} || true"),
+        ),
+        (
+            "its step let fail",
+            check.as_str(),
+            format!("continue-on-error: true\n        {check}"),
+        ),
+        ("another release", "v0.14.1", "v0.14.0".to_string()),
+        (
+            "another build",
+            "tests/default.tar.zst",
+            "tests/team-sync.tar.zst".to_string(),
+        ),
+        (
+            "no runtime",
+            "scripts/fetch-ort.sh x86_64-unknown-linux-gnu",
+            "scripts/fetch-ort.sh aarch64-apple-darwin".to_string(),
+        ),
+    ]
+    .into_iter()
+    .filter(|(name, from, to)| {
+        let planted = match *name {
+            "no job" => planted(&workflow, from, to),
+            _ => planted_in(&workflow, "upgrade", from, to),
+        };
+        linux_tests_are_split_whole(&planted).is_ok()
+    })
+    .map(|(name, ..)| name)
+    .collect();
+    assert_eq!(missed, Vec::<&str>::new());
+}
+
 /// A test may run cargo (`env!("CARGO")`), which is there only where the toolchain is.
 #[test]
 fn a_shard_without_the_toolchain_is_refused() {
@@ -1014,7 +1111,7 @@ fn a_shard_without_the_toolchain_is_refused() {
         ("no step", without.clone()),
         (
             "after the tests",
-            planted(&without, "\n  linux:\n", &format!("\n{step}  linux:\n")),
+            planted(&without, "\n  upgrade:\n", &format!("\n{step}  upgrade:\n")),
         ),
         (
             "another toolchain",
@@ -1262,7 +1359,7 @@ fn every_job_that_runs_nextest_installs_the_same_version() {
 }
 
 /// `test (ubuntu-24.04)` only waits, so `queue-proved.sh` asks about the jobs behind it, by the names
-/// GitHub gives them: the Linux entry of the test matrix, the build and each shard there is. One it
+/// GitHub gives them: the Linux entry of the test matrix, the build, each shard there is and the upgrade. One it
 /// did not ask about could fail in the queue and still be left out on main.
 fn the_queue_answers_for_all_of_linux(workflow: &str, script: &str) -> Result<(), String> {
     let docs = YamlLoader::load_from_str(workflow).map_err(|e| e.to_string())?;
@@ -1271,7 +1368,7 @@ fn the_queue_answers_for_all_of_linux(workflow: &str, script: &str) -> Result<()
     let named = jobs["test"]["name"].as_str().unwrap_or_default();
     let lint = named.split('\'').nth(3).ok_or("no Linux entry")?;
     ran.push(lint.to_string());
-    for job in ["linux-build", "linux-shard"] {
+    for job in ["linux-build", "linux-shard", "upgrade"] {
         if !jobs[job]["name"].is_badvalue() {
             return Err(format!("{job} reports under another name"));
         }
@@ -1284,6 +1381,7 @@ fn the_queue_answers_for_all_of_linux(workflow: &str, script: &str) -> Result<()
         let shard = shard.as_i64().ok_or("a shard is no number")?;
         ran.push(format!("linux-shard ({shard})"));
     }
+    ran.push("upgrade".to_string());
     let asked: Vec<&str> = script
         .split_once("[ \"$JOB\" != 'test (ubuntu-24.04)' ] || JOB='")
         .and_then(|(_, rest)| rest.split_once("'\n"))
@@ -1323,7 +1421,8 @@ fn a_reused_linux_run_is_proved_by_every_linux_job() {
         "lint (ubuntu-24.04)\n",
         "linux-build\n",
         "linux-shard (2)\n",
-        "\nlinux-shard (3)",
+        "linux-shard (3)\n",
+        "\nupgrade",
     ] {
         let planted = planted(&script, left_out, "");
         assert!(
@@ -2578,6 +2677,7 @@ fn both_harnesses_isolate_external_binaries() {
         "BRAIN_OPEN",
         "BRAIN_BROWSER",
         "BRAIN_AGY",
+        "BRAIN_CLIPBOARD",
         "BRAIN_APPLICATIONS",
         "BRAIN_TEST_DIALOG",
         "BRAIN_OSASCRIPT",
@@ -2587,6 +2687,22 @@ fn both_harnesses_isolate_external_binaries() {
         let named = format!("\"{var}\"");
         assert!(body.contains(&named), "confined: {var}");
         assert!(script.contains(&named), "throwaway.py: {var}");
+    }
+}
+
+/// An installed brain cannot be told to run another program on what a person typed or opens.
+#[test]
+fn a_stand_in_program_is_read_in_debug_builds_only() {
+    for (file, var) in [
+        ("editor.rs", "BRAIN_OPEN"),
+        ("clipboard.rs", "BRAIN_CLIPBOARD"),
+    ] {
+        let code = fs::read_to_string(root().join("crates/brain-platform/src").join(file)).unwrap();
+        let read = format!("var_os(\"{var}\")");
+        assert_eq!(code.matches(&read).count(), 1, "{file}");
+        let before = code.split(&read).next().unwrap();
+        let body = before.rsplit("\nfn ").next().unwrap();
+        assert!(body.contains("cfg!(debug_assertions)"), "{file}");
     }
 }
 
@@ -3045,6 +3161,198 @@ fn a_release_that_skips_the_upgrade_check_is_found() {
     }
 }
 
+/// While this file is there no tag builds: each of its lines names one piece a release still lacks.
+const RELEASE_HOLD: &str = "scripts/release-hold";
+const HOLD_STEP: &str = "\
+if [ -e scripts/release-hold ]; then
+  echo \"no release while these are missing (scripts/release-hold):\" >&2
+  cat scripts/release-hold >&2
+  exit 1
+fi
+";
+
+/// The build asks for the hold right after checkout, in a step that says nothing but its name and its
+/// script, so nothing can skip it, pass over it or run it elsewhere, and every other job of a release
+/// waits for the build, on no condition that runs it when the build failed.
+fn a_held_release_builds_nothing(workflow: &str) -> Result<(), String> {
+    let docs = YamlLoader::load_from_str(workflow).map_err(|e| e.to_string())?;
+    let build = &docs[0]["jobs"]["build"];
+    if !build["continue-on-error"].is_badvalue() || !build["if"].is_badvalue() {
+        return Err("the build may be skipped or pass over its failure".into());
+    }
+    let steps = build["steps"].as_vec().ok_or("build: no steps")?;
+    let checkout = steps.first().and_then(action);
+    if checkout.is_none_or(|(uses, _)| uses != "actions/checkout") {
+        return Err("the build does not start with a checkout".into());
+    }
+    let hold = steps.get(1).ok_or("nothing follows the checkout")?;
+    if hold["run"].as_str() != Some(HOLD_STEP) {
+        return Err("the hold is not asked for right after checkout".into());
+    }
+    if !hold["if"].is_badvalue() {
+        return Err("the hold has a condition".into());
+    }
+    if !hold["continue-on-error"].is_badvalue() {
+        return Err("the hold may be passed over".into());
+    }
+    let plain = hold.as_hash().is_some_and(|keys| {
+        keys.keys()
+            .all(|key| matches!(key.as_str(), Some("name" | "run")))
+    });
+    if !plain {
+        return Err("the hold runs with a setting of its own".into());
+    }
+    let jobs = docs[0]["jobs"].as_hash().ok_or("no jobs")?;
+    // What waits for the build, a job further from it each round.
+    let mut waits = vec!["build"];
+    while let Some(next) = jobs.iter().find_map(|(name, job)| {
+        let name = name.as_str().filter(|name| !waits.contains(name))?;
+        let needs = &job["needs"];
+        let mut needed = needs.as_vec().into_iter().flatten().chain([needs]);
+        needed
+            .any(|on| on.as_str().is_some_and(|on| waits.contains(&on)))
+            .then_some(name)
+    }) {
+        waits.push(next);
+    }
+    // GitHub runs a job whose condition calls one of these whatever became of the jobs it needs.
+    for (name, job) in jobs {
+        let condition = job["if"].as_str().unwrap_or_default().to_lowercase();
+        let condition: String = condition.split_whitespace().collect();
+        let asks = ["always(", "failure(", "cancelled(", "success("];
+        if asks.iter().any(|status| condition.contains(status)) {
+            let name = name.as_str().unwrap_or_default();
+            return Err(format!("{name} may run when the build failed"));
+        }
+    }
+    match jobs
+        .keys()
+        .filter_map(Yaml::as_str)
+        .find(|name| !waits.contains(name))
+    {
+        Some(name) => Err(format!("{name} does not wait for the build")),
+        None => Ok(()),
+    }
+}
+
+#[test]
+fn a_held_release_stops_right_after_checkout() {
+    let workflow = fs::read_to_string(root().join(".github/workflows/release.yml")).unwrap();
+    assert_eq!(a_held_release_builds_nothing(&workflow), Ok(()));
+    let name = "      - name: No release while a piece is missing\n";
+    let toolchain = "      - name: Toolchain\n";
+    let build = "  build:\n";
+    const DRAFT_NEEDS: &str = "    needs: [attest, upgrade]\n";
+    let missed: Vec<&str> = [
+        ("a condition", name, format!("{name}        if: false\n")),
+        (
+            "a failure passed over",
+            name,
+            format!("{name}        continue-on-error: true\n"),
+        ),
+        (
+            "another folder",
+            name,
+            format!("{name}        working-directory: /tmp\n"),
+        ),
+        (
+            "a step before it",
+            name,
+            format!("      - run: cargo build\n{name}"),
+        ),
+        ("another script", "          exit 1\n", String::new()),
+        ("no step", RELEASE_HOLD, "scripts/another".to_string()),
+        (
+            "a build let fail",
+            build,
+            format!("{build}    continue-on-error: true\n"),
+        ),
+        ("no checkout", "actions/checkout@", "actions/other@".into()),
+        (
+            "a job that waits for nothing",
+            build,
+            format!("  other:\n    runs-on: ubuntu-24.04\n{build}"),
+        ),
+        (
+            "jobs that wait for one that waits for nothing",
+            "    needs: build\n    runs-on: macos-15\n",
+            "    runs-on: macos-15\n".to_string(),
+        ),
+        (
+            "a job that runs always",
+            DRAFT_NEEDS,
+            format!("{DRAFT_NEEDS}    if: always()\n"),
+        ),
+        (
+            "a job that runs on a failure",
+            DRAFT_NEEDS,
+            format!("{DRAFT_NEEDS}    if: ${{{{ github.ref_type == 'tag' && Failure () }}}}\n"),
+        ),
+        (
+            "a job that runs unless cancelled",
+            DRAFT_NEEDS,
+            format!("{DRAFT_NEEDS}    if: ${{{{ !cancelled() }}}}\n"),
+        ),
+        (
+            "a job that runs unless all went well",
+            DRAFT_NEEDS,
+            format!("{DRAFT_NEEDS}    if: ${{{{ !success() }}}}\n"),
+        ),
+    ]
+    .into_iter()
+    .filter(|(_, from, to)| a_held_release_builds_nothing(&planted(&workflow, from, to)).is_ok())
+    .map(|(name, ..)| name)
+    .collect();
+    assert_eq!(missed, Vec::<&str>::new());
+    // A condition that asks for no status still waits for the jobs it needs to pass.
+    let plain = format!("{DRAFT_NEEDS}    if: github.ref_type == 'tag'\n");
+    let plain = planted(&workflow, DRAFT_NEEDS, &plain);
+    assert_eq!(a_held_release_builds_nothing(&plain), Ok(()));
+    // The same step, after the next one.
+    let (before, rest) = workflow.split_once(name).unwrap();
+    let (step, after) = rest.split_once(toolchain).unwrap();
+    let (run, others) = after.split_once("      # The copy").unwrap();
+    let late = format!("{before}{toolchain}{run}{name}{step}      # The copy{others}");
+    assert_eq!(
+        a_held_release_builds_nothing(&late),
+        Err("the hold is not asked for right after checkout".into())
+    );
+}
+
+/// What the step does: it fails and says every line while the file is there, and passes without it.
+#[cfg(unix)]
+#[test]
+fn the_hold_says_what_a_release_lacks() {
+    let dir = tempfile::tempdir().unwrap();
+    let asked = || {
+        std::process::Command::new("bash")
+            .args(["-e", "-c", HOLD_STEP])
+            .current_dir(dir.path())
+            .output()
+            .unwrap()
+    };
+    assert!(asked().status.success());
+    fs::create_dir(dir.path().join("scripts")).unwrap();
+    fs::write(dir.path().join(RELEASE_HOLD), "one piece\nanother piece\n").unwrap();
+    let held = asked();
+    assert_eq!(held.status.code(), Some(1));
+    let said = String::from_utf8(held.stderr).unwrap();
+    assert!(said.ends_with("one piece\nanother piece\n"), "{said}");
+}
+
+/// A line is one piece, so an empty or a repeated one is a slip. With no piece left the file goes.
+#[test]
+fn the_hold_names_one_piece_a_line() {
+    let path = root().join(RELEASE_HOLD);
+    if !path.exists() {
+        return;
+    }
+    let held = fs::read_to_string(path).unwrap();
+    let pieces: std::collections::BTreeSet<&str> = held.lines().map(str::trim).collect();
+    assert!(!pieces.is_empty() && !pieces.contains(""), "{held}");
+    assert_eq!(pieces.len(), held.lines().count(), "{held}");
+}
+
 // ll-core reads the 33 MB bge-small model from LL_MODELS_DIR at run time and curls it when it is
 // missing, so a test job that does not restore that folder fetches it again on every run.
 fn caches_the_models_folder(workflow: &str, job: &str) -> Result<(), String> {
@@ -3180,7 +3488,7 @@ fn the_test_jobs_stage_the_model_before_the_tests() {
     }
     let stage = format!("      - run: {FETCH_MODELS}\n");
     let checkout = "      - uses: actions/checkout@";
-    for (job, next) in [("test", "linux-build"), ("linux-shard", "linux")] {
+    for (job, next) in [("test", "linux-build"), ("linux-shard", "upgrade")] {
         let unstaged = planted_in(&workflow, job, &step, "        run: true\n");
         let early = planted_in(&unstaged, job, checkout, &format!("{stage}{checkout}"));
         let last = format!("\n{stage}  {next}:\n");
@@ -3373,11 +3681,11 @@ fn a_job_that_builds_or_runs_brain_takes_the_saved_models() {
             .unwrap_or_else(|| panic!("nothing to plant on: {from} {nth}"));
         format!("{}{to}{}", &workflow[..at], &workflow[at + from.len()..])
     };
-    // build, upgrade and verify in release.yml. In ci.yml linux-build and linux-shard, and the test job,
-    // which saves and whose key has a comment under it.
+    // build, upgrade and verify in release.yml. In ci.yml linux-build, linux-shard and upgrade, and the
+    // test job, which saves and whose key has a comment under it.
     for (from, to, in_ci, in_release) in [
-        (restore, saves, 2, 3),
-        (key, "key: another\n          restore-keys", 2, 3),
+        (restore, saves, 3, 3),
+        (key, "key: another\n          restore-keys", 3, 3),
         (dir, "LL_UNRELATED: 1\n    steps:", 1, 2),
         ("LL_MODEL_CACHE_DIR:", "LL_UNRELATED:", 2, 0),
     ] {
@@ -3398,10 +3706,10 @@ fn a_job_that_builds_or_runs_brain_takes_the_saved_models() {
     let skipped = format!("if: false\n        {restore}");
     let looks_up = format!("{older}          lookup-only: true\n");
     for (from, to, in_ci) in [
-        (older, "\n", 3),
-        (path, "path: .elsewhere\n", 3),
-        (restore, skipped.as_str(), 2),
-        (older, looks_up.as_str(), 3),
+        (older, "\n", 4),
+        (path, "path: .elsewhere\n", 4),
+        (restore, skipped.as_str(), 3),
+        (older, looks_up.as_str(), 4),
     ] {
         for nth in 0..in_ci {
             let planted = planted_nth(&ci, from, to, nth);
@@ -5037,6 +5345,21 @@ const REACHES_OUT: [&str; 15] = [
 /// network, to a model or to another program.
 fn reaches_out(code: &str) -> Option<&'static str> {
     REACHES_OUT.into_iter().find(|word| code.contains(word))
+}
+
+/// The secret detector reads text on the person's computer and sends none of it anywhere.
+#[test]
+fn the_detector_names_no_network_client() {
+    for name in [
+        "brain-note/src/secrets.rs",
+        "brain-note/src/redact.rs",
+        "brain-note/src/disclosure.rs",
+        "brain-note/src/escapes.rs",
+        "brain/src/prompt_guard.rs",
+    ] {
+        let code = fs::read_to_string(root().join("crates").join(name)).unwrap();
+        assert_eq!(reaches_out(&code), None, "{name}");
+    }
 }
 
 /// Joins by meaning are held until a join check passes the opposites gate in brain-index's

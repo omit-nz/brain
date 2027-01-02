@@ -2,6 +2,7 @@
 
 pub mod account;
 pub mod browser;
+pub mod clipboard;
 pub mod clock;
 pub mod codesign;
 pub mod console;
