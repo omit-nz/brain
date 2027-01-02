@@ -2474,6 +2474,36 @@ const LEGACY_VERDICTS: &db::Migrations = &db::Migrations {
         include_str!("../../../brain-reflex/migrations/0001_verdicts.sql"),
     )],
 };
+// Nor on brain-work.
+const LEGACY_WORK: &db::Migrations = &db::Migrations {
+    namespace: "work",
+    steps: &[
+        (
+            "0001_meta",
+            include_str!("../../../brain-work/migrations/0001_meta.sql"),
+        ),
+        (
+            "0002_batches",
+            include_str!("../../../brain-work/migrations/0002_batches.sql"),
+        ),
+        (
+            "0003_work",
+            include_str!("../../../brain-work/migrations/0003_work.sql"),
+        ),
+        (
+            "0004_wakes",
+            include_str!("../../../brain-work/migrations/0004_wakes.sql"),
+        ),
+        (
+            "0005_late",
+            include_str!("../../../brain-work/migrations/0005_late.sql"),
+        ),
+        (
+            "0006_waits",
+            include_str!("../../../brain-work/migrations/0006_waits.sql"),
+        ),
+    ],
+};
 const CACHE_VERDICTS: &db::Migrations = &db::Migrations {
     namespace: "verdicts",
     steps: &[(
@@ -2614,6 +2644,15 @@ fn said(c: &Connection, uuid: &str, session: &str, cwd: &str, text: &str) {
 /// Each name's database as an old release left it, with rows in every table it has.
 fn everything_old(f: &Fixture) {
     all_old(f);
+    let work = db::open(
+        &f.data.path().join(files::WORK),
+        LEGACY_WORK,
+        db::Durability::Full,
+    )
+    .unwrap();
+    work.execute_batch("INSERT INTO work_nodes(id, title, created_at) VALUES ('w1', 'a node', 1)")
+        .unwrap();
+    drop(work);
     let transcripts = open(&f.data.path().join("transcripts.db"));
     said(&transcripts, "u1", "s1", "/work/a", "the quokka said once");
     drop(transcripts);
