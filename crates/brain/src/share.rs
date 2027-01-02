@@ -17,7 +17,7 @@ use brain_platform::fs::{
 use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 
-use crate::daemon;
+use crate::daemon::{self, Daemon};
 use crate::import::wait_at_gate;
 
 pub const REQUESTS: &str = "requests";
@@ -115,13 +115,14 @@ pub fn resolve(vault: &Vault, save: &Path, typed: &str) -> anyhow::Result<String
 }
 
 /// Leaves a request for the daemon to ask the person about, replacing any older one. With no
-/// daemon serving to show the window it fails with `no_daemon`, which is worded for whoever asked.
+/// daemon serving to show the window it fails with `no_daemon` of what it saw, which is worded for
+/// whoever asked.
 pub fn ask(
     dirs: &Dirs,
     vault: &Vault,
     typed: &str,
     now: Timestamp,
-    no_daemon: impl FnOnce() -> String,
+    no_daemon: impl FnOnce(Daemon) -> String,
 ) -> anyhow::Result<()> {
     let store = Store::open(&dirs.data)?;
     let save = match store.vault_id(&vault.root)? {
@@ -133,8 +134,9 @@ pub fn ask(
         dialog::supported(),
         "windows are macOS only at first, so nothing can be shared here yet"
     );
-    if !daemon::serving(dirs) {
-        bail!(no_daemon());
+    match daemon::look(dirs) {
+        Daemon::Serving => {}
+        seen => bail!(no_daemon(seen)),
     }
     let request = serde_json::to_vec(&Request {
         vault: vault.root.clone(),

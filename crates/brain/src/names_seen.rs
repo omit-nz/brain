@@ -18,7 +18,7 @@ use brain_platform::dialog::{self, Answer, Ask};
 use brain_platform::dirs::Dirs;
 use brain_platform::fs::{Privacy, remove, write_atomic};
 
-use crate::daemon;
+use crate::daemon::{self, Daemon};
 use crate::records::records;
 use crate::share::REQUESTS;
 
@@ -166,11 +166,14 @@ pub fn ask_again(dirs: &Dirs) -> Result<bool, String> {
     if !dialog::can_ask() {
         return Err("no window can open on this computer; brain's docs say what to do".into());
     }
-    if !daemon::serving(dirs) {
-        return Err(daemon::not_serving(
-            dirs,
-            "brain is not running to open the window: start it with `brain start`",
-        ));
+    match daemon::look(dirs) {
+        Daemon::Serving => {}
+        seen => {
+            return Err(daemon::not_serving(
+                seen,
+                "brain is not running to open the window: start it with `brain start`",
+            ));
+        }
     }
     release(&dirs.data)
         .and_then(|()| leave_request(&dirs.data))

@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use brain_index::activity::Activity;
 use brain_index::files;
 use brain_platform::clock::{Clock, SystemClock};
+use brain_platform::fs::Lock;
 #[cfg(unix)]
 use brain_platform::ipc::{self, ConnectError};
 use brain_report::{Door, Event};
@@ -1570,6 +1571,18 @@ fn next_start(h: &Home) {
     );
 }
 
+/// Takes the writer's lock between two tries, and waits for the next to wait for it. What a test
+/// changes before it lets go is changed between two tries.
+fn hold_between_tries(h: &Home, d: &Daemon) -> Lock {
+    let held = Lock::acquire(&stage_a::data(h).join(files::WRITER_LOCK)).unwrap();
+    until(
+        "the try that waits",
+        || d.stderr().contains("waiting for another brain writer"),
+        || d.stderr(),
+    );
+    held
+}
+
 /// Lets the start held at the gate go, with no other held.
 fn let_start_go(h: &Home) {
     fs::remove_file(start_gate(h).with_extension("waiting")).unwrap();
@@ -1583,17 +1596,27 @@ fn a_daemon_over_a_refused_folder_stays_up_and_starts_once_it_is_mended() {
     h.run(&["index"]);
     let before = ids(&h);
     let (store, whole) = damaged_store(&h);
-    let mut d = Daemon::start_with(&h, &[("BRAIN_TEST_START_RETRY_MS", "100")]);
+    let gate = start_gate(&h);
+    let d = Daemon::start_with(
+        &h,
+        &[
+            ("BRAIN_TEST_START_RETRY_MS", "100"),
+            ("BRAIN_TEST_START_GATE", gate.to_str().unwrap()),
+        ],
+    );
     wait_not_started(&d);
-    std::thread::sleep(Duration::from_secs(1));
-    assert!(d.child.try_wait().unwrap().is_none(), "{}", d.stderr());
+    // Each is one more try, so the daemon stayed up through the one before.
+    next_start(&h);
+    next_start(&h);
     assert!(
         d.stderr().contains("file-damaged in store.db"),
         "{}",
         d.stderr()
     );
 
+    // Held, so no try reads the store while it is written.
     fs::write(store, whole).unwrap();
+    let_start_go(&h);
 
     d.wait_for_passes(1);
     assert_eq!(ids(&h), before);
@@ -1662,9 +1685,7 @@ fn a_daemon_whose_start_fails_lets_others_write_and_is_said_to_try_again() {
     // The reason the daemon gives too.
     let why = why.trim().trim_start_matches("brain: ");
     assert!(!why.is_empty() && d.stderr().contains(why), "{why}");
-    assert!(brain_platform::fs::Lock::is_held(
-        &data.join(files::DAEMON_LOCK)
-    ));
+    assert!(Lock::is_held(&data.join(files::DAEMON_LOCK)));
 
     // With no record made yet, status still says the daemon is there, and tries again.
     let (setup, hours, notes) = (
@@ -1689,7 +1710,7 @@ fn a_daemon_whose_start_fails_lets_others_write_and_is_said_to_try_again() {
     assert_eq!(status["store_unreadable"], json!([notes]), "{status}");
 
     // Another command that holds the writer's lock between tries does not make it one that serves.
-    let writer = brain_platform::fs::Lock::acquire(&data.join(files::WRITER_LOCK)).unwrap();
+    let writer = Lock::acquire(&data.join(files::WRITER_LOCK)).unwrap();
     assert_retrying(&h);
     drop(writer);
 
@@ -1699,13 +1720,165 @@ fn a_daemon_whose_start_fails_lets_others_write_and_is_said_to_try_again() {
         || second.stderr().contains("waiting for another brain writer"),
         || second.stderr(),
     );
-    std::thread::sleep(Duration::from_secs(1));
+    // Nobody holds the writer's lock, so it waits for the first daemon's, and has its turn after it.
+    assert!(!Lock::is_held(&data.join(files::WRITER_LOCK)));
     assert!(
         !second.stderr().contains(NOT_STARTED),
         "{}",
         second.stderr()
     );
     assert!(d.child.try_wait().unwrap().is_none(), "{}", d.stderr());
+    drop(d);
+    wait_not_started(&second);
+}
+
+/// A command with no record to read says what status does of a daemon whose start fails, between
+/// its tries and during one: not to start it, and not that it is at work.
+#[test]
+fn a_command_says_the_daemon_has_not_started_between_tries_and_during_one() {
+    let h = Home::new();
+    h.init();
+    damaged_store(&h);
+    let says = |args: &[&str], d: &Daemon| {
+        let said = h.run(args);
+        assert!(
+            said.contains("daemon: not started yet; it tries again"),
+            "{said}"
+        );
+        for other in [
+            "brain start",
+            "brain index",
+            "in a moment",
+            "keeps the index",
+        ] {
+            assert!(!said.contains(other), "{other}: {said}");
+        }
+        assert!(
+            h.run(&["status"])
+                .contains(said.trim_end().lines().last().unwrap())
+        );
+        assert!(d.stderr().contains(NOT_STARTED), "{}", d.stderr());
+    };
+    let d = Daemon::start_with(&h, &[("BRAIN_TEST_START_RETRY_MS", "600000")]);
+    wait_not_started(&d);
+    says(&["search", "x"], &d);
+    drop(d);
+
+    let gate = start_gate(&h);
+    let d = Daemon::start_with(
+        &h,
+        &[
+            ("BRAIN_TEST_START_RETRY_MS", "100"),
+            ("BRAIN_TEST_START_GATE", gate.to_str().unwrap()),
+        ],
+    );
+    wait_not_started(&d);
+    next_start(&h);
+    says(&["search", "x"], &d);
+    says(&["index"], &d);
+    let (reply, _) = Mcp::start(&h).text("search_my_brain", json!({"query": "x"}));
+    assert!(reply.contains("tries again by itself"), "{reply}");
+}
+
+/// Taking the writer's lock makes a file, which a full disk refuses: a failed try, not the end.
+#[test]
+fn a_daemon_that_cannot_take_the_writers_lock_between_tries_tries_again() {
+    let h = Home::new();
+    h.init();
+    let (store, whole) = damaged_store(&h);
+    let gate = start_gate(&h);
+    let d = Daemon::start_with(
+        &h,
+        &[
+            ("BRAIN_TEST_START_RETRY_MS", "100"),
+            ("BRAIN_TEST_START_GATE", gate.to_str().unwrap()),
+        ],
+    );
+    wait_not_started(&d);
+    // Held in a try, so the next is the one that finds no file can be made where a folder is.
+    next_start(&h);
+    let writer = stage_a::data(&h).join(files::WRITER_LOCK);
+    fs::remove_file(&writer).unwrap();
+    fs::create_dir(&writer).unwrap();
+    let_start_go(&h);
+    d.hears("the lock it could not take", |said| {
+        said.contains("tries again: taking writer.lock")
+    });
+    assert_retrying(&h);
+
+    fs::write(store, whole).unwrap();
+    fs::remove_dir(&writer).unwrap();
+    d.wait_for_passes(1);
+}
+
+/// The same at its first start.
+#[test]
+fn a_daemon_that_cannot_take_the_writers_lock_at_first_tries_again() {
+    let h = Home::new();
+    h.init();
+    let writer = stage_a::data(&h).join(files::WRITER_LOCK);
+    let _ = fs::remove_file(&writer);
+    fs::create_dir(&writer).unwrap();
+    let d = Daemon::start_with(&h, &[("BRAIN_TEST_START_RETRY_MS", "100")]);
+    d.hears("the lock it could not take", |said| {
+        said.contains("tries again: taking writer.lock")
+    });
+    assert_retrying(&h);
+
+    fs::remove_dir(&writer).unwrap();
+    d.wait_for_passes(1);
+}
+
+/// Nothing runs until the notes folder is there, so a daemon that waits for one at its start does
+/// not read as one that serves, whether or not it could take up the record.
+#[test]
+fn a_daemon_that_starts_while_its_folder_is_away_is_said_not_to_have_started() {
+    for refused in [false, true] {
+        let h = Home::new();
+        h.init();
+        if refused {
+            damaged_store(&h);
+        }
+        fs::remove_dir_all(h.vault.path()).unwrap();
+        let d = Daemon::start(&h);
+        until(
+            "the wait for the folder",
+            || d.stderr().contains("no vault at"),
+            || d.stderr(),
+        );
+        assert_eq!(
+            d.stderr().contains("file-damaged in store.db"),
+            refused,
+            "{}",
+            d.stderr()
+        );
+        assert_retrying(&h);
+    }
+}
+
+/// With no config there is no start to make: a daemon that waits for setup is not one that fails.
+#[test]
+fn a_daemon_whose_config_goes_after_a_failed_start_waits_for_setup() {
+    let h = Home::new();
+    h.init();
+    damaged_store(&h);
+    let gate = start_gate(&h);
+    fs::write(&gate, "").unwrap();
+    let waiting = gate.with_extension("waiting");
+    let d = Daemon::start_with(&h, &[("BRAIN_TEST_START_GATE", gate.to_str().unwrap())]);
+    until("the held start", || waiting.exists(), || d.stderr());
+    fs::remove_dir_all(h.vault.path()).unwrap();
+    fs::remove_file(h.home.path().join("config/config.toml")).unwrap();
+    let_start_go(&h);
+
+    until(
+        "the wait for setup",
+        || d.stderr().contains("waiting for setup"),
+        || d.stderr(),
+    );
+    let held = |name| Lock::is_held(&stage_a::data(&h).join(name));
+    assert!(held(files::DAEMON_LOCK), "{}", d.stderr());
+    assert!(!held(files::START_RETRY_LOCK), "{}", d.stderr());
 }
 
 /// A daemon over a folder the upgrade refuses, its record still there to read, once its first start
@@ -1753,7 +1926,7 @@ fn a_daemon_is_said_to_try_again_during_a_try_and_not_once_it_has_started() {
     let waiting = gate.with_extension("waiting");
     until("the held try", || waiting.exists(), || d.stderr());
     let writer = stage_a::data(&h).join(files::WRITER_LOCK);
-    assert!(brain_platform::fs::Lock::is_held(&writer));
+    assert!(Lock::is_held(&writer));
     assert_retrying(&h);
 
     fs::remove_file(obstacle).unwrap();
@@ -1820,7 +1993,7 @@ fn a_daemon_with_its_own_lock_alone_is_not_said_to_try_again() {
     h.init();
     h.run(&["index"]);
     let lock = stage_a::data(&h).join(files::DAEMON_LOCK);
-    let _daemon = brain_platform::fs::Lock::acquire(&lock).unwrap();
+    let _daemon = Lock::acquire(&lock).unwrap();
 
     let status = h.json(&["status", "--json"]);
 
@@ -1895,6 +2068,9 @@ fn a_daemon_making_its_record_reads_as_running() {
 
     assert_eq!(status["daemon"], true, "{status}");
     assert_eq!(status["daemon_retrying"], false, "{status}");
+    // `index` is an index brain cannot use, as of another notes folder.
+    assert!(status["record"].is_string(), "{status}");
+    assert!(status.get("index").is_none(), "{status}");
     fs::remove_file(&waiting).unwrap();
 }
 
@@ -2026,15 +2202,14 @@ fn a_check_that_answered_waits_the_day_while_the_start_fails() {
     let (_, hex) = releases(7);
     let mut d = Reaped(
         updating(&h, &exe, published.path(), &hex)
-            .env("BRAIN_TEST_CHECK_RETRY_MS", "200")
+            // A check that failed would be made again at every try.
+            .env("BRAIN_TEST_CHECK_RETRY_MS", "0")
             .spawn()
             .unwrap(),
     );
     next_start(&h);
     next_start(&h);
     publish("9.9.9");
-    // Longer than a failed check waits.
-    std::thread::sleep(Duration::from_millis(500));
     next_start(&h);
     next_start(&h);
     fs::write(store, whole).unwrap();
@@ -2061,15 +2236,19 @@ fn a_failed_start_waits_before_it_is_tried_again() {
     let d = Daemon::start_with(
         &h,
         &[
-            ("BRAIN_TEST_START_RETRY_MS", "600000"),
+            ("BRAIN_TEST_START_RETRY_MS", "1000"),
             ("BRAIN_TEST_START_GATE", gate.to_str().unwrap()),
         ],
     );
     wait_not_started(&d);
-    fs::write(&gate, "").unwrap();
-    std::thread::sleep(Duration::from_secs(2));
+    next_start(&h);
 
-    assert!(!gate.with_extension("waiting").exists(), "{}", d.stderr());
+    // From before the held start fails until after the next has come.
+    let held = Instant::now();
+    next_start(&h);
+
+    let waited = held.elapsed();
+    assert!(waited >= Duration::from_secs(1), "{waited:?}");
 }
 
 /// A vault named while a failed start waits is looked for before the old one is started again.
@@ -2079,18 +2258,19 @@ fn a_daemon_waiting_to_start_again_starts_over_on_a_vault_named_meanwhile() {
     h.init();
     damaged_store(&h);
     let gate = start_gate(&h);
-    // Long enough that the vault is named while the failed start waits, not during one.
     let d = Daemon::start_with(
         &h,
         &[
-            ("BRAIN_TEST_START_RETRY_MS", "3000"),
+            ("BRAIN_TEST_START_RETRY_MS", "100"),
             ("BRAIN_TEST_START_GATE", gate.to_str().unwrap()),
         ],
     );
     wait_not_started(&d);
+    let held = hold_between_tries(&h, &d);
     let other = tempfile::tempdir().unwrap();
     name_vault(&h, other.path());
     fs::write(&gate, "").unwrap();
+    drop(held);
 
     until(
         "the next start",
@@ -2109,10 +2289,11 @@ fn a_daemon_retrying_a_failed_start_waits_for_a_folder_that_goes_away() {
     let h = Home::new();
     h.init();
     damaged_store(&h);
-    // Long enough that the folder goes between two starts, not during one.
-    let mut d = Daemon::start_with(&h, &[("BRAIN_TEST_START_RETRY_MS", "2000")]);
+    let mut d = Daemon::start_with(&h, &[("BRAIN_TEST_START_RETRY_MS", "100")]);
     wait_not_started(&d);
+    let held = hold_between_tries(&h, &d);
     fs::remove_dir_all(h.vault.path()).unwrap();
+    drop(held);
 
     until(
         "the wait for the folder",
@@ -3361,6 +3542,31 @@ fn a_folder_moved_while_a_start_fails_is_followed() {
     assert!(!d.stderr().contains(NOT_STARTED), "{}", d.stderr());
 }
 
+/// The same as the first start opens the folder: the link is looked behind once, and where brain
+/// cannot follow it the daemon still ends with the reason.
+#[cfg(unix)]
+#[test]
+fn a_folder_moved_as_the_daemon_opens_it_is_followed() {
+    let (h, root) = movable();
+    h.run(&["index"]);
+    let gate = h.home.path().join("open-gate");
+    fs::write(&gate, "").unwrap();
+    let waiting = gate.with_extension("waiting");
+    let d = Daemon::start_with(&h, &[("BRAIN_TEST_OPEN_GATE", gate.to_str().unwrap())]);
+    until("the held open", || waiting.exists(), || d.stderr());
+    let to = move_behind_a_link(&root);
+    fs::remove_file(&waiting).unwrap();
+
+    wait_looked_for(&d);
+    if cfg!(target_os = "macos") {
+        wait_followed(&h, &d, &to);
+    } else {
+        let ended = || d.ended.load(std::sync::atomic::Ordering::SeqCst);
+        until("the daemon's end", ended, || d.stderr());
+        assert!(d.stderr().contains("is a link"), "{}", d.stderr());
+    }
+}
+
 /// The same between two tries: the folder is looked for before the start is tried again.
 #[cfg(unix)]
 #[test]
@@ -3368,10 +3574,11 @@ fn a_folder_moved_between_tries_is_followed() {
     let (h, root) = movable();
     h.run(&["index"]);
     let obstacle = blocked_fold(&h);
-    // Long enough that the folder goes between two starts, not during one.
-    let d = Daemon::start_with(&h, &[("BRAIN_TEST_START_RETRY_MS", "3000")]);
+    let d = Daemon::start_with(&h, &[("BRAIN_TEST_START_RETRY_MS", "100")]);
     wait_not_started(&d);
+    let held = hold_between_tries(&h, &d);
     let to = move_behind_a_link(&root);
+    drop(held);
 
     wait_looked_for(&d);
     if cfg!(target_os = "macos") {
@@ -3792,7 +3999,7 @@ fn a_tick_held_up_costs_the_daemon_no_cpu() {
     let h = Home::new();
     h.init();
     let data = h.home.path().join("data");
-    let _held = brain_platform::fs::Lock::acquire(&data.join("slips.lock")).unwrap();
+    let _held = Lock::acquire(&data.join("slips.lock")).unwrap();
     let d = Daemon::start_with(&h, &[("BRAIN_TEST_SLIPS_EVERY_MS", "100")]);
     d.wait_for_passes(1);
     std::thread::sleep(Duration::from_secs(1));
@@ -3874,7 +4081,7 @@ fn the_daemon_opens_the_notes_once_setup_writes_the_config() {
         .join("data")
         .join(brain_index::files::WRITER_LOCK);
     assert!(
-        !brain_platform::fs::Lock::is_held(&writer),
+        !Lock::is_held(&writer),
         "a waiting daemon holds the writer's lock"
     );
     h.put("a.md", &note_with_id(1, "indexed by init"));
@@ -3914,8 +4121,7 @@ fn the_daemon_makes_the_data_folder_private_before_setup() {
     let data = h.home.path().join("data");
     fs::create_dir_all(&data).unwrap();
     fs::set_permissions(&data, fs::Permissions::from_mode(0o755)).unwrap();
-    let held =
-        brain_platform::fs::Lock::acquire(&data.join(brain_index::files::DAEMON_LOCK)).unwrap();
+    let held = Lock::acquire(&data.join(brain_index::files::DAEMON_LOCK)).unwrap();
     let d = Daemon::start(&h);
     until(
         "the wait line",

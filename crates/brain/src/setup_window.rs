@@ -485,12 +485,18 @@ mod tests {
             !said.contains('`') && !said.contains("brain index"),
             "{said}"
         );
-        let status = serde_json::json!({"daemon": true, "search_indexes_built": false});
-        assert_eq!(
-            unbuilt(&status),
-            "its first index was not built within 30 seconds; it goes on building, so answers \
-             from their notes may take a few minutes."
-        );
+        // The second is the status of a folder whose record is not made yet.
+        for status in [
+            serde_json::json!({"daemon": true, "search_indexes_built": false}),
+            serde_json::json!({"daemon": true, "record": "brain is updating its record"}),
+        ] {
+            assert_eq!(running_and_built(&status), (true, false));
+            assert_eq!(
+                unbuilt(&status),
+                "its first index was not built within 30 seconds; it goes on building, so answers \
+                 from their notes may take a few minutes."
+            );
+        }
     }
 
     #[test]

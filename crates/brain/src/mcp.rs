@@ -157,13 +157,15 @@ fn rebuilding(dirs: &Dirs, other: &OtherVault) -> String {
         other.held,
         other.asked.display()
     );
-    if crate::out::writer_at_work(dirs) {
+    let seen = daemon::look(dirs);
+    if daemon::writer_at_work(dirs, seen) {
         return format!(
             "{what} Ask again in a moment; if this stays the same, say that brain could not rebuild it."
         );
     }
     left_stopped(
         dirs,
+        seen,
         &format!("{what} brain's background updating is not running. Say so in plain words."),
     )
 }
@@ -171,11 +173,11 @@ fn rebuilding(dirs: &Dirs, other: &OtherVault) -> String {
 /// What a reply says of a daemon whose start fails.
 pub(crate) const TRIES_AGAIN: &str = "It has not started yet and tries again by itself. Do not start it, give no command, and do not offer to turn it on.";
 
-/// A reply that finds no daemon: the person is never handed a command unasked, and a daemon they
-/// stopped stays stopped until they say yes, which they are asked once.
-fn left_stopped(dirs: &Dirs, what: &str) -> String {
+/// A reply that has `seen` no daemon that serves: the person is never handed a command unasked, and
+/// a daemon they stopped stays stopped until they say yes, which they are asked once.
+fn left_stopped(dirs: &Dirs, seen: Daemon, what: &str) -> String {
     // One whose start fails is there: nothing is to be turned on.
-    if daemon::retrying(dirs) {
+    if seen == Daemon::Retrying {
         return format!("{what} {TRIES_AGAIN}");
     }
     // The yes can only work where `cli::start` finds the install.
@@ -1310,8 +1312,9 @@ impl Call<'_> {
             gap.hold(&mut self.gaps());
         }
         let mut out = Vec::new();
-        if !daemon::serving(&self.dirs) {
-            out.push(left_stopped(&self.dirs, NO_DAEMON));
+        match daemon::look(&self.dirs) {
+            Daemon::Serving => {}
+            seen => out.push(left_stopped(&self.dirs, seen, NO_DAEMON)),
         }
         let shown: Vec<&Hit> = found.hits.iter().chain(&found.near).collect();
         if is_gap(&found) {
@@ -1415,9 +1418,11 @@ impl Server {
                     .map_or_else(|| cut(&said, ERROR_BYTES), fenced)
             };
             let updating = || {
-                Ok(crate::out::updating(&state.dirs, || {
-                    left_stopped(&state.dirs, NO_RECORD)
-                }))
+                Ok(daemon::updating(
+                    &state.dirs,
+                    daemon::look(&state.dirs),
+                    |seen| left_stopped(&state.dirs, seen, NO_RECORD),
+                ))
             };
             // A tool that went on without the record, and then needed it, is answered too.
             let answered = |out: anyhow::Result<String>| match out {
@@ -2013,8 +2018,8 @@ impl Server {
         self.blocking("share", a, |s, a| {
             let vault = Vault::open(&Config::load(&s.dirs)?.vault)?;
             let said = share::last_failure(&s.dirs)?.map(|failed| cut(&failed, ERROR_BYTES) + "\n");
-            share::ask(&s.dirs, &vault, &a.folder, s.clock.now(), || {
-                left_stopped(&s.dirs, NO_WINDOW)
+            share::ask(&s.dirs, &vault, &a.folder, s.clock.now(), |seen| {
+                left_stopped(&s.dirs, seen, NO_WINDOW)
             })?;
             Ok(said.unwrap_or_default() + share::ASKED)
         })
@@ -2687,8 +2692,40 @@ fn open_state(dirs: &Dirs, clock: Box<dyn Clock>, o: Opened) -> anyhow::Result<S
 #[cfg(test)]
 mod tests {
     use brain_index::Written;
+    use brain_platform::fs::Lock;
 
     use super::*;
+
+    /// A daemon can start between two looks, so a reply speaks of the one it was given. One that has
+    /// just started, and has yet to take the writer's lock, is a writer to wait for.
+    #[test]
+    fn a_daemon_that_has_just_started_is_not_said_to_be_stopped() {
+        let home = tempfile::tempdir().unwrap();
+        let dirs = Dirs::from_home(home.path());
+        create_dir_private(&dirs.data).unwrap();
+        let other = OtherVault {
+            held: "/notes/old".into(),
+            asked: "/notes/new".into(),
+        };
+        let stopped = "background updating is not running";
+        assert!(rebuilding(&dirs, &other).contains(stopped));
+        assert!(left_stopped(&dirs, Daemon::Retrying, "x").contains(TRIES_AGAIN));
+        assert!(!left_stopped(&dirs, Daemon::Stopped, "x").contains(TRIES_AGAIN));
+
+        let lock = |name| Lock::acquire(&dirs.data.join(name)).unwrap();
+        let _daemon = lock(brain_index::files::DAEMON_LOCK);
+
+        let said = rebuilding(&dirs, &other);
+        assert!(!said.contains(stopped), "{said}");
+        assert!(said.contains("Ask again in a moment"), "{said}");
+        let said = daemon::updating(&dirs, daemon::look(&dirs), |_| "idle".into());
+        assert!(said.contains("is updating its record"), "{said}");
+
+        // A try holds the writer's lock too.
+        let _failing = lock(brain_index::files::START_RETRY_LOCK);
+        let _writer = lock(brain_index::files::WRITER_LOCK);
+        assert!(rebuilding(&dirs, &other).contains(TRIES_AGAIN));
+    }
 
     /// A server tells the AI the instructions it was opened with, not a constant of its own.
     #[test]

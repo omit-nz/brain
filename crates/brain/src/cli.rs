@@ -985,7 +985,7 @@ pub fn run(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
         Err(e) if e.chain().any(|c| c.is::<Updating>()) => {
             println!(
                 "{}",
-                crate::out::updating(dirs, crate::out::make_the_record)
+                daemon::updating(dirs, daemon::look(dirs), make_the_record)
             );
             Ok(())
         }
@@ -1440,9 +1440,12 @@ fn reindex(dirs: &Dirs, clock: &dyn Clock) -> anyhow::Result<()> {
     let config = Config::load(dirs)?;
     let vault = Vault::open(&config.vault)?;
     let Some(_lock) = Lock::try_acquire(&writer_lock(dirs))? else {
-        println!(
-            "brain's daemon keeps the index up to date, or another brain command is updating it now"
-        );
+        // During a try of a start that fails, the daemon holds the lock and keeps nothing up to date.
+        let said = match daemon::look(dirs) {
+            Daemon::Retrying => make_the_record(Daemon::Retrying),
+            _ => "brain's daemon keeps the index up to date, or another brain command is updating it now".into(),
+        };
+        println!("{said}");
         return Ok(());
     };
     let mut idx = daemon::writer_index(dirs, &vault, clock.now())?;
@@ -2645,9 +2648,9 @@ fn share_folder(dirs: &Dirs, folder: &str, now: jiff::Timestamp) -> anyhow::Resu
     if let Some(failed) = share::last_failure(dirs)? {
         println!("{}", terminal(&failed));
     }
-    share::ask(dirs, &Vault::open(&config.vault)?, folder, now, || {
+    share::ask(dirs, &Vault::open(&config.vault)?, folder, now, |seen| {
         daemon::not_serving(
-            dirs,
+            seen,
             "brain is not running; start it with `brain start`, then ask again",
         )
     })?;
@@ -2676,7 +2679,25 @@ fn shared_line(root: &Path, folder: Option<&str>) -> String {
 const NOT_BUILT: &str =
     "search indexes not built; they build at the next `brain index` or when the daemon starts";
 
+/// What is said of the record while the daemon's start fails.
+const NOT_UPDATED: &str = "brain has not finished updating its record of your notes";
+
+/// The daemon's line in status while its start fails.
 const DAEMON_RETRYING: &str = "daemon: not started yet; it tries again, and its output says why";
+
+/// What a person at a terminal is told when no writer is making the record: to make it, or that
+/// the daemon `seen` tries again.
+fn make_the_record(seen: Daemon) -> String {
+    if seen == Daemon::Retrying {
+        return format!("{NOT_UPDATED}\n{DAEMON_RETRYING}");
+    }
+    let how = if service::SUPPORTED {
+        "start brain with `brain start`, or run `brain index`"
+    } else {
+        "run `brain index`"
+    };
+    format!("brain needs to update its record of your notes: {how}")
+}
 
 /// What status says with no record of the notes to count from, as while a first upgrade fails.
 fn status_with_no_record(
@@ -2689,16 +2710,16 @@ fn status_with_no_record(
     let daemon = daemon::look(dirs);
     let retrying = daemon == Daemon::Retrying;
     let why = if retrying {
-        "brain has not finished updating its record of your notes".into()
+        NOT_UPDATED.into()
     } else {
-        crate::out::updating(dirs, crate::out::make_the_record)
+        daemon::updating(dirs, daemon, make_the_record)
     };
     let version = env!("CARGO_PKG_VERSION");
     if as_json {
         let v = json!({
             "daemon": daemon == Daemon::Serving,
             "daemon_retrying": retrying,
-            "index": why,
+            "record": why,
             "setup_unreadable": setup,
             "hours_unreadable": hours,
             "store_unreadable": stores,

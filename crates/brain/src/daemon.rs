@@ -1,9 +1,9 @@
 //! `brain daemon`: the index's one writer. Once there is a config it holds the writer lock, also
 //! while it waits for a notes folder that is away; before setup, and between the tries of a start
-//! that fails, it does not. From a start that failed until one goes through it holds
-//! `start-retry.lock`. It watches the vault and brings the index up to date after any change that
-//! can matter, so a saved note is searchable seconds later. `brain index` and `brain import` defer
-//! to it.
+//! that fails, it does not. From a start that failed, or that waits for a notes folder that is
+//! away, until one goes through it holds `start-retry.lock`. It watches the vault and brings the
+//! index up to date after any change that can matter, so a saved note is searchable seconds later.
+//! `brain index` and `brain import` defer to it.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -102,7 +102,7 @@ pub fn writer_lock(dirs: &Dirs) -> PathBuf {
 }
 
 /// Whether a daemon is there, serving or not. Any writer holds `writer.lock`; only a daemon holds
-/// this one. What is promised of the daemon's work asks `serving`.
+/// this one. What is promised of the daemon's work asks `look`.
 pub fn running(dirs: &Dirs) -> bool {
     Lock::is_held(&dirs.data.join(brain_index::files::DAEMON_LOCK))
 }
@@ -112,14 +112,16 @@ pub fn running(dirs: &Dirs) -> bool {
 pub enum Daemon {
     /// None runs.
     Stopped,
-    /// One runs and its start fails: it does nothing it is left until one goes through.
+    /// One runs and has not started: a start failed, or the notes folder is away. It does nothing
+    /// it is left until a start goes through: during a try, between two, and while it waits.
     Retrying,
     /// One runs, and no start of it has failed since the last that went through. A release that
     /// does not hold `START_RETRY_LOCK` always reads so, as does a daemon that could not make it.
     Serving,
 }
 
-/// What the daemon is now, from one look.
+/// What the daemon is now, from one look. Whoever answers by it looks once and matches that: a
+/// daemon can start between two.
 pub fn look(dirs: &Dirs) -> Daemon {
     if !running(dirs) {
         Daemon::Stopped
@@ -130,23 +132,31 @@ pub fn look(dirs: &Dirs) -> Daemon {
     }
 }
 
-/// Whether a daemon is there and its start fails: during a try, between two, and while it waits
-/// for a notes folder that went meanwhile.
-pub fn retrying(dirs: &Dirs) -> bool {
-    look(dirs) == Daemon::Retrying
-}
-
-/// Whether a daemon is there to do what it is left: a window to open, a post to make.
-pub fn serving(dirs: &Dirs) -> bool {
-    look(dirs) == Daemon::Serving
-}
-
-/// Why nothing can be left for the daemon at a terminal, once `serving` says so.
-pub fn not_serving(dirs: &Dirs, stopped: &str) -> String {
-    if retrying(dirs) {
+/// Why nothing can be left at a terminal for a daemon `seen` not to serve.
+pub fn not_serving(seen: Daemon, stopped: &str) -> String {
+    if seen == Daemon::Retrying {
         return "brain has not started yet and tries again by itself; `brain status` says when it runs, then ask again".into();
     }
     stopped.into()
+}
+
+/// What a reader says while brain has no record of the notes to answer from: a writer holding
+/// `writer.lock` is making it, or none is and `idle` says what then of the daemon `seen`.
+pub fn updating(dirs: &Dirs, seen: Daemon, idle: impl FnOnce(Daemon) -> String) -> String {
+    if writer_at_work(dirs, seen) {
+        return "brain is updating its record of your notes; ask again in a moment".into();
+    }
+    idle(seen)
+}
+
+/// Whether the daemon `seen` or another command is there to write. One that serves may have yet to
+/// take `writer.lock`, and one whose start fails holds it during a try and writes nothing.
+pub fn writer_at_work(dirs: &Dirs, seen: Daemon) -> bool {
+    match seen {
+        Daemon::Serving => true,
+        Daemon::Retrying => false,
+        Daemon::Stopped => Lock::is_held(&writer_lock(dirs)),
+    }
 }
 
 /// What an import or a pull says of its new notes when another process holds the writer lock. A
@@ -447,10 +457,11 @@ fn cause(line: &str) -> String {
     out
 }
 
-/// What the daemon keeps of a start that fails, through every try and wait until one goes through,
-/// and when it next looks for a release meanwhile.
+/// What the daemon keeps of a start that fails or waits, until one goes through, and when it next
+/// looks for a release meanwhile.
 struct Failing {
-    /// `START_RETRY_LOCK`, held from the first failed start: what `look` tells it by.
+    /// `START_RETRY_LOCK`, held from the first start that did not go through: what `look` tells it
+    /// by.
     lock: Option<Lock>,
     said: SaidOnce,
     next_check: Instant,
@@ -468,8 +479,8 @@ impl Failing {
         }
     }
 
-    /// A start failed. Where the lock cannot be taken, as on a full disk, the daemon goes on and
-    /// reads as one that serves, and the next failed start tries for it again.
+    /// A start failed, or waits for its folder. Where the lock cannot be taken, as on a full disk,
+    /// the daemon goes on and reads as one that serves, and the next such start tries for it again.
     fn failed(&mut self, dirs: &Dirs) {
         if self.lock.is_some() {
             return;
@@ -492,10 +503,48 @@ impl Failing {
         );
     }
 
-    /// A start went through.
+    /// A start went through, or there is none to make.
     fn over(&mut self) {
         self.lock = None;
         self.said = SaidOnce::default();
+    }
+
+    /// Says why a start failed, once for each cause, and waits for the next try, or gives the
+    /// version of a release installed meanwhile.
+    fn wait(
+        &mut self,
+        dirs: &Dirs,
+        clock: &dyn Clock,
+        from_dir: Option<&Path>,
+        why: &anyhow::Error,
+    ) -> Option<String> {
+        let line = format!("brain did not start, and tries again: {why:#}");
+        self.said.say_as(cause(&line), &line);
+        let installed = self.update(dirs, clock, from_dir);
+        if installed.is_none() {
+            std::thread::sleep(test_ms("BRAIN_TEST_START_RETRY_MS").unwrap_or(START_RETRY));
+        }
+        installed
+    }
+
+    /// The writer's lock, or the version of a release installed before it could be taken. Taking it
+    /// makes a file, so a folder that refuses one, as on a full disk, is a start that failed.
+    fn writer(
+        &mut self,
+        dirs: &Dirs,
+        clock: &dyn Clock,
+        from_dir: Option<&Path>,
+    ) -> Result<Lock, String> {
+        loop {
+            let why = match wait_for(&writer_lock(dirs)) {
+                Ok(lock) => return Ok(lock),
+                Err(e) => e.context("taking writer.lock"),
+            };
+            self.failed(dirs);
+            if let Some(v) = self.wait(dirs, clock, from_dir, &why) {
+                return Err(v);
+            }
+        }
     }
 
     /// The version of a release installed meanwhile, looked for at once, then once a day, and every
@@ -631,7 +680,8 @@ impl Ear {
     }
 
     /// Whether `result` asks for a pass. An error asks for one, and so does a notice to look again
-    /// (`need_rescan`), but neither is word that the watch hears: the notice says reports were lost.
+    /// (`need_rescan`), but neither is word that the watch hears: the notice says reports were
+    /// lost.
     fn take_in(&mut self, root: &Path, result: &DebounceEventResult, now: Instant) -> bool {
         let mut kinds = Vec::new();
         for event in result.iter().flatten() {
@@ -947,7 +997,9 @@ pub fn run(dirs: &Dirs, clock: Arc<dyn Clock>, from_dir: Option<&Path>) -> anyho
     // A `brain init` over another folder ends one service and starts the next on that vault.
     let v = loop {
         let update = || update_self(dirs, &*clock, from_dir).ok().flatten();
-        if let Some(v) = wait_for_config(dirs, update, || std::thread::sleep(CONFIG_EVERY)) {
+        if let Some(v) = wait_for_config(dirs, &mut failing, update, || {
+            std::thread::sleep(CONFIG_EVERY)
+        }) {
             break v;
         }
         if let Some(v) = serve(dirs, &clock, from_dir, &mut failing)? {
@@ -957,26 +1009,27 @@ pub fn run(dirs: &Dirs, clock: Arc<dyn Clock>, from_dir: Option<&Path>) -> anyho
     eprintln!("installed brain {v}; starting it");
     let exe = update::install_dir(&dirs.bin).join(update::exe_name());
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
-    let started = hand_over(host, control, daemon, || {
-        // On Windows the next release runs as a child, and may need it for a start of its own.
-        drop(failing);
+    let started = hand_over(host, control, failing, daemon, || {
         process::replace(&exe, &args)
     });
     Err(anyhow::Error::new(started).context(format!("starting {}", exe.display())))
 }
 
-/// Lets go of the control endpoint, the host and `daemon.lock`, in that order, then calls
-/// `start`: on Windows the next release runs as a child of this process, and anything still held
-/// would block it.
+/// Lets go of the control endpoint, the host, `start-retry.lock` and `daemon.lock`, in that order,
+/// then calls `start`: on Windows the next release runs as a child of this process, and anything
+/// still held would block it.
 fn hand_over<T>(
     host: Option<web::Host>,
     control: Option<Control>,
+    failing: Failing,
     daemon: Lock,
     start: impl FnOnce() -> T,
 ) -> T {
     // First, so nobody is given the port of a host that has closed.
     drop(control);
     drop(host);
+    // The next release may need its lock for a start of its own.
+    drop(failing);
     // Last: a daemon waiting for it binds the endpoint next, which must find this one's gone.
     drop(daemon);
     start()
@@ -1008,10 +1061,12 @@ fn say_up(dirs: &Dirs) {
 /// Returns once there is a config, or one that cannot be read, which `serve` says; or with the
 /// version of an update it installed meanwhile, looked for once a day as `serve` does. No
 /// `writer.lock` is held meanwhile, so a `brain setup` in a terminal builds the index itself, and a
-/// config it writes during an update is found by the release that update starts. `update` installs
-/// one, and `pause` is what goes by between two looks for a config.
+/// config it writes during an update is found by the release that update starts. With no config
+/// there is no start to make, so none that failed is held on to. `update` installs one, and `pause`
+/// is what goes by between two looks for a config.
 fn wait_for_config(
     dirs: &Dirs,
+    failing: &mut Failing,
     mut update: impl FnMut() -> Option<String>,
     mut pause: impl FnMut(),
 ) -> Option<String> {
@@ -1019,6 +1074,7 @@ fn wait_for_config(
     let mut last_update: Option<Instant> = None;
     while matches!(Config::find(dirs), Ok(None)) {
         if !said {
+            failing.over();
             eprintln!("waiting for setup: `brain setup` chooses your notes folder");
             // There is no store to open yet.
             say_up(dirs);
@@ -1223,14 +1279,18 @@ fn chats(dirs: &Dirs) -> Option<brain_chats::supervise::Supervisor> {
 
 /// The daemon's work, holding the writer lock and the vault watcher, which it lets go of when it
 /// returns: with the version it installed, or with nothing when the config names another vault.
-/// Between the tries of a start that fails it lets go of the writer lock too, and `failing` says so.
+/// Between the tries of a start that fails it lets go of the writer lock too, and `failing` says
+/// so.
 fn serve(
     dirs: &Dirs,
     clock: &Arc<dyn Clock>,
     from_dir: Option<&Path>,
     failing: &mut Failing,
 ) -> anyhow::Result<Option<String>> {
-    let mut writer = Some(wait_for(&writer_lock(dirs))?);
+    let mut writer = match failing.writer(dirs, &**clock, from_dir) {
+        Ok(lock) => Some(lock),
+        Err(v) => return Ok(Some(v)),
+    };
     // Held until this returns, before the daemon's lock goes, so no two daemons run a reader. A
     // start that fails keeps it: the one reader reads on, and it needs no record of the notes.
     let _chats = chats(dirs);
@@ -1246,7 +1306,11 @@ fn serve(
     {
         eprintln!("{}", terminal(&format!("{e:#}")));
     }
+    // Whether the wait ended at a link, which is refused when it is opened.
+    let mut link = false;
     while !is_folder(&root) {
+        // Nothing runs until the folder is back, so nothing is left for this daemon meanwhile.
+        failing.failed(dirs);
         // Where the folder was: a link left there is not resolved, or the folder it leads to
         // would be the one already known.
         let known = match (root.parent(), root.file_name()) {
@@ -1260,6 +1324,7 @@ fn serve(
         }
         // A link brain cannot follow is the person's to sort out, and opening it says how.
         if root.is_dir() {
+            link = true;
             break;
         }
         if let Some(v) = failing.update(dirs, &**clock, from_dir) {
@@ -1268,21 +1333,25 @@ fn serve(
         std::thread::sleep(RETRY);
     }
     let mut watch = FedWatch::new();
-    let start_retry = test_ms("BRAIN_TEST_START_RETRY_MS").unwrap_or(START_RETRY);
     // The writer's start upgrades the record. One that fails is tried again rather than exited on:
     // only macOS restarts the daemon, and only a running one takes the release that mends it.
     let (vault, mut idx) = loop {
         if writer.is_none() {
-            writer = Some(wait_for(&writer_lock(dirs))?);
-            // Whatever the sleep and that wait held through: a folder moved, a link left where it
-            // was too, or another one named, is not started again.
-            if !is_folder(&root) || another_vault(dirs, &root) {
+            writer = match failing.writer(dirs, &**clock, from_dir) {
+                Ok(lock) => Some(lock),
+                Err(v) => return Ok(Some(v)),
+            };
+            // Another folder named through the sleep and that wait is not started over the old one.
+            // One that moved is found as it is opened.
+            if another_vault(dirs, &root) {
                 return Ok(None);
             }
         }
+        wait_at_gate("BRAIN_TEST_OPEN_GATE");
         let vault = match Vault::open(&root) {
-            // Moved while this started: the wait above finds it.
-            Err(_) if !root.is_dir() => return Ok(None),
+            // Moved while this started, a link left where it was too: the wait above finds it, and
+            // ends at a link it cannot follow, which is then refused here.
+            Err(_) if !root.is_dir() || (!link && !is_folder(&root)) => return Ok(None),
             vault => vault?,
         };
         wait_at_gate("BRAIN_TEST_START_GATE");
@@ -1300,12 +1369,9 @@ fn serve(
         if !is_folder(&root) || another_vault(dirs, &root) {
             return Ok(None);
         }
-        let line = format!("brain did not start, and tries again: {e:#}");
-        failing.said.say_as(cause(&line), &line);
-        if let Some(v) = failing.update(dirs, &**clock, from_dir) {
+        if let Some(v) = failing.wait(dirs, &**clock, from_dir, &e) {
             return Ok(Some(v));
         }
-        std::thread::sleep(start_retry);
     };
     failing.over();
     let mut last_update = failing.answered;
@@ -2470,6 +2536,31 @@ mod tests {
         );
     }
 
+    /// A lock that could not be taken is tried for at the next failed start, and once a start goes
+    /// through it is free and the same cause would be said again.
+    #[test]
+    fn a_failed_start_takes_its_lock_late_and_one_that_goes_through_forgets_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let dirs = Dirs::from_home(dir.path());
+        create_dir_private(&dirs.data).unwrap();
+        let lock = dirs.data.join(brain_index::files::START_RETRY_LOCK);
+        // No file can be made where a folder is.
+        create_dir_private(&lock).unwrap();
+        let mut failing = Failing::new();
+        failing.failed(&dirs);
+        assert!(failing.lock.is_none());
+        assert_eq!(failing.said.0.lock().unwrap().len(), 1);
+
+        let name = Path::new(brain_index::files::START_RETRY_LOCK);
+        rename_within(&dirs.data, name, Path::new("aside")).unwrap();
+        failing.failed(&dirs);
+        assert!(Lock::is_held(&lock));
+
+        failing.over();
+        assert!(!Lock::is_held(&lock));
+        assert!(failing.said.0.lock().unwrap().is_empty());
+    }
+
     /// The wait is a minute, so only a loop that gives up early can miss the report, and only one
     /// that sleeps the whole of it can take half.
     #[test]
@@ -2521,7 +2612,8 @@ mod tests {
     }
 
     /// With no time left, a report already queued still counts, and more than `MOST_QUEUED` of what
-    /// does not matter is not read through: a watcher that never stops sending cannot hold this wait.
+    /// does not matter is not read through: a watcher that never stops sending cannot hold this
+    /// wait.
     #[test]
     fn a_wait_that_is_over_reads_what_is_queued_and_returns() {
         let (tx, rx) = mpsc::channel();
@@ -2857,9 +2949,13 @@ mod tests {
         );
         let port = host.as_ref().unwrap().port();
         assert_eq!(views(&dirs), Some(Views::On(port)));
-        let free = hand_over(host, control, lock, || {
+        let retry_path = dirs.data.join(brain_index::files::START_RETRY_LOCK);
+        let mut failing = Failing::new();
+        failing.failed(&dirs);
+        assert!(Lock::is_held(&retry_path));
+        let free = hand_over(host, control, failing, lock, || {
             (
-                !Lock::is_held(&lock_path),
+                !Lock::is_held(&lock_path) && !Lock::is_held(&retry_path),
                 !brains_page_at(port),
                 matches!(
                     ipc::connect(&dirs.data, ipc::CONTROL, CONTROL_TIMEOUT, CONTROL_TIMEOUT),
@@ -2870,7 +2966,7 @@ mod tests {
         assert_eq!(
             free,
             (true, true, true),
-            "lock free, port refused, endpoint gone"
+            "locks free, port refused, endpoint gone"
         );
     }
 
@@ -2902,7 +2998,7 @@ mod tests {
         let control = Control::start(&dirs.data, launcher, CONTROL_TIMEOUT).unwrap();
         assert_eq!(views(&dirs), Some(on));
         let lock = Lock::acquire(&dirs.data.join(brain_index::files::DAEMON_LOCK)).unwrap();
-        hand_over(Some(host), Some(control), lock, || ());
+        hand_over(Some(host), Some(control), Failing::new(), lock, || ());
         let seen = seen.recv().unwrap();
         assert_eq!(seen, None, "the endpoint answers while the host closes");
     }
@@ -2963,7 +3059,7 @@ mod tests {
         assert_eq!(said, Some(Views::On(host.as_ref().unwrap().port())));
         let _another = client();
         let lock = Lock::acquire(&dirs.data.join(brain_index::files::DAEMON_LOCK)).unwrap();
-        assert!(hand_over(host, control, lock, || true));
+        assert!(hand_over(host, control, Failing::new(), lock, || true));
     }
 
     /// Each byte comes soon and the whole message never does: the one limit is for all of it.
@@ -3035,8 +3131,8 @@ mod tests {
         );
     }
 
-    /// The endpoint's thread is one of the test's own, which waits for a client that cannot come and
-    /// looks at no stop: the endpoint's own may see the stop before it waits, and end.
+    /// The endpoint's thread is one of the test's own, which waits for a client that cannot come
+    /// and looks at no stop: the endpoint's own may see the stop before it waits, and end.
     #[test]
     fn an_update_goes_on_when_the_endpoint_is_gone() {
         let (_dir, dirs, host, control) = started(CONTROL_TIMEOUT);
@@ -3054,7 +3150,9 @@ mod tests {
             ends_within: Duration::from_millis(200),
         };
         let lock = Lock::acquire(&dirs.data.join(brain_index::files::DAEMON_LOCK)).unwrap();
-        assert!(hand_over(host, Some(control), lock, || true));
+        assert!(hand_over(host, Some(control), Failing::new(), lock, || {
+            true
+        }));
         assert_eq!(ended.try_recv(), Err(TryRecvError::Empty), "it had ended");
         drop(client);
         ended.recv().unwrap();
@@ -3078,7 +3176,10 @@ mod tests {
                 Config::update(&dirs, |_| Ok(Config::new(vault, "riley".into()))).unwrap();
             }
         };
-        assert_eq!(wait_for_config(&dirs, update, pause), None);
+        assert_eq!(
+            wait_for_config(&dirs, &mut Failing::new(), update, pause),
+            None
+        );
         assert_eq!((updates.get(), pauses.get()), (1, 3));
     }
 
@@ -3149,7 +3250,8 @@ mod tests {
         assert!(!ear.was_deaf_lately(start));
     }
 
-    /// What the watch before it reported is not said of a new one, and one still open keeps its own.
+    /// What the watch before it reported is not said of a new one, and one still open keeps its
+    /// own.
     #[test]
     fn a_new_watch_has_received_nothing() {
         let root = Path::new("/v");
