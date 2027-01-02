@@ -1,0 +1,7 @@
+{
+  "name": "brain-by-omit",
+  "description": "Your AI remembers your business, so you can give it more work.",
+  "author": { "name": "omit" },
+  "license": "Apache-2.0",
+  "repository": "https://github.com/omit-nz/brain"
+}

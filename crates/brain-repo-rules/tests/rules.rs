@@ -6314,3 +6314,97 @@ fn an_onnx_runtime_that_sends_telemetry_itself_is_found() {
         assert_eq!(runtime_too_new(path, fine), Vec::<String>::new(), "{fine}");
     }
 }
+
+/// The Claude directory follows this repository, so what it installs is held to what brain ships.
+/// The bundle names no version: main's is not the release's, and with none every change reaches
+/// the people who have it.
+#[test]
+fn the_directory_bundle_is_what_brain_ships() {
+    let read = |path: &str| {
+        fs::read_to_string(root().join(path))
+            .unwrap_or_else(|e| panic!("{path}: {e}"))
+            .replace("\r\n", "\n")
+    };
+    let manifest = read("directory/brain/.claude-plugin/plugin.json");
+    let manifest = &YamlLoader::load_from_str(&manifest).unwrap()[0];
+    assert_eq!(manifest["name"].as_str(), Some("brain-by-omit"));
+    assert!(manifest["version"].is_badvalue(), "a version goes stale");
+    // The manifest can declare hooks and servers inline, so its keys are held too.
+    let keys: Vec<_> = manifest
+        .as_hash()
+        .unwrap()
+        .keys()
+        .filter_map(Yaml::as_str)
+        .collect();
+    assert_eq!(
+        keys,
+        ["name", "description", "author", "license", "repository"]
+    );
+
+    // Exactly these files: an added hook or skill would run on the computers of everyone who has it.
+    let mut shipped = Vec::new();
+    let mut folders = vec![root().join("directory/brain")];
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+            } else {
+                let path = path.strip_prefix(root().join("directory/brain")).unwrap();
+                shipped.push(path.to_string_lossy().replace('\\', "/"));
+            }
+        }
+    }
+    shipped.sort();
+    assert_eq!(
+        shipped,
+        [
+            ".claude-plugin/icon.png",
+            ".claude-plugin/plugin.json",
+            ".mcp.json",
+            "LICENSE",
+            "NOTICE",
+            "README.md",
+            "skills/brain/SKILL.md",
+            "start.sh",
+        ]
+    );
+
+    let servers = read("directory/brain/.mcp.json");
+    let servers = &YamlLoader::load_from_str(&servers).unwrap()[0];
+    let count = |yaml: &Yaml| yaml.as_hash().map(|hash| hash.len());
+    assert_eq!(count(servers), Some(1), "only mcpServers");
+    assert_eq!(count(&servers["mcpServers"]), Some(1), "one server");
+    let server = &servers["mcpServers"]["brain"];
+    assert_eq!(
+        count(server),
+        Some(2),
+        "a command and its arguments, no env"
+    );
+    assert_eq!(server["command"].as_str(), Some("sh"));
+    let args: Vec<_> = server["args"]
+        .as_vec()
+        .unwrap()
+        .iter()
+        .filter_map(Yaml::as_str)
+        .collect();
+    assert_eq!(args, ["${CLAUDE_PLUGIN_ROOT}/start.sh"]);
+    assert_eq!(
+        read("directory/brain/start.sh"),
+        "#!/bin/sh\nexec brain mcp --door claude-code\n"
+    );
+
+    for (bundled, source) in [
+        ("directory/brain/skills/brain/SKILL.md", "plugin/SKILL.md"),
+        ("directory/brain/LICENSE", "LICENSE"),
+        ("directory/brain/NOTICE", "NOTICE"),
+    ] {
+        assert_eq!(read(bundled), read(source), "{bundled} is not {source}");
+    }
+    // The directory takes its listing icon from here, once, at the first save.
+    let icon = |path: &str| fs::read(root().join(path)).unwrap_or_else(|e| panic!("{path}: {e}"));
+    assert!(
+        icon("directory/brain/.claude-plugin/icon.png") == icon("mcpb/icon.png"),
+        "the bundle's icon is not brain's"
+    );
+}
