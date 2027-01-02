@@ -374,6 +374,8 @@ fn a_name_is_found_behind_a_word_written_against_it() {
     // The name's own words keep their space.
     let row = [client("k", &["شركة النور"])];
     assert_eq!(titled(&row, "شركةالنور"), None);
+    // Only an article loses its alef: another name's first letter stays.
+    assert_eq!(titled(&[client("k", &["احمد"])], "محمد"), None);
 }
 
 /// Thai and Lao am decompose, and are still letters of their words: what is left of a name
