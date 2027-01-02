@@ -16,6 +16,7 @@ pub mod norm;
 mod note;
 mod prose;
 mod redact;
+pub mod script;
 mod secrets;
 pub mod sharing;
 mod vault;
