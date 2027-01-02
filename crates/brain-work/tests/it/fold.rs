@@ -415,3 +415,32 @@ fn an_unreadable_work_db_loses_nothing_kept_from_being_read() {
         0
     );
 }
+
+/// The posts about passed dates are not on main yet. What 0.14.1 told stays told: its own question
+/// for a date no post tells of, asked of `brain.db`, finds only what it never told.
+#[test]
+fn a_date_0_14_1_told_is_not_told_again() {
+    const UNTOLD_BY_0_14_1: &str = "
+        SELECT p.node, p.date
+          FROM (SELECT id AS node, target_date AS date FROM work_nodes
+                 WHERE state NOT IN ('done', 'dropped') AND target_date < ?1
+                UNION
+                SELECT id, due FROM work_nodes
+                 WHERE state NOT IN ('done', 'dropped') AND due < ?1) p
+         WHERE NOT EXISTS (SELECT 1 FROM work_late t WHERE t.node = p.node AND t.date = p.date)";
+    let f = Folder::new();
+    drop(f.released());
+
+    f.start().unwrap();
+
+    let untold: Vec<(String, i64)> = f
+        .open(files::BRAIN)
+        .prepare(UNTOLD_BY_0_14_1)
+        .unwrap()
+        .query_map([i64::MAX], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    let never_told = "0194f000-0000-7000-8000-000000000002".to_string();
+    assert_eq!(untold, [(never_told, 1_800_000_000_000)]);
+}
