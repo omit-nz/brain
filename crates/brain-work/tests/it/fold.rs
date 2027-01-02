@@ -332,12 +332,83 @@ fn a_run_cut_before_the_stub_takes_the_graph_once_and_says_nothing() {
         let _ = fs::remove_file(f.at(&format!("{}{end}", files::WORK)));
     }
     fs::write(f.at(files::WORK), whole).unwrap();
-    f.open(files::BRAIN)
-        .execute("DELETE FROM meta WHERE key = ?1", ["folded:work.db"])
-        .unwrap();
+    fs::remove_file(f.at(files::BRAIN_MADE)).unwrap();
 
     f.start().unwrap();
 
     assert_eq!(rows(&f.open(files::BRAIN), "work_nodes"), held);
     assert_eq!(notices(&f), "");
+}
+
+/// A graph left unmerged is left once, and stops no sharing: it says nothing of it.
+#[test]
+fn a_graph_left_unmerged_is_left_once_and_keeps_sharing() {
+    let f = Folder::new();
+    f.start().unwrap();
+    let brain = f.open(files::BRAIN);
+    brain
+        .execute("DELETE FROM meta WHERE key = ?1", ["folded:work.db"])
+        .unwrap();
+    brain
+        .execute("UPDATE vaults SET shared_folder = 'team'", [])
+        .unwrap();
+    let mut work = Work::open_in(f.data.path()).unwrap();
+    verbs::add(
+        work.conn(),
+        Writer::Person,
+        1,
+        "Call the mill",
+        None,
+        None,
+        Claim::default(),
+    )
+    .unwrap();
+    drop(work);
+    drop(f.released());
+    let whole = fs::read(f.at(files::WORK)).unwrap();
+
+    f.start().unwrap();
+
+    let shared: String = brain
+        .query_row("SELECT shared_folder FROM vaults", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(shared, "team");
+
+    // As a run cut before its stub leaves it.
+    for end in ["-wal", "-shm"] {
+        let _ = fs::remove_file(f.at(&format!("{}{end}", files::WORK)));
+    }
+    fs::write(f.at(files::WORK), whole).unwrap();
+    f.start().unwrap();
+
+    let said = notices(&f);
+    assert!(!said.contains("ran again"), "{said}");
+}
+
+#[test]
+fn an_unreadable_work_db_loses_nothing_kept_from_being_read() {
+    let f = Folder::new();
+    f.start().unwrap();
+    for end in ["-wal", "-shm"] {
+        let _ = fs::remove_file(f.at(&format!("{}{end}", files::WORK)));
+    }
+    let junk = [
+        b"SQLite format 3\0".to_vec(),
+        b"not a database ".repeat(400),
+    ]
+    .concat();
+    fs::write(f.at(files::WORK), junk).unwrap();
+
+    f.start().unwrap();
+
+    let brain = f.open(files::BRAIN);
+    let count = |sql: &str| -> i64 { brain.query_row(sql, [], |r| r.get(0)).unwrap() };
+    assert_eq!(
+        count("SELECT count(*) FROM session_meta WHERE key = 'paused'"),
+        0
+    );
+    assert_eq!(
+        count("SELECT count(*) FROM meta WHERE key = 'notice.fence_loss'"),
+        0
+    );
 }

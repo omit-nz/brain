@@ -251,11 +251,15 @@ fn fold(
     all?;
     // A file's `meta` writes its gap over the one there.
     let was = store::gap(&tx)?;
+    // Whether any source may carry something said since the upgrade.
+    let mut heard = !unreadable.is_empty();
     for (i, ((l, _), (number, holds))) in sources.iter().zip(&holdings).enumerate() {
         let read = format!("read:{}", l.file);
         // One made before the work graph was folded may hold a graph of its own, which is never
         // replaced.
         let own_graph = l.file == files::WORK && has_batches(&tx)?;
+        let unmerged = upgraded && own_graph && !folded.iter().any(|f| f == l.file);
+        heard |= !unmerged;
         if upgraded && (folded.iter().any(|f| f == l.file) || own_graph) {
             // Its rows stay in the archive.
             let (read_fences, all) = fences(&tx, |fence| {
@@ -266,8 +270,12 @@ fn fold(
             // Unless it holds what was folded, as a run cut before its stub leaves it, an
             // earlier release ran again.
             if meta(&tx, &read)?.as_ref() != Some(holds) {
-                if own_graph && !folded.iter().any(|f| f == l.file) {
+                if unmerged {
                     say_unmerged(&tx, &schema(i), *number)?;
+                    tx.execute(
+                        "INSERT OR REPLACE INTO meta(key, value) VALUES (?1, ?2)",
+                        [&read, holds],
+                    )?;
                 } else {
                     say_written(&tx, l.file, *number)?;
                 }
@@ -311,7 +319,7 @@ fn fold(
             copied_on(&archive, legacy)?.unwrap_or(today),
             today,
         )?;
-    } else if upgraded || !copies::set_aside(data, files::BRAIN).is_empty() {
+    } else if upgraded && heard || !copies::set_aside(data, files::BRAIN).is_empty() {
         // What an earlier release said since may be a no. And until `brain.made` is there a cut
         // fold takes the vaults from their file again, sharing what they shared before whatever
         // the set aside `brain.db` recorded.
@@ -1204,6 +1212,10 @@ type Fenced = Vec<(&'static Fence, Vec<Value>)>;
 
 /// The name `legacy`'s file has for the table of `fence`, when it gives `brain.db` that table.
 fn old_name(legacy: &Legacy<'_>, fence: &Fence) -> Option<String> {
+    // The work graph keeps nothing from being read or recorded: its `meta` is its own.
+    if legacy.file == files::WORK {
+        return None;
+    }
     let found = legacy.tables.iter().find(|(new, _)| *new == fence.table);
     found.map(|(_, old)| (*old).to_string())
 }

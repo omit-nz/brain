@@ -214,7 +214,10 @@ fn of(file: &str) -> Legacy<'static> {
 }
 
 fn run_at(data: &Path) -> anyhow::Result<Held> {
-    fold::truth(data, now(), &brain(), &legacy())
+    // With the work graph, as the binary folds it: a folder with no `work.db` reads the same.
+    let brain = [&brain()[..], &[BRAIN_WORK]].concat();
+    let legacy = [&legacy()[..], &[WORK]].concat();
+    fold::truth(data, now(), &brain, &legacy)
 }
 
 /// A run, and the day it wrote, the clock read once as `Fixture::pass_on` reads it.
@@ -2502,6 +2505,42 @@ const LEGACY_WORK: &db::Migrations = &db::Migrations {
             "0006_waits",
             include_str!("../../../brain-work/migrations/0006_waits.sql"),
         ),
+    ],
+};
+const BRAIN_WORK: &db::Migrations = &db::Migrations {
+    namespace: "work",
+    steps: &[
+        (
+            "0001_work",
+            include_str!("../../../brain-work/migrations/brain_work/0001_work.sql"),
+        ),
+        (
+            "0002_waits",
+            include_str!("../../../brain-work/migrations/brain_work/0002_waits.sql"),
+        ),
+        (
+            "0003_wakes_late",
+            include_str!("../../../brain-work/migrations/brain_work/0003_wakes_late.sql"),
+        ),
+    ],
+};
+const WORK: Legacy<'static> = Legacy {
+    file: files::WORK,
+    steps: LEGACY_WORK,
+    copies: Some(files::WORK_COPIES),
+    made: None,
+    tables: &[
+        ("meta", "meta"),
+        ("batches", "batches"),
+        ("changes", "changes"),
+        ("work_pools", "work_pools"),
+        ("work_nodes", "work_nodes"),
+        ("work_edges", "work_edges"),
+        ("work_moves", "work_moves"),
+        ("work_clears", "work_clears"),
+        ("work_wakes", "work_wakes"),
+        ("work_late_posts", "work_late_posts"),
+        ("work_late", "work_late"),
     ],
 };
 const CACHE_VERDICTS: &db::Migrations = &db::Migrations {
