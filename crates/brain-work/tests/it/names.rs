@@ -232,6 +232,7 @@ fn the_sweep_does_not_close_with_listed_evidence() {
                 text: verbs::answer_line(&self.0),
                 at_s: since_s + 1,
                 copy_of: None,
+                at_terminal: true,
             }])
         }
     }

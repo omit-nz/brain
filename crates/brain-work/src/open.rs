@@ -1,4 +1,5 @@
-//! What is open, and one node with what hangs off it, read from current rows.
+//! What is open, and one node with what hangs off it, read from current rows. Who was asked a
+//! decision is read from the log of changes.
 
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
@@ -154,14 +155,14 @@ pub fn closed_by(conn: &Connection, id: &str) -> rusqlite::Result<Option<String>
     if close.kind == "agent" && decision(conn, id)? {
         return Ok(Some(UNANSWERED.into()));
     }
+    if let Some(author) = close.author {
+        return Ok(Some(format!("closed by a post under the name {author}")));
+    }
     Ok(Some(match close.kind.as_str() {
         "agent" if close.writer.is_empty() => "closed by an agent with no session".into(),
         "agent" => "closed by an agent session".into(),
         "person" => "closed by a terminal".into(),
-        "daemon" => match close.author {
-            Some(author) => format!("closed by a post under the name {author}"),
-            None => "closed by a room post".into(),
-        },
+        "daemon" => "closed by a room post".into(),
         "bridge" => format!("closed by the bridge {}", close.writer),
         _ => "closed by an import".into(),
     }))
@@ -170,22 +171,26 @@ pub fn closed_by(conn: &Connection, id: &str) -> rusqlite::Result<Option<String>
 /// How a decision an agent closed reads.
 pub const UNANSWERED: &str = "closed by an agent, not answered by you";
 
+/// Each block on an owner's decision that was not taken back: the node it blocked, and the node it
+/// asked. The log keeps both after the edge is gone.
+const ASKED: &str = "SELECT c.record AS blocked, c.after ->> '$.blocker_ref' AS asked, b.seq
+       FROM changes c
+       JOIN batches b ON b.id = c.batch
+      WHERE c.record_kind = 'work' AND c.after ->> '$.blocker_class' = 'owner_decision'
+        AND NOT EXISTS (SELECT 1 FROM batches u WHERE u.undoes = b.id)";
+
 /// The decisions an agent closed that `id` was blocked on.
 pub fn unanswered(conn: &Connection, id: &str) -> rusqlite::Result<Vec<String>> {
-    let blockers = conn
-        .prepare(
-            "SELECT e.from_node FROM work_edges e
-              WHERE e.to_node = ?1 AND e.kind = 'blocks'
-                AND EXISTS (SELECT 1 FROM work_moves m
-                             WHERE m.node = e.to_node AND m.blocker_class = 'owner_decision')
-              ORDER BY e.id",
-        )?
+    let asked = conn
+        .prepare(&format!(
+            "SELECT asked FROM ({ASKED}) WHERE blocked = ?1 GROUP BY asked ORDER BY min(seq)"
+        ))?
         .query_map([id], |r| r.get::<_, String>(0))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let mut unanswered = Vec::new();
-    for blocker in blockers {
-        if close(conn, &blocker)?.is_some_and(|c| c.kind == "agent") {
-            unanswered.push(blocker);
+    for decision in asked {
+        if close(conn, &decision)?.is_some_and(|c| c.kind == "agent") {
+            unanswered.push(decision);
         }
     }
     Ok(unanswered)
@@ -194,10 +199,7 @@ pub fn unanswered(conn: &Connection, id: &str) -> rusqlite::Result<Vec<String>> 
 /// Whether a node was ever asked of its owner as a decision.
 fn decision(conn: &Connection, id: &str) -> rusqlite::Result<bool> {
     conn.query_row(
-        "SELECT EXISTS (SELECT 1 FROM work_edges e
-                          JOIN work_moves m ON m.node = e.to_node
-                         WHERE e.from_node = ?1 AND e.kind = 'blocks'
-                           AND m.blocker_class = 'owner_decision')",
+        &format!("SELECT EXISTS (SELECT 1 FROM ({ASKED}) WHERE asked = ?1)"),
         [id],
         |r| r.get(0),
     )
@@ -206,7 +208,7 @@ fn decision(conn: &Connection, id: &str) -> rusqlite::Result<bool> {
 struct Close {
     kind: String,
     writer: String,
-    /// Whose post was waited on, for a close by one.
+    /// Whose post closed it, when one did.
     author: Option<String>,
 }
 
@@ -215,7 +217,8 @@ fn close(conn: &Connection, id: &str) -> rusqlite::Result<Option<Close>> {
     conn.query_row(
         "SELECT b.writer_kind, b.writer,
                 (SELECT c.before ->> '$.waits_on.author' FROM changes c
-                  WHERE c.batch = b.id AND c.record_kind = 'work' AND c.record = m.node)
+                  WHERE c.batch = b.id AND c.record_kind = 'work' AND c.record = m.node
+                    AND m.evidence LIKE 'room:%')
            FROM work_moves m
            JOIN work_nodes n ON n.id = m.node AND n.state IN ('done', 'dropped')
            JOIN batches b ON b.id = m.batch

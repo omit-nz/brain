@@ -575,6 +575,7 @@ mod tests {
             None,
             None,
             None,
+            room::By::Agent,
         )
         .unwrap();
     }

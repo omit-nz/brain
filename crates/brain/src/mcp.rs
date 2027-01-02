@@ -65,7 +65,7 @@ use crate::import::{self, Ledger, VaultId};
 use crate::misses;
 use crate::offer;
 use crate::open::{self, Open};
-use crate::out::terminal;
+use crate::out::{one_line, terminal};
 use crate::plugin;
 use crate::post_write::{capped, quoted};
 use crate::room::{self, Post};
@@ -412,9 +412,15 @@ fn fence_session(hit: &sessions::Hit, room: usize) -> Option<String> {
     Some(format!("<session{attrs}>{body}</session>"))
 }
 
-/// A post's attribute, escaped and no longer than a title: a post written by hand may say anything.
+/// A post's attribute or a node's word, escaped, on one line and no longer than a title: one
+/// written by hand may say anything.
 fn short(value: &str) -> String {
-    escape(&value.chars().take(TITLE_CHARS).collect::<String>())
+    escape(
+        &one_line(value)
+            .chars()
+            .take(TITLE_CHARS)
+            .collect::<String>(),
+    )
 }
 
 /// What `room_join` adds after what is new: the watch command and how to run it.
@@ -539,7 +545,7 @@ fn node_tag(n: &OpenNode, waits_for: &str) -> String {
         add("follow_up", &said);
     }
     if !waits_for.is_empty() {
-        add("waits_for", &crate::out::one_line(waits_for));
+        add("waits_for", waits_for);
     }
     if let Some(on) = &n.waits_on {
         add("waits_on", &on.author);
@@ -586,7 +592,10 @@ fn show_reply(view: &NodeView, closed: &[String]) -> String {
     let mut out = node_tag(n, "") + &short(&n.title);
     let mut line = |name: &str, value: &str| {
         if !value.is_empty() {
-            out.push_str(&format!("\n{name}: {}", cut(value, REPLY_BYTES / 8)));
+            out.push_str(&format!(
+                "\n{name}: {}",
+                cut(&one_line(value), REPLY_BYTES / 8)
+            ));
         }
     };
     line("tier", &view.tier);
@@ -597,7 +606,7 @@ fn show_reply(view: &NodeView, closed: &[String]) -> String {
     );
     line("due", &view.due.map(second).unwrap_or_default());
     line("done when", &view.done_check);
-    line("waits for", &crate::out::one_line(&n.waits_on_text));
+    line("waits for", &n.waits_on_text);
     for said in closed {
         line("closed", said);
     }
@@ -1725,6 +1734,7 @@ impl Server {
                 a.title.as_deref(),
                 a.kind,
                 a.replaces.as_deref(),
+                room::By::Agent,
             )?;
             let mut reply = format!(
                 "Posted to {name}: {}",

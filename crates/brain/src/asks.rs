@@ -563,6 +563,7 @@ mod tests {
             None,
             None,
             None,
+            room::By::Agent,
         )
         .unwrap();
         assert_eq!(STAMP_READS.with(|n| n.get()), 2);

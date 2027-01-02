@@ -208,6 +208,7 @@ pub fn post(
     title: Option<&str>,
     kind: Option<Kind>,
     replaces: Option<&str>,
+    by: By,
 ) -> anyhow::Result<Posted> {
     // A post that could never be written is refused as such, before anyone is looked up.
     check_room(room)?;
@@ -268,9 +269,8 @@ pub fn post(
             }
         }
     }
-    let own: Vec<(&str, &str)> = kind
-        .map(|k| (Kind::KEY, k.name()))
-        .into_iter()
+    let own: Vec<(&str, &str)> = std::iter::once((WRITTEN_BY, by.word()))
+        .chain(kind.map(|k| (Kind::KEY, k.name())))
         .chain(replaces.as_deref().map(|id| (SUPERSEDES, id)))
         .collect();
     let mut posted = write(vault, guard, room, author, now, text, title, &own)?;
@@ -389,6 +389,27 @@ pub(crate) fn check_author(author: &str, me: &str) -> anyhow::Result<()> {
         "a session cannot post as {me}; pass --as <lane name>"
     );
     Ok(())
+}
+
+/// The key that says how a post was written, as `By` words it.
+pub(crate) const WRITTEN_BY: &str = "written_by";
+
+/// How a post was written. A post with no record of it is taken for an agent's.
+#[derive(Clone, Copy, PartialEq)]
+pub enum By {
+    /// Over MCP, or by a command an agent ran.
+    Agent,
+    /// By a command at a terminal no agent runs in.
+    Terminal,
+}
+
+impl By {
+    fn word(self) -> &'static str {
+        match self {
+            By::Agent => "agent",
+            By::Terminal => "terminal",
+        }
+    }
 }
 
 /// Everything a post is made of. `write` fills `id` and `session` itself.
@@ -634,6 +655,8 @@ pub struct Message {
     pub scheduled_id: Option<String>,
     /// What the post says it supersedes, as written, one name to a line.
     pub supersedes: Option<String>,
+    /// Whether it says it was written at a terminal.
+    pub at_terminal: bool,
 }
 
 impl Message {
@@ -711,6 +734,7 @@ fn read_post(vault: &Vault, room: &str, file: &str) -> Result<Message, String> {
             Ok(Some(fm)) => supersedes_of(fm),
             _ => None,
         },
+        at_terminal: get(WRITTEN_BY) == By::Terminal.word(),
     })
 }
 

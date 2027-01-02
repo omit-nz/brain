@@ -615,6 +615,118 @@ fn an_agents_close_of_a_decision_reads_not_answered_by_you() {
     assert!(open.contains(&node) && open.contains(said), "{open}");
 }
 
+/// Each marker of an agent is enough, whatever it holds, at a terminal too.
+#[test]
+fn a_marked_caller_is_an_agent_at_a_terminal_too() {
+    let h = home();
+    let paper = add(&h, "order paper", "noor");
+    let theirs = change(&h, "lock", &paper, &["--waits-for", WAIT]).batch;
+    let marked = |marker: (&str, &str), args: &[&str]| {
+        let mut c = h.brain();
+        c.args(["--now", NOW, "work"]).args(args);
+        c.env("BRAIN_TEST_TERMINAL", "1").env(marker.0, marker.1);
+        c.output().unwrap()
+    };
+    for marker in [
+        ("CLAUDE_CODE_SESSION_ID", "not a session"),
+        ("CLAUDE_CODE_SESSION_ID", ""),
+        ("CLAUDECODE", "1"),
+        ("CODEX_SANDBOX", "seatbelt"),
+        ("CODEX_SESSION_ID", "s7"),
+        ("CODEX_THREAD_ID", "t7"),
+    ] {
+        let node = step(&h, "print the menu", "sam");
+        let v = version(&h, &node);
+        let done = marked(marker, &["done", &node, "--version", &v]);
+        assert!(done.status.success(), "{marker:?}: {done:?}");
+        let shown = work(&h, &["show", &node]);
+        assert!(shown.contains("closed by an agent"), "{marker:?}: {shown}");
+        let undone = marked(marker, &["undo", &theirs]);
+        assert_eq!(undone.status.code(), Some(1), "{marker:?}");
+        let said = String::from_utf8_lossy(&undone.stderr);
+        assert!(said.contains("another writer's to undo"), "{said}");
+    }
+    // Control: with none, the terminal is a person's, who may undo any.
+    work_as(&h, As::Person, &["undo", &theirs]);
+}
+
+/// `unblock` takes the edge away, and the question was asked all the same.
+#[test]
+fn a_decision_closed_after_the_unblock_reads_not_answered_by_you() {
+    let h = home();
+    let (node, decision) = waiting_on_decision(&h, "ana");
+    change(&h, "unblock", &node, &[]);
+    change(&h, "done", &decision, &[]);
+    let shown = work(&h, &["show", &decision]);
+    let said = "closed by an agent, not answered by you";
+    assert!(shown.contains(said), "{shown}");
+}
+
+#[test]
+fn a_dependency_is_not_a_decision_for_a_later_decision_on_the_same_step() {
+    let h = home();
+    let paper = step(&h, "order the paper", "sam");
+    let node = step(&h, "print the menu", "sam");
+    change(&h, "link", &paper, &["--blocks", &node]);
+    change(&h, "done", &paper, &[]);
+    change(&h, "start", &node, &[]);
+    let asked = step(&h, "which paper", "ana");
+    let rest = [
+        "--class",
+        "owner_decision",
+        "--by",
+        &asked,
+        "--follow-up",
+        SOON,
+        "--follow-up-room",
+        "review",
+    ];
+    change(&h, "block", &node, &rest);
+    change(&h, "done", &asked, &[]);
+    let shown = work(&h, &["show", &paper]);
+    assert!(!shown.contains("not answered by you"), "{shown}");
+}
+
+/// A block taken back never asked anyone.
+#[test]
+fn a_decision_whose_block_was_undone_is_not_one() {
+    let h = home();
+    let decision = step(&h, "which paper", "ana");
+    let node = step(&h, "print the menu", "sam");
+    change(&h, "start", &node, &[]);
+    let rest = [
+        "--class",
+        "owner_decision",
+        "--by",
+        &decision,
+        "--follow-up",
+        SOON,
+        "--follow-up-room",
+        "review",
+    ];
+    let wrote = change(&h, "block", &node, &rest);
+    work(&h, &["undo", &wrote.batch]);
+    change(&h, "done", &decision, &[]);
+    let shown = work(&h, &["show", &decision]);
+    assert!(!shown.contains("not answered by you"), "{shown}");
+}
+
+/// A date is late only while the node is open.
+#[test]
+fn show_of_a_done_node_says_nothing_of_a_past_date() {
+    let h = home();
+    let node = step(&h, "print the menu", "sam");
+    let late = "2026-12-01T08:00:00Z";
+    let show = || {
+        let out = run_at(&h, ME, late, &["show", &node]);
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    assert!(show().contains("past its date"), "{}", show());
+    change(&h, "done", &node, &[]);
+    assert!(!show().contains("past its date"), "{}", show());
+}
+
 #[test]
 fn a_session_cannot_undo_another_sessions_batch() {
     let h = home();

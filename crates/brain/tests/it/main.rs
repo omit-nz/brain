@@ -138,6 +138,12 @@ pub(crate) fn confined(program: &Path, user: &Path) -> std::process::Command {
         .env_remove("CODEX_HOME")
         // Nor the seat of a Claude Code that is running the tests: an id is tied to its folder.
         .env_remove("CLAUDE_CONFIG_DIR")
+        // Nor what says an agent is running the tests.
+        .env_remove("CLAUDECODE")
+        .env_remove("CLAUDE_CODE_SESSION_ID")
+        .env_remove("CODEX_SANDBOX")
+        .env_remove("CODEX_SESSION_ID")
+        .env_remove("CODEX_THREAD_ID")
         .env("USERPROFILE", user)
         .env("BRAIN_HOME", user.join("brain-home"))
         .env("BRAIN_LAUNCHCTL", user.join("no-launchctl"))

@@ -2056,6 +2056,7 @@ impl RoomPosts for VaultRooms<'_> {
                     // The time the room is read by; a file with none is no post.
                     at_s: posted_at(&p.file)?.as_second(),
                     copy_of: m.copy_of,
+                    at_terminal: m.at_terminal,
                 }),
                 Err(why) => {
                     let said = format!("{}: {why}", p.rel);

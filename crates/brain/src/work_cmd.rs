@@ -152,19 +152,55 @@ fn date(at: Option<&str>, tz: &TimeZone) -> anyhow::Result<Option<i64>> {
         .transpose()
 }
 
+/// What the tools brain connects set for the commands they run: Claude Code the first two, Codex the
+/// others.
+const AGENT_MARKERS: [&str; 5] = [
+    "CLAUDECODE",
+    "CLAUDE_CODE_SESSION_ID",
+    "CODEX_SANDBOX",
+    "CODEX_SESSION_ID",
+    "CODEX_THREAD_ID",
+];
+
+/// Who runs this command.
+enum Caller {
+    /// An agent, by its session where brain knows it.
+    Agent(Option<String>),
+    Person,
+}
+
+/// An agent when any marker is set, whatever its value; only with none is the terminal looked at.
+fn caller() -> Caller {
+    let marked = AGENT_MARKERS
+        .iter()
+        .any(|name| std::env::var_os(name).is_some());
+    if !marked && callers::at_terminal() {
+        Caller::Person
+    } else {
+        Caller::Agent(push::session())
+    }
+}
+
 fn writer() -> Writer {
-    match push::session() {
-        Some(session) => Writer::Agent(Some(session)),
-        None if callers::at_terminal() => Writer::Person,
-        None => Writer::Agent(None),
+    match caller() {
+        Caller::Agent(session) => Writer::Agent(session),
+        Caller::Person => Writer::Person,
+    }
+}
+
+/// How a post this command makes was written.
+pub(crate) fn written_by() -> room::By {
+    match caller() {
+        Caller::Agent(_) => room::By::Agent,
+        Caller::Person => room::By::Terminal,
     }
 }
 
 fn by_hand() -> String {
-    match push::session() {
-        Some(session) => format!("hand:{session}"),
-        None if callers::at_terminal() => "hand:person".into(),
-        None => "hand:unknown".into(),
+    match caller() {
+        Caller::Agent(Some(session)) => format!("hand:{session}"),
+        Caller::Agent(None) => "hand:unknown".into(),
+        Caller::Person => "hand:person".into(),
     }
 }
 

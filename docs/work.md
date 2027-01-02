@@ -72,9 +72,11 @@ edge.
 
 `await <node> --room <room> --author <name>` prints the line that answers the node:
 `answered work:<id>`. Only a post by that author in that room, made after `await`, with a line
-beginning with it, closes the node. A wrong room or author is taken back by undoing the `await`, or
-after a later change by `release` then `lock` (a locked node, which takes `--waits-for` again) or
-`block` then `unblock` (an active one), and then `await` again.
+beginning with it, closes the node. With more than one, a post typed at a terminal is taken before
+an agent's, then the earliest. A post your AI makes with `room_post` can close one too, under any
+name it posts as (see [who closed it](#who-closed-it)). A wrong room or author is taken back by
+undoing the `await`, or after a later change by `release` then `lock` (a locked node, which takes
+`--waits-for` again) or `block` then `unblock` (an active one), and then `await` again.
 
 ## Who closed it
 
@@ -82,6 +84,12 @@ No command proves who you are, so nothing says a node was closed by you: it was 
 terminal, a post under a name, or an agent with no session. A decision an agent closed reads "closed
 by an agent, not answered by you", and so does each open node it released. A closed node is never
 consent.
+
+Each post says how it was written, as `written_by` in its frontmatter: `agent` for one made over MCP
+or by a command an agent ran, `terminal` for one typed at a terminal. A post that is not `terminal`,
+or does not say, such as one from an earlier release or one held for a time, closes its node as an
+agent does. Only a decision reads differently for that: any other node reads "closed by a post under
+the name" either way.
 
 ## Undo
 

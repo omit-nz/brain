@@ -99,6 +99,7 @@ mod tests {
                 kind,
                 scheduled_id: None,
                 supersedes: None,
+                at_terminal: false,
             }),
         }
     }

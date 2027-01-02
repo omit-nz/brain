@@ -2071,6 +2071,7 @@ fn room_cmd(dirs: &Dirs, clock: &dyn Clock, action: RoomAction) -> anyhow::Resul
                 title.as_deref(),
                 kind,
                 replaces.as_deref(),
+                work_cmd::written_by(),
             )?;
             println!("{}", p.id);
             for line in &p.said {
